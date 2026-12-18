@@ -100,10 +100,12 @@ CouchCord starts silently in the system tray by default (and can be toggled to l
   sudo apt-get update
   sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
   ```
-- **Node.js 22+** *(optional)* — Only required if you edit TypeScript/CSS inside `src-inject/src/`. Pre-bundled assets in `src-inject/dist/` are tracked in Git so `cargo build` and `cargo run` work without Node.js.
+- **Node.js 22+** — Required to generate the frontend assets embedded by the Rust app.
 
-### Quick Build & Run (No Node.js Required)
+### Quick Build & Run
 ```powershell
+npm --prefix src-inject install
+npm --prefix src-inject run build
 cargo test --manifest-path src-tauri/Cargo.toml
 cargo run --manifest-path src-tauri/Cargo.toml
 ```
@@ -113,20 +115,20 @@ To build a release binary or installer:
 cargo build --release --manifest-path src-tauri/Cargo.toml
 ```
 
-### Rebuilding the Injected TypeScript/CSS Bundle (`src-inject/`)
-If you modify files under `src-inject/src/`:
+### Building the Injected TypeScript/CSS Bundle (`src-inject/`)
+The build generates the injected bundles, mock frontend, Spotify styles, and Now Playing HTML under `src-inject/dist/`:
 ```bash
 npm --prefix src-inject install
 npm --prefix src-inject run typecheck
 npm --prefix src-inject run build
 ```
-This outputs `src-inject/dist/couchcord.js`, `src-inject/dist/spotify_bridge.js`, and `src-inject/dist/couchcord.css`, which are embedded into the Rust binary via `include_str!`.
+These generated assets are embedded into the Rust binary via `include_str!` and are required before running Cargo builds or tests.
 
 ---
 
 ## Project Structure
 - `src-tauri/` — Tauri v2 Rust backend (`lib.rs`, `platform.rs`, `system.rs`, `spotify.rs`, `tauri.conf.json`, `capabilities/`)
-- `src-inject/` — TypeScript & CSS injection layer (`main.ts`, `hud.ts`, `pip.ts`, `classic.ts`, `osk.ts`, `gamepad.ts`, `dom_bridge.ts`, `spotify_bridge.ts`, `audio.ts`, `ipc.ts`) and tracked `dist/` bundle
+- `src-inject/` — TypeScript & CSS injection layer (`main.ts`, `hud.ts`, `pip.ts`, `classic.ts`, `osk.ts`, `gamepad.ts`, `dom_bridge.ts`, `spotify_bridge.ts`, `audio.ts`, `ipc.ts`) and generated `dist/` assets
 - `.github/workflows/build.yml` — Cross-platform CI for Windows, Linux, and macOS builds + draft releases
 - `COUCHCORD_PLAN.md` — Project state manifest and roadmap status
 

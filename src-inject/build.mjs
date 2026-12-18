@@ -36,7 +36,17 @@ fs.copyFileSync(
   path.join(distDir, 'index.html')
 );
 
+fs.copyFileSync(
+  path.join(rootDir, 'src', 'assets', 'spotify_bridge.css'),
+  path.join(distDir, 'spotify_bridge.css')
+);
+
+fs.copyFileSync(
+  path.join(rootDir, 'src', 'assets', 'nowplaying.html'),
+  path.join(distDir, 'nowplaying.html')
+);
+
 console.log(
-  'Built src-inject/dist/couchcord.js, src-inject/dist/spotify_bridge.js, src-inject/dist/couchcord.css, and index.html'
+  'Built CouchCord injection bundles and Tauri web assets in src-inject/dist'
 );
 
