@@ -221,6 +221,13 @@ export class DiscordDomBridge {
   }
 
   private syncObserver(): void {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      if (this.observer) {
+        this.observer.disconnect();
+        this.observer = null;
+      }
+      return;
+    }
     if (this.overlayMode === 'HIDDEN') {
       if (this.observer) {
         this.observer.disconnect();
@@ -496,6 +503,10 @@ export class DiscordDomBridge {
   }
 
   private refreshHiddenLight(): void {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      this.refreshNow();
+      return;
+    }
     const authenticated = this.detectAuthenticated();
     const disconnectBtn = document.querySelector<HTMLElement>(
       '[aria-label="Disconnect"], [aria-label="Leave Call"], button[aria-label*="Disconnect" i], button[aria-label*="Leave Call" i]'
@@ -544,6 +555,9 @@ export class DiscordDomBridge {
   }
 
   private scrape(): DomBridgeSnapshot {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      return window.__COUCHCORD_WEB_DISCORD__.getSnapshot();
+    }
     const authenticated = this.detectAuthenticated();
     this.suppressQuestPromos();
 
@@ -1543,6 +1557,11 @@ export class DiscordDomBridge {
   }
 
   answerIncomingCall(): boolean {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      const ok = window.__COUCHCORD_WEB_DISCORD__.answerIncomingCall();
+      this.refreshNow();
+      return ok;
+    }
     const controls = this.findIncomingCallControls();
     if (!controls) return false;
     controls.acceptBtn.click();
@@ -1551,6 +1570,11 @@ export class DiscordDomBridge {
   }
 
   declineIncomingCall(): boolean {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      const ok = window.__COUCHCORD_WEB_DISCORD__.declineIncomingCall();
+      this.refreshNow();
+      return ok;
+    }
     const controls = this.findIncomingCallControls();
     if (!controls) return false;
     controls.declineBtn.click();
@@ -2209,6 +2233,11 @@ export class DiscordDomBridge {
   // Programmatic Discord Actions
   // --------------------------------------------------------------------------
   joinVoiceChannel(channelId: string, guildId?: string): boolean {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      const ok = window.__COUCHCORD_WEB_DISCORD__.joinVoiceChannel(channelId, guildId);
+      this.refreshNow();
+      return ok;
+    }
     const schedulePostJoinRefreshes = () => {
       window.setTimeout(() => this.refreshNow(), 220);
       window.setTimeout(() => this.refreshNow(), 650);
@@ -2254,6 +2283,11 @@ export class DiscordDomBridge {
   }
 
   selectServer(guildId: string): boolean {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      const ok = window.__COUCHCORD_WEB_DISCORD__.selectServer(guildId);
+      this.refreshNow();
+      return ok;
+    }
     const guildNode = this.findGuildElement(guildId);
     if (!guildNode) return false;
     guildNode.click();
@@ -2264,6 +2298,11 @@ export class DiscordDomBridge {
   }
 
   selectTextChannel(channelId: string, guildId?: string): boolean {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      const ok = window.__COUCHCORD_WEB_DISCORD__.selectTextChannel(channelId, guildId);
+      this.refreshNow();
+      return ok;
+    }
     const direct = document.querySelector<HTMLElement>(
       `[data-list-item-id="channels___${CSS.escape(channelId)}"]`
     );
@@ -2286,6 +2325,9 @@ export class DiscordDomBridge {
   }
 
   openDiscordSettings(): boolean {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      return window.__COUCHCORD_WEB_DISCORD__.openDiscordSettings();
+    }
     const btn = document.querySelector<HTMLElement>('[aria-label="User Settings"]');
     if (!btn) return false;
     btn.click();
@@ -2293,6 +2335,7 @@ export class DiscordDomBridge {
   }
 
   ensureDmsLoaded(force = false): void {
+    if (window.__COUCHCORD_WEB_DISCORD__) return;
     const hasLiveDms = Boolean(
       document.querySelector('[data-list-item-id^="private-channels-"], a[href^="/channels/@me/"]')
     );
@@ -2323,6 +2366,11 @@ export class DiscordDomBridge {
   }
 
   openDm(friendIdOrHref: string): boolean {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      const ok = window.__COUCHCORD_WEB_DISCORD__.openDm(friendIdOrHref);
+      this.refreshNow();
+      return ok;
+    }
     const findTarget = () =>
       document.querySelector<HTMLElement>(`[data-list-item-id="${CSS.escape(friendIdOrHref)}"]`) ||
       document.querySelector<HTMLElement>(`a[href="${CSS.escape(friendIdOrHref)}"]`);
@@ -2347,6 +2395,11 @@ export class DiscordDomBridge {
   }
 
   callFriend(friendIdOrHref: string): boolean {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      const ok = window.__COUCHCORD_WEB_DISCORD__.callFriend(friendIdOrHref);
+      this.refreshNow();
+      return ok;
+    }
     if (this.callPollTimer !== null) {
       window.clearTimeout(this.callPollTimer);
       this.callPollTimer = null;
@@ -2422,6 +2475,11 @@ export class DiscordDomBridge {
   }
 
   toggleSelfMute(): boolean {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      const ok = window.__COUCHCORD_WEB_DISCORD__.toggleSelfMute();
+      this.refreshNow();
+      return ok;
+    }
     const btn = document.querySelector<HTMLElement>('[aria-label="Mute"], [aria-label="Unmute"]');
     if (!btn) return false;
     btn.click();
@@ -2430,6 +2488,11 @@ export class DiscordDomBridge {
   }
 
   toggleSelfDeafen(): boolean {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      const ok = window.__COUCHCORD_WEB_DISCORD__.toggleSelfDeafen();
+      this.refreshNow();
+      return ok;
+    }
     const btn = document.querySelector<HTMLElement>('[aria-label="Deafen"], [aria-label="Undeafen"]');
     if (!btn) return false;
     btn.click();
@@ -2461,6 +2524,11 @@ export class DiscordDomBridge {
   }
 
   cancelOutgoingCall(): boolean {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      const ok = window.__COUCHCORD_WEB_DISCORD__.cancelOutgoingCall();
+      this.refreshNow();
+      return ok;
+    }
     const btn = this.findCallEndButton(true);
     if (!btn) return false;
     btn.click();
@@ -2470,6 +2538,11 @@ export class DiscordDomBridge {
   }
 
   disconnectVoice(): boolean {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      const ok = window.__COUCHCORD_WEB_DISCORD__.disconnectVoice();
+      this.refreshNow();
+      return ok;
+    }
     const btn = this.findCallEndButton(false);
     if (!btn) return false;
     btn.click();
@@ -2704,6 +2777,11 @@ export class DiscordDomBridge {
 
   syncFriendsDirectory(tab: 'online' | 'all' | 'pending'): void {
     this.activeFriendsFilter = tab;
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      window.__COUCHCORD_WEB_DISCORD__.setActiveFriendsFilter(tab);
+      this.refreshNow();
+      return;
+    }
     if (this.friendsSyncTimer !== null) {
       window.clearTimeout(this.friendsSyncTimer);
       this.friendsSyncTimer = null;
@@ -2805,6 +2883,11 @@ export class DiscordDomBridge {
   }
 
   messageDirectoryFriend(idOrName: string): boolean {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      const ok = window.__COUCHCORD_WEB_DISCORD__.messageDirectoryFriend(idOrName);
+      this.refreshNow();
+      return ok;
+    }
     const clickRowMessage = (row: HTMLElement): boolean => {
       const msgBtn =
         row.querySelector<HTMLElement>(
@@ -2850,6 +2933,11 @@ export class DiscordDomBridge {
   }
 
   callDirectoryFriend(idOrName: string): boolean {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      const ok = window.__COUCHCORD_WEB_DISCORD__.callDirectoryFriend(idOrName);
+      this.refreshNow();
+      return ok;
+    }
     if (this.directoryCallTimer !== null) {
       window.clearTimeout(this.directoryCallTimer);
       this.directoryCallTimer = null;
@@ -2890,6 +2978,11 @@ export class DiscordDomBridge {
   }
 
   respondFriendRequest(idOrName: string, accept: boolean): boolean {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      const ok = window.__COUCHCORD_WEB_DISCORD__.respondFriendRequest(idOrName, accept);
+      this.refreshNow();
+      return ok;
+    }
     const clickAction = (row: HTMLElement): boolean => {
       const btns = Array.from(row.querySelectorAll<HTMLElement>('button, [role="button"]'));
       const targetBtn = btns.find((btn) => {
@@ -2949,6 +3042,11 @@ export class DiscordDomBridge {
   }
 
   sendFriendRequest(username: string): boolean {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      const ok = window.__COUCHCORD_WEB_DISCORD__.sendFriendRequest(username);
+      this.refreshNow();
+      return ok;
+    }
     const cleanUsername = username.trim();
     if (!cleanUsername) return false;
 
@@ -3022,6 +3120,11 @@ export class DiscordDomBridge {
   }
 
   togglePinChannel(channelId: string): void {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      window.__COUCHCORD_WEB_DISCORD__.togglePinChannel(channelId);
+      this.refreshNow();
+      return;
+    }
     this.pinnedIds[channelId] = !this.pinnedIds[channelId];
     writeJsonMap(STORAGE_PINNED_VC, this.pinnedIds);
     this.refreshNow();
@@ -3160,6 +3263,11 @@ export class DiscordDomBridge {
 
   /** Sets Discord's own microphone input [0..100] or output [0..200] volume via #audio-device-context. */
   setDiscordOwnVolume(kind: 'input' | 'output', percent: number): number {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      const val = window.__COUCHCORD_WEB_DISCORD__.setDiscordOwnVolume(kind, percent);
+      this.refreshNow();
+      return val;
+    }
     const maxAllowed = kind === 'input' ? 100 : 200;
     const clamped = Math.max(0, Math.min(maxAllowed, Math.round(percent)));
     if (kind === 'input') {
@@ -3227,6 +3335,11 @@ export class DiscordDomBridge {
 
   /** Toggles Krisp / Noise Suppression via Discord's Input Options menu. */
   toggleNoiseSuppression(): boolean {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      const ok = window.__COUCHCORD_WEB_DISCORD__.toggleNoiseSuppression();
+      this.refreshNow();
+      return ok;
+    }
     const trigger =
       document.querySelector<HTMLElement>(
         '[aria-label="User area"] [aria-label="Input Options"], [aria-label="User area"] [aria-label*="Input Options" i], [aria-label="User area"] [aria-label*="Microphone Options" i]'
@@ -3267,6 +3380,11 @@ export class DiscordDomBridge {
 
   /** Switches Discord online status via User area status picker. */
   setSelfPresence(status: 'online' | 'idle' | 'dnd' | 'invisible'): boolean {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      const ok = window.__COUCHCORD_WEB_DISCORD__.setSelfPresence(status);
+      this.refreshNow();
+      return ok;
+    }
     this.selfAudioCache.status = status;
     this.saveSelfAudioCache();
     this.refreshNow();
@@ -3395,6 +3513,11 @@ export class DiscordDomBridge {
   }
 
   setUserVolume(userId: string, percent: number): number {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      const val = window.__COUCHCORD_WEB_DISCORD__.setUserVolume(userId, percent);
+      this.refreshNow();
+      return val;
+    }
     const clamped = Math.max(0, Math.min(200, Math.round(percent)));
     this.volumeCache[userId] = clamped;
     writeJsonMap(STORAGE_VOLUME_CACHE, this.volumeCache);
@@ -3414,6 +3537,11 @@ export class DiscordDomBridge {
   }
 
   toggleUserLocalMute(userId: string): boolean {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      const ok = window.__COUCHCORD_WEB_DISCORD__.toggleUserLocalMute(userId);
+      this.refreshNow();
+      return ok;
+    }
     const next = !this.mutedUsersCache[userId];
     this.mutedUsersCache[userId] = next;
     writeJsonMap(STORAGE_MUTED_CACHE, this.mutedUsersCache);
@@ -3423,10 +3551,18 @@ export class DiscordDomBridge {
   }
 
   findActiveTextbox(): HTMLElement | null {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      return window.__COUCHCORD_WEB_DISCORD__.findActiveTextbox();
+    }
     return document.querySelector<HTMLElement>('[role="textbox"][contenteditable="true"], [role="textbox"]');
   }
 
   sendMessageToTextbox(textbox: HTMLElement | null, text: string, submit = true): boolean {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      const ok = window.__COUCHCORD_WEB_DISCORD__.sendMessageToTextbox(textbox, text, submit);
+      this.refreshNow();
+      return ok;
+    }
     const target = textbox || this.findActiveTextbox();
     if (!target || !text.trim()) return false;
 
@@ -3636,6 +3772,11 @@ export class DiscordDomBridge {
   }
 
   createGroupDm(friendNames: string[]): boolean {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      const ok = window.__COUCHCORD_WEB_DISCORD__.createGroupDm(friendNames);
+      this.refreshNow();
+      return ok;
+    }
     return this.runFriendPickerPopout({
       findTrigger: () =>
         document.querySelector<HTMLElement>(
@@ -3648,6 +3789,11 @@ export class DiscordDomBridge {
   }
 
   inviteFriendsToActiveDm(friendNames: string[]): boolean {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      const ok = window.__COUCHCORD_WEB_DISCORD__.inviteFriendsToActiveDm(friendNames);
+      this.refreshNow();
+      return ok;
+    }
     return this.runFriendPickerPopout({
       findTrigger: () =>
         document.querySelector<HTMLElement>('[aria-label*="Add Friends to DM" i]') ||
@@ -3659,6 +3805,11 @@ export class DiscordDomBridge {
   }
 
   watchStream(memberName?: string): boolean {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      const ok = window.__COUCHCORD_WEB_DISCORD__.watchStream(memberName);
+      this.refreshNow();
+      return ok;
+    }
     const needle = (memberName || '').trim().toLowerCase();
     const tiles = Array.from(
       document.querySelectorAll<HTMLElement>(
@@ -3725,6 +3876,12 @@ export class DiscordDomBridge {
   }
 
   stopWatchingStream(): boolean {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      document.documentElement.classList.remove('cc-stream-theater');
+      const ok = window.__COUCHCORD_WEB_DISCORD__.stopWatchingStream();
+      this.refreshNow();
+      return ok;
+    }
     document.documentElement.classList.remove('cc-stream-theater');
     this.watchingStream = false;
     this.activeStreamOwner = null;
@@ -3741,6 +3898,11 @@ export class DiscordDomBridge {
   }
 
   toggleScreenShare(): boolean {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      const ok = window.__COUCHCORD_WEB_DISCORD__.toggleScreenShare();
+      this.refreshNow();
+      return ok;
+    }
     const btn = document.querySelector<HTMLElement>(
       '[aria-label*="Share Your Screen" i], [aria-label*="Stop Streaming" i]'
     );
@@ -3838,6 +4000,11 @@ export class DiscordDomBridge {
   }
 
   playSoundboardClip(idOrName: string): boolean {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      const ok = window.__COUCHCORD_WEB_DISCORD__.playSoundboardClip(idOrName);
+      this.refreshNow();
+      return ok;
+    }
     const needle = idOrName.trim().toLowerCase();
     if (!needle) return false;
 
@@ -3871,6 +4038,11 @@ export class DiscordDomBridge {
   }
 
   replyToMessage(msgId: string, text: string): boolean {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      const ok = window.__COUCHCORD_WEB_DISCORD__.replyToMessage(msgId, text);
+      this.refreshNow();
+      return ok;
+    }
     const row = this.findMessageRow(msgId);
     if (!row || !text.trim()) return false;
 
@@ -3909,6 +4081,11 @@ export class DiscordDomBridge {
   }
 
   reactToMessage(msgId: string, emoji: string): boolean {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      const ok = window.__COUCHCORD_WEB_DISCORD__.reactToMessage(msgId, emoji);
+      this.refreshNow();
+      return ok;
+    }
     const cleanEmoji = emoji.trim();
     const row = this.findMessageRow(msgId);
     if (!row || !cleanEmoji) return false;
@@ -3990,6 +4167,11 @@ export class DiscordDomBridge {
   }
 
   markChannelRead(): boolean {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      const ok = window.__COUCHCORD_WEB_DISCORD__.markChannelRead();
+      this.refreshNow();
+      return ok;
+    }
     const markBtn =
       document.querySelector<HTMLElement>('[aria-label*="Mark As Read" i]') ||
       Array.from(

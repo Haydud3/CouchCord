@@ -1,13 +1,15 @@
 import esbuild from 'esbuild';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const distDir = path.resolve('dist');
+const rootDir = path.dirname(fileURLToPath(import.meta.url));
+const distDir = path.join(rootDir, 'dist');
 fs.mkdirSync(distDir, { recursive: true });
 
 const bundles = [
-  { entry: 'src/main.ts', outfile: 'couchcord.js' },
-  { entry: 'src/spotify_bridge.ts', outfile: 'spotify_bridge.js' }
+  { entry: path.join(rootDir, 'src', 'main.ts'), outfile: 'couchcord.js' },
+  { entry: path.join(rootDir, 'src', 'spotify_bridge.ts'), outfile: 'spotify_bridge.js' }
 ];
 
 for (const { entry, outfile } of bundles) {
@@ -21,8 +23,8 @@ for (const { entry, outfile } of bundles) {
   });
 }
 
-const baseCss = fs.readFileSync('src/styles/couchcord.css', 'utf8');
-const classicCss = fs.readFileSync('src/styles/classic_gamepad.css', 'utf8');
+const baseCss = fs.readFileSync(path.join(rootDir, 'src', 'styles', 'couchcord.css'), 'utf8');
+const classicCss = fs.readFileSync(path.join(rootDir, 'src', 'styles', 'classic_gamepad.css'), 'utf8');
 fs.writeFileSync(
   path.join(distDir, 'couchcord.css'),
   `${baseCss}\n\n${classicCss}\n`,

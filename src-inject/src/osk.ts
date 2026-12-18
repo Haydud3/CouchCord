@@ -88,11 +88,12 @@ export class ControllerOsk {
       onFocusReset?: (key?: string | null) => void;
       onSubmitText?: (text: string) => void;
       targetLabel?: string;
+      initialText?: string;
     }
   ): void {
     this.standalone = false;
     this.targetTextbox = opts?.onSubmitText ? null : textbox || this.bridge.findActiveTextbox();
-    this.buffer = '';
+    this.buffer = opts?.initialText ?? '';
     this.layout = 'lower';
     this.openState = true;
     this.onCloseCb = opts?.onClose ?? null;

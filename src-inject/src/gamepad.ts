@@ -4,7 +4,7 @@ import type { DiscordDomBridge } from './dom_bridge';
 import type { CouchCordHud } from './hud';
 import { ipc } from './ipc';
 import type { ControllerOsk } from './osk';
-import type { CouchCordState, GamepadStatus } from './types';
+import type { CouchCordState, GamepadStatus, NativeControllerState } from './types';
 
 type Direction = 'up' | 'down' | 'left' | 'right';
 
@@ -34,6 +34,12 @@ export class GamepadEngine {
   private heldKeys = new Set<string>();
   private kbStickComboTriggered = false;
   private lastTriggerAt = 0;
+  private lastHtml5PadAt = 0;
+  private prevNativeButtons = 0;
+  private prevNativeStickCombo = false;
+  private prevNativeAirMouseChord = false;
+  private nativeDirHoldStart: Record<Direction, number> = { up: 0, down: 0, left: 0, right: 0 };
+  private nativeDirLastRepeat: Record<Direction, number> = { up: 0, down: 0, left: 0, right: 0 };
 
   constructor(opts: {
     bridge: DiscordDomBridge;
@@ -86,8 +92,13 @@ export class GamepadEngine {
     this.prevStickCombo = false;
     this.prevAirMouseChord = false;
     this.prevPressed = [];
+    this.prevNativeButtons = 0;
+    this.prevNativeStickCombo = false;
+    this.prevNativeAirMouseChord = false;
     this.dirHoldStart = { up: 0, down: 0, left: 0, right: 0 };
     this.dirLastRepeat = { up: 0, down: 0, left: 0, right: 0 };
+    this.nativeDirHoldStart = { up: 0, down: 0, left: 0, right: 0 };
+    this.nativeDirLastRepeat = { up: 0, down: 0, left: 0, right: 0 };
   }
 
   private startLoop(): void {
@@ -157,6 +168,18 @@ export class GamepadEngine {
     if (!this.active) return;
     const state = this.getState();
     if (state.mode !== 'HUD_ACTIVE' && state.mode !== 'OSK_ONLY') return;
+
+    if (this.hud.isStudioCapturing()) {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      if (e.key === 'Escape') {
+        this.hud.cancelStudioCapture();
+      } else {
+        this.hud.handleStudioKeyCapture(e);
+      }
+      return;
+    }
 
     this.heldKeys.add(e.key);
 
@@ -338,6 +361,7 @@ export class GamepadEngine {
     const gp = pads[0] || pads[1] || pads[2] || pads[3];
     if (!gp) return;
 
+    this.lastHtml5PadAt = now;
     if (!this.connected) {
       this.connected = true;
       this.gamepadName = gp.id.split('(')[0].trim() || 'Controller';
@@ -365,7 +389,7 @@ export class GamepadEngine {
         void ipc.setAirMouseEnabled(true);
         this.hud.pushToast(
           'Air Mouse Active',
-          'R-Stick Move • ✕ Click • □ Right-Click • ○ Exit',
+          'Gyro / R-Stick Move • ✕ Click • □ Right-Click • ○ Exit',
           'blurple'
         );
       } else if (
@@ -384,9 +408,9 @@ export class GamepadEngine {
         this.handleSquare();
       } else if (justPressed(3)) {
         this.handleTriangle();
-      } else if (justPressed(4)) {
+      } else if (justPressed(4) && !pressed[5] && !pressed[8]) {
         this.handleBumper(-1);
-      } else if (justPressed(5)) {
+      } else if (justPressed(5) && !pressed[4] && !pressed[8]) {
         this.handleBumper(1);
       } else if (justPressed(6)) {
         this.handleTrigger(-1);
@@ -414,6 +438,91 @@ export class GamepadEngine {
     }
 
     this.prevPressed = pressed;
+  }
+
+  public onNativePadUpdate(pad: NativeControllerState): void {
+    const now = performance.now();
+    // If HTML5 Gamepad API is already actively reading a pad right now, let it drive UI nav to prevent double-fires.
+    if (!pad.connected || pad.airMouseActive || now - this.lastHtml5PadAt < 250) {
+      this.prevNativeButtons = pad.buttons;
+      this.prevNativeStickCombo = false;
+      this.prevNativeAirMouseChord = false;
+      return;
+    }
+
+    if (!this.connected) {
+      this.connected = true;
+      this.gamepadName = pad.name || 'Controller';
+      this.hud.setGamepadStatus({ connected: true, name: this.gamepadName });
+    }
+
+    const state = this.getState();
+    if (!this.active || (state.mode !== 'HUD_ACTIVE' && state.mode !== 'OSK_ONLY')) {
+      this.prevNativeButtons = pad.buttons;
+      return;
+    }
+
+    const btns = pad.buttons >>> 0;
+    const held = (bit: number) => Boolean(btns & (1 << bit));
+    const just = (bit: number) => Boolean((btns & (1 << bit)) && !(this.prevNativeButtons & (1 << bit)));
+
+    const airMouseChord = held(4) && held(5) && (held(8) || held(16));
+    const stickCombo = held(10) && held(11);
+    if (airMouseChord && !this.prevNativeAirMouseChord) {
+      sfx.select();
+      void ipc.setAirMouseEnabled(true);
+    } else if ((stickCombo && !this.prevNativeStickCombo) || (just(8) && !(held(4) && held(5)))) {
+      sfx.select();
+      this.onRequestDismiss();
+    } else if (just(9)) {
+      this.handleOptions();
+    } else if (just(0)) {
+      this.handleCross();
+    } else if (just(1)) {
+      this.handleCircle();
+    } else if (just(2)) {
+      this.handleSquare();
+    } else if (just(3)) {
+      this.handleTriangle();
+    } else if (just(4) && !held(5) && !held(8) && !held(16)) {
+      this.handleBumper(-1);
+    } else if (just(5) && !held(4) && !held(8) && !held(16)) {
+      this.handleBumper(1);
+    } else if (just(6)) {
+      this.handleTrigger(-1);
+    } else if (just(7)) {
+      this.handleTrigger(1);
+    }
+
+    this.prevNativeAirMouseChord = airMouseChord;
+    this.prevNativeStickCombo = stickCombo;
+    this.prevNativeButtons = btns;
+
+    const procDir = (dir: Direction, isHeld: boolean) => {
+      if (!isHeld) {
+        this.nativeDirHoldStart[dir] = 0;
+        this.nativeDirLastRepeat[dir] = 0;
+        return;
+      }
+      if (this.nativeDirHoldStart[dir] === 0) {
+        this.nativeDirHoldStart[dir] = now;
+        this.nativeDirLastRepeat[dir] = now;
+        this.moveFocus(dir);
+        return;
+      }
+      if (now - this.nativeDirLastRepeat[dir] >= DPAD_REPEAT_MS) {
+        this.nativeDirLastRepeat[dir] = now;
+        this.moveFocus(dir);
+      }
+    };
+
+    procDir('up', held(12) || pad.ly < -STICK_DEADZONE);
+    procDir('down', held(13) || pad.ly > STICK_DEADZONE);
+    procDir('left', held(14) || pad.lx < -STICK_DEADZONE);
+    procDir('right', held(15) || pad.lx > STICK_DEADZONE);
+    if (Math.abs(pad.ry) > 0.3) {
+      this.scrollActiveView(pad.ry * 14);
+    }
   }
 
   private processDirection(dir: Direction, held: boolean, now: number): void {
@@ -502,10 +611,13 @@ export class GamepadEngine {
       if (mainScroller && mainScroller.scrollHeight > mainScroller.clientHeight + 2) {
         const er = el.getBoundingClientRect();
         const mr = mainScroller.getBoundingClientRect();
-        if (er.top < mr.top + pad) {
-          mainScroller.scrollTop = Math.max(0, mainScroller.scrollTop - (mr.top + pad - er.top));
-        } else if (er.bottom > mr.bottom - pad) {
-          mainScroller.scrollTop += er.bottom - (mr.bottom - pad);
+        const contentTopOffset = er.top - mr.top + mainScroller.scrollTop;
+        if (contentTopOffset <= 150) {
+          mainScroller.scrollTop = 0;
+        } else if (er.top < mr.top + 52) {
+          mainScroller.scrollTop = Math.max(0, mainScroller.scrollTop - (mr.top + 52 - er.top));
+        } else if (er.bottom > mr.bottom - 28) {
+          mainScroller.scrollTop += er.bottom - (mr.bottom - 28);
         }
       }
     }
@@ -619,6 +731,16 @@ export class GamepadEngine {
           return;
         }
       }
+      if (this.focusedEl.getAttribute('data-cc-setting-slider') === 'safe-zone') {
+        const stepBtn = this.focusedEl.querySelector<HTMLElement>(
+          dir === 'right' ? '[data-cc-action="safe-zone-up"]' : '[data-cc-action="safe-zone-down"]'
+        );
+        if (stepBtn) {
+          sfx.nav();
+          stepBtn.click();
+          return;
+        }
+      }
       if (this.focusedEl.getAttribute('data-cc-spotify-vol') === 'true') {
         const stepBtn = this.focusedEl.querySelector<HTMLElement>(
           dir === 'right' ? '[data-cc-action="sp-vol-up"]' : '[data-cc-action="sp-vol-down"]'
@@ -633,6 +755,16 @@ export class GamepadEngine {
         sfx.nav();
         this.hud.seekSpotifyDelta(dir === 'right' ? 8 : -8);
         return;
+      }
+      if (this.focusedEl.hasAttribute('data-cc-studio-step')) {
+        const stepBtn = this.focusedEl.querySelector<HTMLElement>(
+          dir === 'right' ? '[data-cc-studio-dir="1"]' : '[data-cc-studio-dir="-1"]'
+        );
+        if (stepBtn) {
+          sfx.nav();
+          stepBtn.click();
+          return;
+        }
       }
     }
 
@@ -761,25 +893,73 @@ export class GamepadEngine {
       }
     }
 
+    if (dir === 'right' && this.focusedEl.closest('.cc-settings-sidebar')) {
+      const sameCol = candidates.filter((el) => Boolean(el.closest('.cc-settings-sidebar')));
+      if (!this.hasSameRowSiblingInDirection(sameCol, this.focusedEl, 'right')) {
+        const target = candidates.find((el) => Boolean(el.closest('.cc-settings-detail')));
+        if (target) {
+          sfx.nav();
+          this.applyFocus(target);
+          return;
+        }
+      }
+    }
+    if (dir === 'left' && this.focusedEl.closest('.cc-settings-detail')) {
+      const sameCol = candidates.filter((el) => Boolean(el.closest('.cc-settings-detail')));
+      if (!this.hasSameRowSiblingInDirection(sameCol, this.focusedEl, 'left')) {
+        const target =
+          candidates.find((el) => el.classList.contains('is-active') && Boolean(el.closest('.cc-settings-sidebar'))) ||
+          candidates.find((el) => Boolean(el.closest('.cc-settings-sidebar')));
+        if (target) {
+          sfx.nav();
+          this.applyFocus(target);
+          return;
+        }
+      }
+    }
+
+    if (dir === 'right' && this.focusedEl.closest('.cc-studio-left')) {
+      const sameCol = candidates.filter((el) => Boolean(el.closest('.cc-studio-left')));
+      if (!this.hasSameRowSiblingInDirection(sameCol, this.focusedEl, 'right')) {
+        const target = candidates.find((el) => Boolean(el.closest('.cc-studio-right')));
+        if (target) {
+          sfx.nav();
+          this.applyFocus(target);
+          return;
+        }
+      }
+    }
+    if (dir === 'left' && this.focusedEl.closest('.cc-studio-right')) {
+      const sameCol = candidates.filter((el) => Boolean(el.closest('.cc-studio-right')));
+      if (!this.hasSameRowSiblingInDirection(sameCol, this.focusedEl, 'left')) {
+        const target = candidates.find((el) => Boolean(el.closest('.cc-studio-left')));
+        if (target) {
+          sfx.nav();
+          this.applyFocus(target);
+          return;
+        }
+      }
+    }
+
     // Keep Left/Right strictly within the same zone (.cc-header vs .cc-main),
     // and keep Up/Down (plus same-row Left/Right when a row has multiple items like channel pills)
     // inside the active split column.
     const inHeader = Boolean(this.focusedEl.closest('.cc-header'));
     const inMain = Boolean(this.focusedEl.closest('.cc-main'));
-    const splitCol = this.focusedEl.closest('.cc-dm-sidebar, .cc-dm-chat-panel, .cc-servers-list, .cc-server-inspector, .cc-music-left, .cc-music-right');
+    const splitCol = this.focusedEl.closest('.cc-dm-sidebar, .cc-dm-chat-panel, .cc-servers-list, .cc-server-inspector, .cc-music-left, .cc-music-right, .cc-settings-sidebar, .cc-settings-detail, .cc-studio-left, .cc-studio-right');
 
     let pool = candidates;
     if (inHeader) {
       pool = candidates.filter((el) => Boolean(el.closest('.cc-header')));
     } else if ((dir === 'left' || dir === 'right') && splitCol) {
       const sameCol = candidates.filter(
-        (el) => el.closest('.cc-dm-sidebar, .cc-dm-chat-panel, .cc-servers-list, .cc-server-inspector, .cc-music-left, .cc-music-right') === splitCol
+        (el) => el.closest('.cc-dm-sidebar, .cc-dm-chat-panel, .cc-servers-list, .cc-server-inspector, .cc-music-left, .cc-music-right, .cc-settings-sidebar, .cc-settings-detail, .cc-studio-left, .cc-studio-right') === splitCol
       );
       if (this.hasSameRowSiblingInDirection(sameCol, this.focusedEl, dir)) {
         pool = sameCol;
       } else if (
-        (dir === 'right' && splitCol.matches('.cc-dm-chat-panel, .cc-server-inspector, .cc-music-right')) ||
-        (dir === 'left' && splitCol.matches('.cc-dm-sidebar, .cc-servers-list, .cc-music-left'))
+        (dir === 'right' && splitCol.matches('.cc-dm-chat-panel, .cc-server-inspector, .cc-music-right, .cc-settings-detail, .cc-studio-right')) ||
+        (dir === 'left' && splitCol.matches('.cc-dm-sidebar, .cc-servers-list, .cc-music-left, .cc-settings-sidebar, .cc-studio-left'))
       ) {
         return;
       } else {
@@ -789,7 +969,7 @@ export class GamepadEngine {
       pool = candidates.filter((el) => Boolean(el.closest('.cc-main')));
     } else if ((dir === 'up' || dir === 'down') && splitCol) {
       const sameCol = candidates.filter(
-        (el) => el.closest('.cc-dm-sidebar, .cc-dm-chat-panel, .cc-servers-list, .cc-server-inspector, .cc-music-left, .cc-music-right') === splitCol
+        (el) => el.closest('.cc-dm-sidebar, .cc-dm-chat-panel, .cc-servers-list, .cc-server-inspector, .cc-music-left, .cc-music-right, .cc-settings-sidebar, .cc-settings-detail, .cc-studio-left, .cc-studio-right') === splitCol
       );
       if (sameCol.length > 0 && !(dir === 'up' && sameCol[0] === this.focusedEl)) {
         pool = sameCol;
@@ -839,7 +1019,7 @@ export class GamepadEngine {
     } else if (dir === 'up') {
       const mainScroller = this.focusedEl.closest<HTMLElement>('.cc-main');
       if (mainScroller && mainScroller.scrollTop > 4) {
-        mainScroller.scrollTo({ top: 0, behavior: 'smooth' });
+        mainScroller.scrollTop = 0;
       } else if (inMain) {
         // Top of content: allow D-pad Up into header tabs (active tab preferred)
         const headerTarget =
@@ -1012,9 +1192,34 @@ export class GamepadEngine {
       this.hud.closeDmModal();
       return;
     }
+    if (this.hud.isGameManageModalOpen()) {
+      sfx.nav();
+      this.hud.closeGameManageModal();
+      return;
+    }
+    if (this.hud.isCustomGameModalOpen()) {
+      sfx.nav();
+      this.hud.closeCustomGameModal();
+      return;
+    }
     if (this.hud.isConfirmModalOpen()) {
       sfx.nav();
       this.hud.closeConfirmModal();
+      return;
+    }
+    if (this.hud.isUninstallModalOpen()) {
+      sfx.nav();
+      this.hud.closeUninstallModal();
+      return;
+    }
+    if (this.hud.isDs4ImportModalOpen()) {
+      sfx.nav();
+      this.hud.closeDs4ImportModal();
+      return;
+    }
+    if (this.hud.isStudioCapturing()) {
+      sfx.nav();
+      this.hud.cancelStudioCapture();
       return;
     }
     if (this.hud.isGuideModalOpen()) {
@@ -1063,6 +1268,18 @@ export class GamepadEngine {
       return;
     }
 
+    // In Console Mode Settings detail pane, Circle backs out to the Settings category sidebar first
+    if (this.hud.getActiveTab() === 'settings' && this.focusedEl?.closest('.cc-settings-detail')) {
+      const sidebarTarget = document.querySelector<HTMLElement>(
+        '.cc-settings-sidebar [data-cc-focusable].is-active, .cc-settings-sidebar [data-cc-focusable]'
+      );
+      if (sidebarTarget) {
+        sfx.nav();
+        this.applyFocus(sidebarTarget);
+        return;
+      }
+    }
+
     // In Console Mode, Circle backs up to Voice Hub (or top element) rather than hiding Discord
     sfx.nav();
     this.hud.setTab('hub');
@@ -1082,6 +1299,11 @@ export class GamepadEngine {
           closeChip.click();
           return;
         }
+      }
+      const manageGameId = this.focusedEl.getAttribute('data-cc-square-manage-id');
+      if (manageGameId) {
+        this.hud.openGameManageModal(manageGameId);
+        return;
       }
       const friendId = this.focusedEl.getAttribute('data-cc-call-friend');
       if (friendId) {
@@ -1124,6 +1346,10 @@ export class GamepadEngine {
     const state = this.getState();
     if (state.classicUi) {
       this.scrollActiveView(dir === -1 ? -240 : 240);
+      return;
+    }
+    if (this.hud.isControllerStudioActive()) {
+      this.hud.switchStudioSubTab(dir);
       return;
     }
     if (this.hud.getActiveTab() === 'music' && this.hud.isSpotifyActive()) {
@@ -1169,7 +1395,7 @@ export class GamepadEngine {
       ?.closest<HTMLElement>('.cc-dm-chat-panel, .cc-server-inspector')
       ?.querySelector<HTMLElement>('.cc-chat-feed');
     const innerList = this.focusedEl?.closest<HTMLElement>(
-      '.cc-chat-feed, .cc-sp-collections, .cc-sp-tracks, .cc-sp-lyrics, [data-cc-scroll-key], .cc-games-grid, .cc-sys-list'
+      '.cc-chat-feed, .cc-sp-collections, .cc-sp-tracks, .cc-sp-lyrics, [data-cc-scroll-key], .cc-games-grid, .cc-file-browser-list, .cc-sys-list, .cc-settings-sidebar, .cc-settings-detail, .cc-studio-left, .cc-studio-right, .cc-studio-import-list'
     );
     const canScrollInner =
       innerList &&

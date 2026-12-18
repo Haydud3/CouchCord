@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-scan-ds4windows-profiles"
+description = "Enables the scan_ds4windows_profiles command without any pre-configured scope."
+commands.allow = ["scan_ds4windows_profiles"]
+
+[[permission]]
+identifier = "deny-scan-ds4windows-profiles"
+description = "Denies the scan_ds4windows_profiles command without any pre-configured scope."
+commands.deny = ["scan_ds4windows_profiles"]

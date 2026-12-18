@@ -2,7 +2,7 @@ use tauri::{AppHandle, WebviewWindow};
 use tauri_plugin_autostart::ManagerExt as AutostartExt;
 
 #[cfg(target_os = "windows")]
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicIsize, Ordering};
 
 #[cfg(target_os = "windows")]
 const TASK_NAME: &str = "CouchCordLogon";
@@ -10,8 +10,6 @@ const TASK_NAME: &str = "CouchCordLogon";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(target_os = "windows")]
 static LAST_EXTERNAL_HWND: AtomicIsize = AtomicIsize::new(0);
-#[cfg(target_os = "windows")]
-static AIR_MOUSE_ACTIVE: AtomicBool = AtomicBool::new(false);
 #[cfg(target_os = "windows")]
 static SINGLE_INSTANCE_MUTEX: AtomicIsize = AtomicIsize::new(0);
 #[cfg(target_os = "windows")]
@@ -1312,149 +1310,14 @@ pub fn compute_air_mouse_delta(rx: i16, ry: i16, deadzone: i16, max_speed: f32) 
 }
 
 pub fn stop_air_mouse() {
-    #[cfg(target_os = "windows")]
-    AIR_MOUSE_ACTIVE.store(false, Ordering::SeqCst);
+    crate::controller::stop_air_mouse();
 }
 
-#[cfg(target_os = "windows")]
 pub fn start_air_mouse<F>(on_b_exit: F)
 where
     F: FnOnce() + Send + 'static,
 {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-        MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL,
-        MOUSEINPUT,
-    };
-    use windows_sys::Win32::UI::Input::XboxController::{
-        XInputGetState, XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_B, XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE,
-        XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE, XINPUT_GAMEPAD_X, XINPUT_STATE,
-    };
-
-    if AIR_MOUSE_ACTIVE.swap(true, Ordering::SeqCst) {
-        return;
-    }
-
-    let _ = std::thread::Builder::new()
-        .name("couchcord-air-mouse".to_string())
-        .spawn(move || {
-            let send_mouse = |flags: u32, dx: i32, dy: i32, mouse_data: u32| {
-                let input = INPUT {
-                    r#type: INPUT_MOUSE,
-                    Anonymous: INPUT_0 {
-                        mi: MOUSEINPUT {
-                            dx,
-                            dy,
-                            mouseData: mouse_data,
-                            dwFlags: flags,
-                            time: 0,
-                            dwExtraInfo: 0,
-                        },
-                    },
-                };
-                // SAFETY: Valid single INPUT_MOUSE struct passed to SendInput.
-                unsafe {
-                    let _ = SendInput(1, &input, std::mem::size_of::<INPUT>() as i32);
-                }
-            };
-
-            let mut prev_a = false;
-            let mut prev_x = false;
-            let mut prev_b = false;
-            let mut left_held = false;
-            let mut right_held = false;
-            let mut exit_cb = Some(on_b_exit);
-
-            while AIR_MOUSE_ACTIVE.load(Ordering::SeqCst) {
-                let mut active_state: Option<XINPUT_STATE> = None;
-                for slot in 0..4u32 {
-                    let mut st = XINPUT_STATE::default();
-                    // SAFETY: Standard XInputGetState poll into stack struct.
-                    if unsafe { XInputGetState(slot, &mut st) } == 0 {
-                        active_state = Some(st);
-                        break;
-                    }
-                }
-
-                if let Some(st) = active_state {
-                    let buttons = st.Gamepad.wButtons;
-                    let a_down = (buttons & XINPUT_GAMEPAD_A) != 0;
-                    let x_down = (buttons & XINPUT_GAMEPAD_X) != 0;
-                    let b_down = (buttons & XINPUT_GAMEPAD_B) != 0;
-
-                    if b_down && !prev_b {
-                        AIR_MOUSE_ACTIVE.store(false, Ordering::SeqCst);
-                        if left_held {
-                            send_mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0);
-                            left_held = false;
-                        }
-                        if right_held {
-                            send_mouse(MOUSEEVENTF_RIGHTUP, 0, 0, 0);
-                            right_held = false;
-                        }
-                        if let Some(cb) = exit_cb.take() {
-                            cb();
-                        }
-                        break;
-                    }
-
-                    if a_down && !prev_a {
-                        send_mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0);
-                        left_held = true;
-                    } else if !a_down && prev_a && left_held {
-                        send_mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0);
-                        left_held = false;
-                    }
-
-                    if x_down && !prev_x {
-                        send_mouse(MOUSEEVENTF_RIGHTDOWN, 0, 0, 0);
-                        right_held = true;
-                    } else if !x_down && prev_x && right_held {
-                        send_mouse(MOUSEEVENTF_RIGHTUP, 0, 0, 0);
-                        right_held = false;
-                    }
-
-                    let (dx, dy) = compute_air_mouse_delta(
-                        st.Gamepad.sThumbRX,
-                        st.Gamepad.sThumbRY,
-                        XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE as i16,
-                        22.0,
-                    );
-                    if dx != 0 || dy != 0 {
-                        send_mouse(MOUSEEVENTF_MOVE, dx, dy, 0);
-                    }
-
-                    let ly = st.Gamepad.sThumbLY;
-                    let l_dz = XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE as i32;
-                    if (ly as i32).abs() > l_dz {
-                        let norm = (((ly as i32).abs() - l_dz) as f32) / ((32767 - l_dz) as f32);
-                        let wheel = (norm.clamp(0.0, 1.0) * 48.0).round().max(1.0) as i32
-                            * if ly > 0 { 1 } else { -1 };
-                        send_mouse(MOUSEEVENTF_WHEEL, 0, 0, wheel as u32);
-                    }
-
-                    prev_a = a_down;
-                    prev_x = x_down;
-                    prev_b = b_down;
-                }
-
-                std::thread::sleep(std::time::Duration::from_millis(16));
-            }
-
-            if left_held {
-                send_mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0);
-            }
-            if right_held {
-                send_mouse(MOUSEEVENTF_RIGHTUP, 0, 0, 0);
-            }
-        });
-}
-
-#[cfg(not(target_os = "windows"))]
-pub fn start_air_mouse<F>(_on_b_exit: F)
-where
-    F: FnOnce() + Send + 'static,
-{
+    crate::controller::start_air_mouse(on_b_exit);
 }
 
 #[cfg(all(test, target_os = "windows"))]

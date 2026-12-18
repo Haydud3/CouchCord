@@ -7,6 +7,7 @@ import { ipc } from './ipc';
 import { ControllerOsk } from './osk';
 import { CompactVoicePip } from './pip';
 import type { CouchCordState } from './types';
+import { initWebRuntime } from './web_runtime';
 
 function safeStorageGet(key: string): string | null {
   try {
@@ -18,11 +19,22 @@ function safeStorageGet(key: string): string | null {
 
 function bootstrap(): void {
   if (document.getElementById('couchcord-root')) return;
+  initWebRuntime();
 
   const savedOpacity = Number(safeStorageGet('couchcord.bg_opacity.v1') || '0.58');
   if (Number.isFinite(savedOpacity)) {
     const clampedOpacity = Math.max(0.15, Math.min(0.95, savedOpacity));
     document.documentElement.style.setProperty('--cc-bg-opacity', clampedOpacity.toFixed(2));
+  }
+  const savedSafeZone = Number(safeStorageGet('couchcord.safe_zone.v1') || '0');
+  if (Number.isFinite(savedSafeZone)) {
+    const clampedSafe = Math.max(0, Math.min(6, savedSafeZone));
+    document.documentElement.style.setProperty('--cc-safe-inset', `${clampedSafe.toFixed(1)}%`);
+  }
+  const savedUiScale = Number(safeStorageGet('couchcord.ui_scale.v1') || '100');
+  if (Number.isFinite(savedUiScale)) {
+    const clampedScale = Math.max(90, Math.min(135, savedUiScale));
+    document.documentElement.style.setProperty('--cc-ui-scale', (clampedScale / 100).toFixed(2));
   }
 
   let currentState: CouchCordState = {
@@ -277,6 +289,11 @@ function bootstrap(): void {
 
   window.__COUCHCORD_PIP_TELEMETRY__ = (perf) => {
     pip.setTelemetry(perf);
+  };
+
+  window.__COUCHCORD_NATIVE_PAD__ = (pad) => {
+    hud.setNativeControllerState(pad);
+    gamepad.onNativePadUpdate(pad);
   };
 
   window.__COUCHCORD_HUD_EVENT__ = (ev) => {

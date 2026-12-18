@@ -181,6 +181,21 @@ pub fn should_trigger_now_playing_toast(
     Some(key)
 }
 
+pub const SPOTIFY_LOGIN_URL: &str =
+    "https://accounts.spotify.com/en/login?continue=https%3A%2F%2Fopen.spotify.com%2F";
+
+pub fn navigate_spotify_to_login(win: &WebviewWindow) -> Result<(), String> {
+    let login_url: tauri::Url = SPOTIFY_LOGIN_URL
+        .parse()
+        .map_err(|e| format!("Invalid Spotify login URL: {e}"))?;
+    let current = win.url().ok().map(|u| u.to_string()).unwrap_or_default();
+    if !current.contains("accounts.spotify.com") {
+        win.navigate(login_url)
+            .map_err(|e| format!("Failed navigating Spotify to sign-in page: {e}"))?;
+    }
+    Ok(())
+}
+
 pub fn ensure_spotify_window(app: &AppHandle, shared_args: &str) -> Result<WebviewWindow, String> {
     if let Some(existing) = app.get_webview_window("spotify") {
         platform::set_webview_suspended(&existing, false);

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-controller-stream-active"
+description = "Enables the set_controller_stream_active command without any pre-configured scope."
+commands.allow = ["set_controller_stream_active"]
+
+[[permission]]
+identifier = "deny-set-controller-stream-active"
+description = "Denies the set_controller_stream_active command without any pre-configured scope."
+commands.deny = ["set_controller_stream_active"]

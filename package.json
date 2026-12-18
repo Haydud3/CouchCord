@@ -1,0 +1,17 @@
+{
+  "name": "couchcord-web",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node server.mjs",
+    "build": "node src-inject/build.mjs",
+    "lint": "tsc -p src-inject/tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@tauri-apps/plugin-process": "^2.4.0",
+    "@tauri-apps/plugin-updater": "^2.14.1",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2"
+  }
+}

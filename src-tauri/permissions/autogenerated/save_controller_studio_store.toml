@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-save-controller-studio-store"
+description = "Enables the save_controller_studio_store command without any pre-configured scope."
+commands.allow = ["save_controller_studio_store"]
+
+[[permission]]
+identifier = "deny-save-controller-studio-store"
+description = "Denies the save_controller_studio_store command without any pre-configured scope."
+commands.deny = ["save_controller_studio_store"]

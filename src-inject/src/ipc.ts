@@ -1,13 +1,21 @@
 import type {
   AppSettings,
   ControllerBatteryInfo,
+  ControllerStudioStore,
   CouchCordState,
+  DirectoryListing,
   DisplaySummary,
+  DriverStatus,
+  Ds4ImportResult,
+  Ds4XmlScanItem,
   GameLibraryEntry,
+  GyroConfig,
   HudMode,
+  NativeControllerState,
   PipTelemetryPayload,
   SpotifySnapshot,
-  SystemSnapshot
+  SystemSnapshot,
+  UninstallPlanSummary
 } from './types';
 
 interface TauriInternals {
@@ -24,6 +32,7 @@ declare global {
     __COUCHCORD_SPOTIFY_SYNC__?: (snapshot: SpotifySnapshot) => void;
     __COUCHCORD_BATTERY_SYNC__?: (controllers: ControllerBatteryInfo[]) => void;
     __COUCHCORD_PIP_TELEMETRY__?: (perf: PipTelemetryPayload) => void;
+    __COUCHCORD_NATIVE_PAD__?: (pad: NativeControllerState) => void;
     __COUCHCORD_HUD_EVENT__?: (event: {
       kind?: string;
       type?: string;
@@ -229,6 +238,10 @@ export const ipc = {
     return invokeTauri<SpotifySnapshot>('spotify_get_state');
   },
 
+  spotifyOpenLogin(): Promise<SpotifySnapshot | null> {
+    return invokeTauri<SpotifySnapshot>('spotify_open_login');
+  },
+
   spotifySetClassic(enabled: boolean): Promise<SpotifySnapshot | null> {
     return invokeTauri<SpotifySnapshot>('spotify_set_classic', { enabled });
   },
@@ -276,11 +289,103 @@ export const ipc = {
     return invokeTauri<string>('launch_game', { launchUri });
   },
 
+  browseGameDirectory(path?: string | null): Promise<DirectoryListing | null> {
+    return invokeTauri<DirectoryListing>('browse_game_directory', { path: path ?? null });
+  },
+
+  addCustomGame(title: string | null, exePath: string): Promise<GameLibraryEntry | null> {
+    return invokeTauri<GameLibraryEntry>('add_custom_game', {
+      title: title && title.trim() ? title.trim() : null,
+      exePath
+    });
+  },
+
+  removeCustomGame(id: string): Promise<void> {
+    return invokeTauri<void>('remove_custom_game', { id }).then(() => undefined);
+  },
+
+  refreshGameCover(id: string): Promise<string | null> {
+    return invokeTauri<string | null>('refresh_game_cover', { id });
+  },
+
   setAirMouseEnabled(enabled: boolean): Promise<boolean | null> {
     return invokeTauri<boolean>('set_air_mouse_enabled', { enabled });
   },
 
   forceKillActiveGame(): Promise<string | null> {
     return invokeTauri<string>('force_kill_active_game');
+  },
+
+  getNativeControllerState(): Promise<NativeControllerState | null> {
+    return invokeTauri<NativeControllerState>('get_native_controller_state');
+  },
+
+  setControllerStreamActive(active: boolean): Promise<void> {
+    return invokeTauri<void>('set_controller_stream_active', { active }).then(() => undefined);
+  },
+
+  setGyroSettings(sensitivity: number, invertY: boolean): Promise<GyroConfig | null> {
+    return invokeTauri<GyroConfig>('set_gyro_settings', { sensitivity, invertY });
+  },
+
+  calibrateGyroZero(): Promise<GyroConfig | null> {
+    return invokeTauri<GyroConfig>('calibrate_gyro_zero');
+  },
+
+  setDisplayCalibration(tvSafeZonePct: number, uiScalePct: number): Promise<void> {
+    return invokeTauri<void>('set_display_calibration', {
+      tvSafeZonePct,
+      uiScalePct
+    }).then(() => undefined);
+  },
+
+  setCouchShellMode(enabled: boolean): Promise<boolean | null> {
+    return invokeTauri<boolean>('set_couch_shell_mode', { enabled });
+  },
+
+  exitToDesktop(): Promise<void> {
+    return invokeTauri<void>('exit_to_desktop').then(() => undefined);
+  },
+
+  enterCouchShell(): Promise<void> {
+    return invokeTauri<void>('enter_couch_shell').then(() => undefined);
+  },
+
+  getControllerStudioStore(): Promise<ControllerStudioStore | null> {
+    return invokeTauri<ControllerStudioStore>('get_controller_studio_store');
+  },
+
+  saveControllerStudioStore(store: ControllerStudioStore): Promise<ControllerStudioStore | null> {
+    return invokeTauri<ControllerStudioStore>('save_controller_studio_store', { store });
+  },
+
+  getDriverStatus(): Promise<DriverStatus | null> {
+    return invokeTauri<DriverStatus>('get_driver_status');
+  },
+
+  installVirtualDrivers(target: 'vigem' | 'hidhide' | 'both'): Promise<string | null> {
+    return invokeTauri<string>('install_virtual_drivers', { target });
+  },
+
+  testControllerRumble(left: number, right: number): Promise<void> {
+    return invokeTauri<void>('test_controller_rumble', { left, right }).then(() => undefined);
+  },
+
+  scanDs4WindowsProfiles(): Promise<Ds4XmlScanItem[] | null> {
+    return invokeTauri<Ds4XmlScanItem[]>('scan_ds4windows_profiles');
+  },
+
+  importDs4WindowsProfiles(selectedPaths?: string[] | null): Promise<Ds4ImportResult | null> {
+    return invokeTauri<Ds4ImportResult>('import_ds4windows_profiles', {
+      selectedPaths: selectedPaths && selectedPaths.length > 0 ? selectedPaths : null
+    });
+  },
+
+  inspectUninstallPlan(): Promise<UninstallPlanSummary | null> {
+    return invokeTauri<UninstallPlanSummary>('inspect_uninstall_plan');
+  },
+
+  executeCompleteUninstall(removeDrivers: boolean): Promise<string | null> {
+    return invokeTauri<string>('execute_complete_uninstall', { removeDrivers });
   }
 };

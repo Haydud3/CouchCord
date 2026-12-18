@@ -650,15 +650,36 @@ pub fn is_filtered_window(title: &str, exe_name: &str) -> bool {
             | "searchhost.exe"
             | "lockapp.exe"
             | "applicationframehost.exe"
+            | "systemsettings.exe"
+            | "systemsettingsadminflows.exe"
+            | "control.exe"
+            | "mmc.exe"
+            | "taskmgr.exe"
+            | "nvidia overlay.exe"
+            | "nvidia app.exe"
+            | "geforce experience.exe"
+            | "radeonsoftware.exe"
+            | "calculatorapp.exe"
+            | "snippingtool.exe"
+            | "screenclippinghost.exe"
+            | "gamebar.exe"
+            | "gamebarftserver.exe"
     ) {
         return true;
     }
-    if lower_exe == "explorer.exe"
-        && matches!(
-            lower_title.as_str(),
-            "program manager" | "windows input experience" | ""
-        )
-    {
+    if matches!(
+        lower_title.as_str(),
+        "settings"
+            | "windows settings"
+            | "control panel"
+            | "task manager"
+            | "microsoft store"
+            | "nvidia overlay"
+            | "nvidia app"
+            | "xbox game bar"
+            | "program manager"
+            | "windows input experience"
+    ) {
         return true;
     }
     false
@@ -839,12 +860,15 @@ pub fn list_running_apps(self_hwnd: isize, last_external_hwnd: isize) -> Vec<Run
             return 1;
         }
 
+        let is_util = is_non_game_utility_exe(&exe_name)
+            || is_non_game_window_title(&title);
+
         collector.items.push(RunningAppInfo {
             hwnd: hwnd_raw,
             pid,
             title,
             exe_name,
-            is_game: hwnd_raw == collector.last_external_hwnd,
+            is_game: hwnd_raw == collector.last_external_hwnd && !is_util,
         });
         1
     }
@@ -4262,6 +4286,22 @@ pub fn launch_or_focus_launcher(id: &str, self_hwnd: isize) -> Result<String, St
     Ok(format!("Launched {display_name}"))
 }
 
+fn is_non_game_window_title(title: &str) -> bool {
+    matches!(
+        title.trim().to_ascii_lowercase().as_str(),
+        "settings"
+            | "windows settings"
+            | "control panel"
+            | "task manager"
+            | "microsoft store"
+            | "nvidia overlay"
+            | "nvidia app"
+            | "xbox game bar"
+            | "program manager"
+            | "windows input experience"
+    )
+}
+
 fn is_non_game_utility_exe(exe_name: &str) -> bool {
     let lower = exe_name.trim().to_ascii_lowercase();
     matches!(
@@ -4289,6 +4329,25 @@ fn is_non_game_utility_exe(exe_name: &str) -> bool {
             | "taskmgr.exe"
             | "obs64.exe"
             | "couchcord.exe"
+            | "systemsettings.exe"
+            | "systemsettingsadminflows.exe"
+            | "applicationframehost.exe"
+            | "control.exe"
+            | "mmc.exe"
+            | "nvidia overlay.exe"
+            | "nvidia app.exe"
+            | "geforce experience.exe"
+            | "radeonsoftware.exe"
+            | "calculatorapp.exe"
+            | "snippingtool.exe"
+            | "screenclippinghost.exe"
+            | "gamebar.exe"
+            | "gamebarftserver.exe"
+            | "shellexperiencehost.exe"
+            | "searchhost.exe"
+            | "textinputhost.exe"
+            | "lockapp.exe"
+            | "startmenuexperiencehost.exe"
     ) || lower.contains("playnite")
 }
 
@@ -4297,6 +4356,9 @@ pub fn score_game_window(
     covers_monitor: bool,
     is_last_external: bool,
 ) -> i32 {
+    if is_non_game_window_title(&app.title) {
+        return -150;
+    }
     let mut score = 0i32;
     if covers_monitor {
         score += 60;
@@ -4306,7 +4368,7 @@ pub fn score_game_window(
     }
     let lower = app.exe_name.to_ascii_lowercase();
     if is_non_game_utility_exe(&lower) {
-        score -= 50;
+        score -= 150;
     } else if covers_monitor
         || lower.contains("shipping")
         || lower.contains("game")
@@ -4407,6 +4469,33 @@ pub struct GameLibraryEntry {
     pub has_cover: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cover_path: Option<String>,
+    #[serde(default)]
+    pub removable: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectoryQuickRoot {
+    pub label: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectoryEntryItem {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub is_launchable: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectoryListing {
+    pub current_path: String,
+    pub parent_path: Option<String>,
+    pub quick_roots: Vec<DirectoryQuickRoot>,
+    pub entries: Vec<DirectoryEntryItem>,
 }
 
 const MAX_COVER_FILE_BYTES: u64 = 1_600_000;
@@ -4788,6 +4877,7 @@ pub fn parse_steam_acf_manifest(raw: &str) -> Option<GameLibraryEntry> {
         hwnd: None,
         has_cover: false,
         cover_path: None,
+        removable: false,
     })
 }
 
@@ -4828,14 +4918,691 @@ pub fn parse_epic_manifest_item(raw: &str) -> Option<GameLibraryEntry> {
         hwnd: None,
         has_cover,
         cover_path,
+        removable: false,
     })
 }
 
-fn games_cache_file_path() -> Option<std::path::PathBuf> {
+fn couchcord_data_dir() -> Option<std::path::PathBuf> {
     std::env::var("LOCALAPPDATA")
         .or_else(|_| std::env::var("HOME"))
         .ok()
-        .map(|base| std::path::PathBuf::from(base).join("CouchCord").join("games_cache.json"))
+        .map(|base| std::path::PathBuf::from(base).join("CouchCord"))
+}
+
+fn games_cache_file_path() -> Option<std::path::PathBuf> {
+    couchcord_data_dir().map(|dir| dir.join("games_cache.json"))
+}
+
+fn custom_games_file_path() -> Option<std::path::PathBuf> {
+    couchcord_data_dir().map(|dir| dir.join("custom_games.json"))
+}
+
+fn game_covers_cache_dir() -> Option<std::path::PathBuf> {
+    couchcord_data_dir().map(|dir| dir.join("covers"))
+}
+
+fn sanitize_cover_key(id: &str) -> String {
+    id.chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect()
+}
+
+fn find_cached_cover_in_dir(covers_dir: &std::path::Path, id: &str) -> Option<std::path::PathBuf> {
+    let key = sanitize_cover_key(id);
+    for ext in ["jpg", "jpeg", "png", "webp", "bmp"] {
+        let cand = covers_dir.join(format!("{key}.{ext}"));
+        if is_valid_cover_file(&cand) {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+pub fn clean_game_title_for_search(raw: &str) -> String {
+    let replaced = raw
+        .replace(['™', '®', '©'], "")
+        .replace("(TM)", "")
+        .replace("(R)", "")
+        .replace(['_', '.'], " ");
+    let mut words: Vec<&str> = replaced.split_whitespace().collect();
+    while let Some(last) = words.last() {
+        let lower = last.to_ascii_lowercase();
+        if matches!(lower.as_str(), "exe" | "win64" | "win32" | "x64" | "x86" | "shipping" | "launcher") {
+            words.pop();
+        } else {
+            break;
+        }
+    }
+    words.join(" ").trim().to_string()
+}
+
+fn url_encode_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() * 2);
+    for b in input.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char);
+            }
+            b' ' => out.push_str("%20"),
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+fn detect_image_extension(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() < 16 || (bytes.len() as u64) > MAX_COVER_FILE_BYTES {
+        return None;
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("jpg")
+    } else if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
+        Some("png")
+    } else if &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("webp")
+    } else if bytes.starts_with(b"BM") {
+        Some("bmp")
+    } else {
+        None
+    }
+}
+
+fn http_get_bytes(url: &str, max_bytes: usize) -> Option<Vec<u8>> {
+    let mut cmd = {
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let mut c = std::process::Command::new("curl.exe");
+            c.creation_flags(CREATE_NO_WINDOW);
+            c
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            std::process::Command::new("curl")
+        }
+    };
+    let output = cmd
+        .args([
+            "--silent",
+            "--show-error",
+            "--location",
+            "--fail",
+            "--max-time",
+            "6",
+            "--user-agent",
+            "CouchCord/0.2 (GameCoverLookup)",
+            url,
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() || output.stdout.is_empty() || output.stdout.len() > max_bytes {
+        return None;
+    }
+    Some(output.stdout)
+}
+
+fn title_match_score(query: &str, candidate: &str) -> i32 {
+    let q = clean_game_title_for_search(query).to_ascii_lowercase();
+    let c = clean_game_title_for_search(candidate).to_ascii_lowercase();
+    if q.is_empty() || c.is_empty() {
+        return 0;
+    }
+    if q == c {
+        return 1000;
+    }
+    let mut score = 0i32;
+    if c.starts_with(&q) || q.starts_with(&c) {
+        score += 400;
+    } else if c.contains(&q) {
+        score += 220;
+    }
+    let q_words: Vec<&str> = q.split_whitespace().collect();
+    for w in &q_words {
+        if c.split_whitespace().any(|cw| cw == *w) {
+            score += 90;
+        }
+    }
+    if c.contains("soundtrack") || c.contains("dlc") || c.contains("artbook") || c.contains("demo") {
+        score -= 180;
+    }
+    score
+}
+
+fn download_and_cache_image(covers_dir: &std::path::Path, id: &str, url: &str) -> Option<std::path::PathBuf> {
+    let bytes = http_get_bytes(url, MAX_COVER_FILE_BYTES as usize)?;
+    let ext = detect_image_extension(&bytes)?;
+    let _ = std::fs::create_dir_all(covers_dir);
+    let key = sanitize_cover_key(id);
+    for old_ext in ["jpg", "jpeg", "png", "webp", "bmp"] {
+        let old = covers_dir.join(format!("{key}.{old_ext}"));
+        if old.is_file() {
+            let _ = std::fs::remove_file(old);
+        }
+    }
+    let dest = covers_dir.join(format!("{key}.{ext}"));
+    std::fs::write(&dest, &bytes).ok()?;
+    Some(dest)
+}
+
+fn resolve_local_exe_cover(exe_path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let parent = exe_path.parent()?;
+    resolve_epic_cover_path(parent).or_else(|| parent.parent().and_then(resolve_epic_cover_path))
+}
+
+fn fetch_and_cache_web_cover_to_dir(
+    covers_dir: &std::path::Path,
+    id: &str,
+    title: &str,
+    exe_hint: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
+    if let Some(exe) = exe_hint {
+        if let Some(local) = resolve_local_exe_cover(exe) {
+            if is_valid_cover_file(&local) {
+                return Some(local);
+            }
+        }
+    }
+
+    let cleaned = clean_game_title_for_search(title);
+    if cleaned.len() < 2 {
+        return None;
+    }
+    let encoded = url_encode_component(&cleaned);
+
+    // 1. Steam Store Search API (keyless, fast CDN artwork)
+    let steam_search_url =
+        format!("https://store.steampowered.com/api/storesearch/?term={encoded}&l=english&cc=us");
+    if let Some(raw) = http_get_bytes(&steam_search_url, 260_000) {
+        if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&raw) {
+            if let Some(items) = json.get("items").and_then(|v| v.as_array()) {
+                let best = items
+                    .iter()
+                    .filter_map(|item| {
+                        let name = item.get("name")?.as_str()?;
+                        let app_id = item.get("id")?.as_u64()?;
+                        let score = title_match_score(&cleaned, name);
+                        let tiny = item.get("tiny_image").and_then(|t| t.as_str()).map(|s| s.to_string());
+                        Some((score, app_id, tiny))
+                    })
+                    .max_by_key(|(s, _, _)| *s);
+                if let Some((score, app_id, tiny)) = best {
+                    if score >= 90 {
+                        let candidates = [
+                            format!("https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{app_id}/library_600x900.jpg"),
+                            format!("https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{app_id}/header.jpg"),
+                            tiny.unwrap_or_default(),
+                        ];
+                        for url in candidates {
+                            if url.starts_with("https://") {
+                                if let Some(saved) = download_and_cache_image(covers_dir, id, &url) {
+                                    return Some(saved);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. GOG Catalog Search API (keyless, handles non-Steam PC & classic releases)
+    let gog_url = format!("https://catalog.gog.com/v1/catalog?query=like:{encoded}&limit=6");
+    if let Some(raw) = http_get_bytes(&gog_url, 320_000) {
+        if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&raw) {
+            if let Some(products) = json.get("products").and_then(|v| v.as_array()) {
+                let best = products
+                    .iter()
+                    .filter_map(|prod| {
+                        let name = prod.get("title")?.as_str()?;
+                        let score = title_match_score(&cleaned, name);
+                        let v_img = prod.get("coverVertical").and_then(|v| v.as_str()).map(|s| s.to_string());
+                        let h_img = prod.get("coverHorizontal").and_then(|v| v.as_str()).map(|s| s.to_string());
+                        Some((score, v_img, h_img))
+                    })
+                    .max_by_key(|(s, _, _)| *s);
+                if let Some((score, v_img, h_img)) = best {
+                    if score >= 90 {
+                        for raw_url in [v_img, h_img].into_iter().flatten() {
+                            let resolved = raw_url.replace("{formatter}", "");
+                            if resolved.starts_with("https://") {
+                                if let Some(saved) = download_and_cache_image(covers_dir, id, &resolved) {
+                                    return Some(saved);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Wikipedia MediaWiki API (keyless broad coverage: emulators, indie, itch.io, Blizzard, Riot, etc.)
+    let wiki_q = url_encode_component(&format!("{cleaned} video game"));
+    let wiki_url = format!(
+        "https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch={wiki_q}&gsrlimit=4&prop=pageimages&piprop=thumbnail&pithumbsize=600&format=json"
+    );
+    if let Some(raw) = http_get_bytes(&wiki_url, 260_000) {
+        if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&raw) {
+            if let Some(pages) = json
+                .get("query")
+                .and_then(|q| q.get("pages"))
+                .and_then(|p| p.as_object())
+            {
+                let best = pages
+                    .values()
+                    .filter_map(|page| {
+                        let page_title = page.get("title")?.as_str()?;
+                        let thumb = page
+                            .get("thumbnail")
+                            .and_then(|t| t.get("source"))
+                            .and_then(|s| s.as_str())?;
+                        let score = title_match_score(&cleaned, page_title);
+                        Some((score, thumb.to_string()))
+                    })
+                    .max_by_key(|(s, _)| *s);
+                if let Some((score, thumb_url)) = best {
+                    if score >= 80 && thumb_url.starts_with("https://") {
+                        if let Some(saved) = download_and_cache_image(covers_dir, id, &thumb_url) {
+                            return Some(saved);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn load_custom_games_from(path: &std::path::Path) -> Vec<GameLibraryEntry> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Vec<GameLibraryEntry>>(&raw).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|mut e| {
+            e.removable = true;
+            if e.store.trim().is_empty() {
+                e.store = "Custom".to_string();
+            }
+            e
+        })
+        .collect()
+}
+
+fn save_custom_games_to(path: &std::path::Path, games: &[GameLibraryEntry]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Failed creating data dir: {e}"))?;
+    }
+    let json =
+        serde_json::to_string_pretty(games).map_err(|e| format!("Failed serializing custom games: {e}"))?;
+    std::fs::write(path, json).map_err(|e| format!("Failed saving custom games: {e}"))
+}
+
+fn is_launchable_game_path(path: &std::path::Path) -> bool {
+    let Some(ext) = path.extension().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let lower_ext = ext.to_ascii_lowercase();
+    if !matches!(lower_ext.as_str(), "exe" | "lnk" | "url" | "bat" | "cmd") {
+        return false;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    !is_protected_process_name(&file_name)
+        && !matches!(
+            file_name.as_str(),
+            "cmd.exe" | "powershell.exe" | "pwsh.exe" | "conhost.exe" | "systemsettings.exe"
+        )
+}
+
+fn derive_custom_game_id(exe_path: &str) -> String {
+    let norm = exe_path.trim().to_ascii_lowercase();
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in norm.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    let stem = std::path::Path::new(exe_path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("game");
+    let slug: String = stem
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(18)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let slug = if slug.is_empty() { "game".to_string() } else { slug };
+    format!("custom:{slug}-{hash:08x}")
+}
+
+fn derive_custom_game_title(title: Option<&str>, exe_path: &str) -> String {
+    let supplied = title.unwrap_or("").trim();
+    if !supplied.is_empty() {
+        return supplied.to_string();
+    }
+    let stem = std::path::Path::new(exe_path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Custom Game");
+    let cleaned = clean_game_title_for_search(stem);
+    if cleaned.is_empty() {
+        stem.to_string()
+    } else {
+        cleaned
+    }
+}
+
+pub fn add_custom_game_entry(
+    custom_file: &std::path::Path,
+    covers_dir: &std::path::Path,
+    title: Option<String>,
+    exe_path: String,
+    fetch_web_cover: bool,
+) -> Result<GameLibraryEntry, String> {
+    let normalized = exe_path.trim().trim_matches('"').to_string();
+    if normalized.is_empty() {
+        return Err("Select a game executable file first".to_string());
+    }
+    let path_obj = std::path::Path::new(&normalized);
+    if !path_obj.is_file() {
+        return Err("Executable file does not exist".to_string());
+    }
+    if !is_launchable_game_path(path_obj) {
+        return Err("Unsupported file type (choose .exe, .lnk, .url, .bat, or .cmd)".to_string());
+    }
+
+    let final_title = derive_custom_game_title(title.as_deref(), &normalized);
+    let id = derive_custom_game_id(&normalized);
+    let cover_path = if fetch_web_cover {
+        fetch_and_cache_web_cover_to_dir(covers_dir, &id, &final_title, Some(path_obj))
+            .map(|p| p.to_string_lossy().to_string())
+    } else {
+        resolve_local_exe_cover(path_obj)
+            .filter(|p| is_valid_cover_file(p))
+            .map(|p| p.to_string_lossy().to_string())
+    };
+    let has_cover = cover_path.is_some();
+
+    let entry = GameLibraryEntry {
+        id: id.clone(),
+        title: final_title,
+        store: "Custom".to_string(),
+        launch_uri: normalized,
+        last_played: None,
+        is_running: false,
+        hwnd: None,
+        has_cover,
+        cover_path,
+        removable: true,
+    };
+
+    let mut list = load_custom_games_from(custom_file);
+    list.retain(|e| e.id != id && !e.launch_uri.eq_ignore_ascii_case(&entry.launch_uri));
+    list.push(entry.clone());
+    save_custom_games_to(custom_file, &list)?;
+    Ok(entry)
+}
+
+pub fn add_custom_game(title: Option<String>, exe_path: String) -> Result<GameLibraryEntry, String> {
+    let custom_file =
+        custom_games_file_path().ok_or_else(|| "Unable to resolve CouchCord data directory".to_string())?;
+    let covers_dir =
+        game_covers_cache_dir().ok_or_else(|| "Unable to resolve cover cache directory".to_string())?;
+    add_custom_game_entry(&custom_file, &covers_dir, title, exe_path, true)
+}
+
+pub fn remove_custom_game_entry(
+    custom_file: &std::path::Path,
+    covers_dir: &std::path::Path,
+    id: &str,
+) -> Result<(), String> {
+    let mut list = load_custom_games_from(custom_file);
+    let before = list.len();
+    list.retain(|e| e.id != id);
+    if list.len() == before {
+        return Err("Custom game entry not found".to_string());
+    }
+    save_custom_games_to(custom_file, &list)?;
+    let key = sanitize_cover_key(id);
+    for ext in ["jpg", "jpeg", "png", "webp", "bmp"] {
+        let p = covers_dir.join(format!("{key}.{ext}"));
+        if p.is_file() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+    Ok(())
+}
+
+pub fn remove_custom_game(id: &str) -> Result<(), String> {
+    let custom_file =
+        custom_games_file_path().ok_or_else(|| "Unable to resolve CouchCord data directory".to_string())?;
+    let covers_dir =
+        game_covers_cache_dir().ok_or_else(|| "Unable to resolve cover cache directory".to_string())?;
+    remove_custom_game_entry(&custom_file, &covers_dir, id)
+}
+
+pub fn refresh_game_cover(id: &str) -> Result<Option<String>, String> {
+    let covers_dir =
+        game_covers_cache_dir().ok_or_else(|| "Unable to resolve cover cache directory".to_string())?;
+
+    let mut target_title: Option<String> = None;
+    let mut exe_hint: Option<std::path::PathBuf> = None;
+
+    if let Some(custom_file) = custom_games_file_path() {
+        let list = load_custom_games_from(&custom_file);
+        if let Some(found) = list.iter().find(|e| e.id == id) {
+            target_title = Some(found.title.clone());
+            let p = std::path::PathBuf::from(&found.launch_uri);
+            if p.is_file() {
+                exe_hint = Some(p);
+            }
+        }
+    }
+
+    if target_title.is_none() {
+        if let Some(cache_file) = games_cache_file_path() {
+            if let Ok(raw) = std::fs::read_to_string(&cache_file) {
+                if let Ok(list) = serde_json::from_str::<Vec<GameLibraryEntry>>(&raw) {
+                    if let Some(found) = list.iter().find(|e| e.id == id) {
+                        target_title = Some(found.title.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    let Some(title) = target_title else {
+        return Ok(None);
+    };
+
+    let Some(saved_path) =
+        fetch_and_cache_web_cover_to_dir(&covers_dir, id, &title, exe_hint.as_deref())
+    else {
+        return Ok(None);
+    };
+
+    let saved_str = saved_path.to_string_lossy().to_string();
+    if let Some(custom_file) = custom_games_file_path() {
+        let mut list = load_custom_games_from(&custom_file);
+        let mut changed = false;
+        for e in &mut list {
+            if e.id == id {
+                e.cover_path = Some(saved_str.clone());
+                e.has_cover = true;
+                changed = true;
+            }
+        }
+        if changed {
+            let _ = save_custom_games_to(&custom_file, &list);
+        }
+    }
+    if let Some(cache_file) = games_cache_file_path() {
+        if let Ok(raw) = std::fs::read_to_string(&cache_file) {
+            if let Ok(mut list) = serde_json::from_str::<Vec<GameLibraryEntry>>(&raw) {
+                let mut changed = false;
+                for e in &mut list {
+                    if e.id == id {
+                        e.cover_path = Some(saved_str.clone());
+                        e.has_cover = true;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    if let Ok(json) = serde_json::to_string_pretty(&list) {
+                        let _ = std::fs::write(cache_file, json);
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(read_bounded_cover_data_url(&saved_path))
+}
+
+fn collect_quick_roots() -> Vec<DirectoryQuickRoot> {
+    let mut roots: Vec<DirectoryQuickRoot> = Vec::new();
+    let mut push_unique = |label: String, path: std::path::PathBuf| {
+        if !path.is_dir() {
+            return;
+        }
+        let s = path.to_string_lossy().to_string();
+        if !roots.iter().any(|r| r.path.eq_ignore_ascii_case(&s)) {
+            roots.push(DirectoryQuickRoot { label, path: s });
+        }
+    };
+
+    #[cfg(target_os = "windows")]
+    {
+        for letter in b'C'..=b'Z' {
+            let drive = format!("{}:\\", letter as char);
+            let p = std::path::PathBuf::from(&drive);
+            if p.is_dir() {
+                push_unique(format!("Drive {}:", letter as char), p);
+            }
+        }
+        for (label, candidate) in [
+            ("Games (C:)", std::path::PathBuf::from(r"C:\Games")),
+            ("Games (D:)", std::path::PathBuf::from(r"D:\Games")),
+            ("XboxGames", std::path::PathBuf::from(r"C:\XboxGames")),
+            ("Program Files", std::path::PathBuf::from(r"C:\Program Files")),
+            (
+                "Program Files (x86)",
+                std::path::PathBuf::from(r"C:\Program Files (x86)"),
+            ),
+        ] {
+            push_unique(label.to_string(), candidate);
+        }
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            let home = std::path::PathBuf::from(profile);
+            push_unique("Desktop".to_string(), home.join("Desktop"));
+            push_unique("Downloads".to_string(), home.join("Downloads"));
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            let h = std::path::PathBuf::from(&home);
+            push_unique("Games".to_string(), h.join("Games"));
+            push_unique("Desktop".to_string(), h.join("Desktop"));
+            push_unique("Downloads".to_string(), h.join("Downloads"));
+            push_unique("Home".to_string(), h);
+        }
+        push_unique("Root /".to_string(), std::path::PathBuf::from("/"));
+    }
+
+    roots
+}
+
+pub fn browse_game_directory(path: Option<String>) -> Result<DirectoryListing, String> {
+    let quick_roots = collect_quick_roots();
+    let target_path = match path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => {
+            let p = std::path::PathBuf::from(raw);
+            if p.is_dir() {
+                p
+            } else if let Some(parent) = p.parent().filter(|pp| pp.is_dir()) {
+                parent.to_path_buf()
+            } else {
+                quick_roots
+                    .first()
+                    .map(|r| std::path::PathBuf::from(&r.path))
+                    .unwrap_or_else(|| std::path::PathBuf::from("."))
+            }
+        }
+        None => quick_roots
+            .iter()
+            .find(|r| r.label.contains("Games") || r.label == "Desktop")
+            .or_else(|| quick_roots.first())
+            .map(|r| std::path::PathBuf::from(&r.path))
+            .unwrap_or_else(|| std::path::PathBuf::from(".")),
+    };
+
+    let parent_path = target_path
+        .parent()
+        .filter(|p| p.is_dir() && *p != target_path)
+        .map(|p| p.to_string_lossy().to_string());
+
+    let read_dir = std::fs::read_dir(&target_path)
+        .map_err(|e| format!("Cannot read folder {}: {e}", target_path.display()))?;
+
+    let mut dirs: Vec<DirectoryEntryItem> = Vec::new();
+    let mut files: Vec<DirectoryEntryItem> = Vec::new();
+
+    for entry in read_dir.flatten() {
+        let p = entry.path();
+        let Some(name) = p.file_name().and_then(|s| s.to_str()).map(|s| s.to_string()) else {
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
+        if lower.starts_with('$')
+            || lower.starts_with('.')
+            || matches!(
+                lower.as_str(),
+                "system volume information" | "recovery" | "windows" | "perflogs"
+            )
+        {
+            continue;
+        }
+        if p.is_dir() {
+            dirs.push(DirectoryEntryItem {
+                name,
+                path: p.to_string_lossy().to_string(),
+                is_dir: true,
+                is_launchable: false,
+            });
+        } else if p.is_file() && is_launchable_game_path(&p) {
+            files.push(DirectoryEntryItem {
+                name,
+                path: p.to_string_lossy().to_string(),
+                is_dir: false,
+                is_launchable: true,
+            });
+        }
+    }
+
+    dirs.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
+    files.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
+
+    let mut entries = dirs;
+    entries.extend(files);
+    entries.truncate(240);
+
+    Ok(DirectoryListing {
+        current_path: target_path.to_string_lossy().to_string(),
+        parent_path,
+        quick_roots,
+        entries,
+    })
 }
 
 #[cfg(target_os = "windows")]
@@ -4993,11 +5760,31 @@ pub fn scan_game_library(self_hwnd: isize, force_refresh: bool) -> Vec<GameLibra
     }
 
     let mut entries = entries.unwrap_or_default();
+    if let Some(custom_path) = custom_games_file_path() {
+        for custom in load_custom_games_from(&custom_path) {
+            if !entries.iter().any(|e| e.id == custom.id) {
+                entries.push(custom);
+            }
+        }
+    }
+    let covers_dir = game_covers_cache_dir();
     let mut matched_pids: Vec<u32> = Vec::new();
 
     for entry in &mut entries {
         entry.is_running = false;
         entry.hwnd = None;
+        if !entry
+            .cover_path
+            .as_ref()
+            .map(|p| std::path::Path::new(p).is_file())
+            .unwrap_or(false)
+        {
+            if let Some(ref cdir) = covers_dir {
+                if let Some(cached_cover) = find_cached_cover_in_dir(cdir, &entry.id) {
+                    entry.cover_path = Some(cached_cover.to_string_lossy().to_string());
+                }
+            }
+        }
         entry.has_cover = entry
             .cover_path
             .as_ref()
@@ -5021,7 +5808,10 @@ pub fn scan_game_library(self_hwnd: isize, force_refresh: bool) -> Vec<GameLibra
     }
 
     for app in &running_apps {
-        if matched_pids.contains(&app.pid) {
+        if matched_pids.contains(&app.pid)
+            || is_non_game_utility_exe(&app.exe_name)
+            || is_non_game_window_title(&app.title)
+        {
             continue;
         }
         let covers = window_covers_monitor(app.hwnd);
@@ -5037,6 +5827,7 @@ pub fn scan_game_library(self_hwnd: isize, force_refresh: bool) -> Vec<GameLibra
                 hwnd: Some(app.hwnd),
                 has_cover: false,
                 cover_path: None,
+                removable: false,
             });
         }
     }
@@ -5058,7 +5849,7 @@ pub fn load_game_covers_data_urls(
         return out;
     }
 
-    let entries: Vec<GameLibraryEntry> = games_cache_file_path()
+    let mut entries: Vec<GameLibraryEntry> = games_cache_file_path()
         .and_then(|path| {
             std::fs::read_to_string(path)
                 .ok()
@@ -5081,18 +5872,26 @@ pub fn load_game_covers_data_urls(
             scanned
         });
 
+    if let Some(custom_path) = custom_games_file_path() {
+        entries.extend(load_custom_games_from(&custom_path));
+    }
+    let covers_dir = game_covers_cache_dir();
+
     for id in ids.iter().take(MAX_COVER_BATCH_IDS) {
         if out.contains_key(id) {
             continue;
         }
-        let Some(cover_str) = entries
+        let cover_path = entries
             .iter()
             .find(|e| &e.id == id)
             .and_then(|e| e.cover_path.as_deref())
-        else {
+            .map(std::path::PathBuf::from)
+            .filter(|p| is_valid_cover_file(p))
+            .or_else(|| covers_dir.as_ref().and_then(|d| find_cached_cover_in_dir(d, id)));
+        let Some(path) = cover_path else {
             continue;
         };
-        if let Some(data_url) = read_bounded_cover_data_url(std::path::Path::new(cover_str)) {
+        if let Some(data_url) = read_bounded_cover_data_url(&path) {
             out.insert(id.clone(), data_url);
         }
     }
@@ -5101,10 +5900,17 @@ pub fn load_game_covers_data_urls(
 }
 
 pub fn launch_game_uri(launch_uri: &str) -> Result<String, String> {
-    let trimmed = launch_uri.trim();
+    let trimmed = launch_uri.trim().trim_matches('"');
     let allowed = ["steam://", "com.epicgames.launcher://", "playnite://", "xbox://"];
-    if !allowed.iter().any(|prefix| trimmed.starts_with(prefix)) {
-        return Err("Unsupported game launch URI scheme".to_string());
+    let is_uri = allowed.iter().any(|prefix| trimmed.starts_with(prefix));
+    let mut launch_dir: Option<std::path::PathBuf> = None;
+
+    if !is_uri {
+        let path = std::path::Path::new(trimmed);
+        if !path.is_file() || !is_launchable_game_path(path) {
+            return Err("Unsupported game launch URI or executable path".to_string());
+        }
+        launch_dir = path.parent().map(|p| p.to_path_buf());
     }
 
     #[cfg(target_os = "windows")]
@@ -5125,24 +5931,30 @@ pub fn launch_game_uri(launch_uri: &str) -> Result<String, String> {
 
         let op_w: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
         let uri_w: Vec<u16> = trimmed.encode_utf16().chain(std::iter::once(0)).collect();
-        // SAFETY: Null-terminated UTF-16 verb and URI passed to Win32 ShellExecuteW.
+        let dir_w: Option<Vec<u16>> = launch_dir
+            .as_ref()
+            .filter(|p| p.is_dir())
+            .map(|p| p.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect());
+        let dir_ptr = dir_w.as_ref().map(|v| v.as_ptr()).unwrap_or(std::ptr::null());
+        // SAFETY: Null-terminated UTF-16 verb, URI/path, and optional working dir passed to Win32 ShellExecuteW.
         let res = unsafe {
             ShellExecuteW(
                 std::ptr::null_mut(),
                 op_w.as_ptr(),
                 uri_w.as_ptr(),
                 std::ptr::null(),
-                std::ptr::null(),
+                dir_ptr,
                 1, // SW_SHOWNORMAL
             )
         };
         if res <= 32 {
-            return Err(format!("Failed to launch game URI (code {res})"));
+            return Err(format!("Failed to launch game (code {res})"));
         }
         Ok("Launched game".to_string())
     }
     #[cfg(not(target_os = "windows"))]
     {
+        let _ = launch_dir;
         Ok("Launched game".to_string())
     }
 }
@@ -6168,5 +6980,87 @@ SSID 2 : \n";
             parsed.cover_path.as_deref(),
             Some(eac_splash.to_string_lossy().as_ref())
         );
+    }
+
+    #[test]
+    fn filters_settings_and_system_utilities_from_games() {
+        assert!(super::is_filtered_window("Settings", "ApplicationFrameHost.exe"));
+        assert!(super::is_filtered_window("Settings", "SystemSettings.exe"));
+        assert!(super::is_filtered_window("Windows Settings", "unknown.exe"));
+        assert!(super::is_filtered_window("Task Manager", "Taskmgr.exe"));
+        assert!(!super::is_filtered_window("Elden Ring", "eldenring.exe"));
+
+        let settings_app = RunningAppInfo {
+            hwnd: 901,
+            pid: 9001,
+            title: "Settings".to_string(),
+            exe_name: "SystemSettings.exe".to_string(),
+            is_game: false,
+        };
+        assert!(score_game_window(&settings_app, true, true) < 0);
+
+        let fullscreen_browser = RunningAppInfo {
+            hwnd: 902,
+            pid: 9002,
+            title: "Google Chrome".to_string(),
+            exe_name: "chrome.exe".to_string(),
+            is_game: false,
+        };
+        assert!(score_game_window(&fullscreen_browser, true, true) < 0);
+    }
+
+    #[test]
+    fn custom_games_roundtrip_directory_browse_and_local_launch_validation() {
+        let fixture = ScopedFixtureDir::new("custom_games");
+        let game_dir = fixture.0.join("Hollow_Knight_Silksong");
+        let covers_dir = fixture.0.join("covers");
+        let custom_file = fixture.0.join("custom_games.json");
+        std::fs::create_dir_all(&game_dir).unwrap();
+
+        let fake_exe = game_dir.join("Hollow_Knight_Win64.exe");
+        std::fs::write(&fake_exe, b"MZ_fake_exe").unwrap();
+        let cover_img = game_dir.join("header.jpg");
+        std::fs::write(&cover_img, b"\xff\xd8\xff\xe0dummy_cover").unwrap();
+
+        assert_eq!(
+            super::clean_game_title_for_search("Hollow_Knight_Win64.exe"),
+            "Hollow Knight"
+        );
+
+        let listing =
+            super::browse_game_directory(Some(fixture.0.to_string_lossy().to_string()))
+                .expect("browse dir");
+        assert!(listing
+            .entries
+            .iter()
+            .any(|e| e.is_dir && e.name == "Hollow_Knight_Silksong"));
+
+        let sub_listing =
+            super::browse_game_directory(Some(game_dir.to_string_lossy().to_string()))
+                .expect("browse game dir");
+        assert!(sub_listing
+            .entries
+            .iter()
+            .any(|e| !e.is_dir && e.is_launchable && e.name == "Hollow_Knight_Win64.exe"));
+
+        let added = super::add_custom_game_entry(
+            &custom_file,
+            &covers_dir,
+            None,
+            fake_exe.to_string_lossy().to_string(),
+            false,
+        )
+        .expect("add custom game");
+        assert!(added.removable);
+        assert_eq!(added.store, "Custom");
+        assert_eq!(added.title, "Hollow Knight");
+        assert!(added.has_cover);
+
+        assert!(super::launch_game_uri(&fake_exe.to_string_lossy()).is_ok());
+        assert!(super::launch_game_uri("file:///C:/Windows/System32/cmd.exe").is_err());
+
+        super::remove_custom_game_entry(&custom_file, &covers_dir, &added.id)
+            .expect("remove custom game");
+        assert!(super::load_custom_games_from(&custom_file).is_empty());
     }
 }

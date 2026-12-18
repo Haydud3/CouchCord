@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-import-ds4windows-profiles"
+description = "Enables the import_ds4windows_profiles command without any pre-configured scope."
+commands.allow = ["import_ds4windows_profiles"]
+
+[[permission]]
+identifier = "deny-import-ds4windows-profiles"
+description = "Denies the import_ds4windows_profiles command without any pre-configured scope."
+commands.deny = ["import_ds4windows_profiles"]

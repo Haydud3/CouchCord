@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-refresh-game-cover"
+description = "Enables the refresh_game_cover command without any pre-configured scope."
+commands.allow = ["refresh_game_cover"]
+
+[[permission]]
+identifier = "deny-refresh-game-cover"
+description = "Denies the refresh_game_cover command without any pre-configured scope."
+commands.deny = ["refresh_game_cover"]

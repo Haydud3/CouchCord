@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-inspect-uninstall-plan"
+description = "Enables the inspect_uninstall_plan command without any pre-configured scope."
+commands.allow = ["inspect_uninstall_plan"]
+
+[[permission]]
+identifier = "deny-inspect-uninstall-plan"
+description = "Denies the inspect_uninstall_plan command without any pre-configured scope."
+commands.deny = ["inspect_uninstall_plan"]

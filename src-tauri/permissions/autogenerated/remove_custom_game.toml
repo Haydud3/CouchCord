@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-remove-custom-game"
+description = "Enables the remove_custom_game command without any pre-configured scope."
+commands.allow = ["remove_custom_game"]
+
+[[permission]]
+identifier = "deny-remove-custom-game"
+description = "Denies the remove_custom_game command without any pre-configured scope."
+commands.deny = ["remove_custom_game"]

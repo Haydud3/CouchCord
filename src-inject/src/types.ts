@@ -1,6 +1,22 @@
 export type HudMode = 'HUD_ACTIVE' | 'PIP_VOICE' | 'OSK_ONLY' | 'HIDDEN';
 
-export type ConsoleTab = 'hub' | 'friends' | 'servers' | 'music' | 'system' | 'settings';
+export type ConsoleTab =
+  | 'hub'
+  | 'friends'
+  | 'servers'
+  | 'games'
+  | 'controller'
+  | 'music'
+  | 'system'
+  | 'settings';
+
+export type SettingsCategoryId =
+  | 'controller'
+  | 'display'
+  | 'audio'
+  | 'memory'
+  | 'profile'
+  | 'system';
 
 export interface CouchCordState {
   mode: HudMode;
@@ -81,6 +97,14 @@ export interface AppSettings {
   pipPerfOverlay?: boolean;
   voiceDucking?: boolean;
   disableUpdatePrompts?: boolean;
+  couchShellMode?: boolean;
+  tvSafeZonePct?: number;
+  uiScalePct?: number;
+  gyroSensitivity?: number;
+  gyroInvertY?: boolean;
+  gyroBiasX?: number;
+  gyroBiasY?: number;
+  gyroBiasZ?: number;
 }
 
 export interface WifiNetworkInfo {
@@ -108,6 +132,26 @@ export interface GameLibraryEntry {
   isRunning: boolean;
   hwnd?: number | null;
   hasCover?: boolean;
+  removable?: boolean;
+}
+
+export interface DirectoryQuickRoot {
+  label: string;
+  path: string;
+}
+
+export interface DirectoryEntryItem {
+  name: string;
+  path: string;
+  isDir: boolean;
+  isLaunchable: boolean;
+}
+
+export interface DirectoryListing {
+  currentPath: string;
+  parentPath: string | null;
+  quickRoots: DirectoryQuickRoot[];
+  entries: DirectoryEntryItem[];
 }
 
 export interface SystemSnapshot {
@@ -359,4 +403,199 @@ export interface PipTelemetryPayload {
 export interface GamepadStatus {
   connected: boolean;
   name: string;
+}
+
+export interface GyroConfig {
+  sensitivity: number;
+  deadzone: number;
+  invertY: boolean;
+  biasX: number;
+  biasY: number;
+  biasZ: number;
+}
+
+export type OutputMode = 'passthrough' | 'virtual_x360' | 'virtual_ds4';
+
+export type StickCurveKind =
+  | 'linear'
+  | 'enhanced_precision'
+  | 'quadratic'
+  | 'cubic'
+  | 'ease_out';
+
+export interface StickTuning {
+  innerDeadzone: number;
+  outerCap: number;
+  antiDeadzone: number;
+  axialSnap: number;
+  curve: StickCurveKind;
+  sensitivity: number;
+  invertY: boolean;
+}
+
+export interface TriggerTuning {
+  deadzone: number;
+  maxCap: number;
+  hairTrigger: boolean;
+  sensitivity: number;
+}
+
+export type MappingTargetKind =
+  | 'gamepad_button'
+  | 'keyboard_key'
+  | 'mouse_button'
+  | 'macro'
+  | 'unbound';
+
+export type MacroTriggerMode = 'on_press' | 'while_held' | 'toggle';
+
+export interface MacroStep {
+  action: 'key_down' | 'key_up' | 'key_tap' | 'mouse_click' | 'pad_tap' | 'wait_ms';
+  value: string;
+  delayMs: number;
+}
+
+export interface MacroSequence {
+  id: string;
+  name: string;
+  mode: MacroTriggerMode;
+  steps: MacroStep[];
+}
+
+export interface MappingRule {
+  source: string;
+  targetKind: MappingTargetKind;
+  targetValue: string;
+  macroId?: string | null;
+}
+
+export type TouchpadMode = 'touch_mouse' | 'zone_buttons' | 'passthrough';
+
+export interface TouchpadConfig {
+  mode: TouchpadMode;
+  sensitivity: number;
+  tapToClick: boolean;
+  twoFingerScroll: boolean;
+  invertScroll: boolean;
+}
+
+export type GyroAimTrigger = 'air_mouse_only' | 'always_on' | 'hold_l2' | 'hold_r1';
+
+export interface GyroMappingConfig {
+  trigger: GyroAimTrigger;
+  outputTarget: 'mouse' | 'right_stick';
+  sensitivity: number;
+  invertY: boolean;
+}
+
+export interface LightbarConfig {
+  r: number;
+  g: number;
+  b: number;
+  batteryIndicator: boolean;
+  chargingPulse: boolean;
+  playerLeds: boolean;
+}
+
+export interface ControllerProfile {
+  id: string;
+  name: string;
+  outputMode: OutputMode;
+  hidePhysicalPad: boolean;
+  leftStick: StickTuning;
+  rightStick: StickTuning;
+  l2: TriggerTuning;
+  r2: TriggerTuning;
+  mappings: MappingRule[];
+  macros: MacroSequence[];
+  touchpad: TouchpadConfig;
+  gyro: GyroMappingConfig;
+  lightbar: LightbarConfig;
+  rumbleLeftPct: number;
+  rumbleRightPct: number;
+}
+
+export interface AutoProfileRule {
+  id: string;
+  matchExe: string;
+  title: string;
+  profileId: string;
+  enabled: boolean;
+}
+
+export interface ControllerStudioStore {
+  activeProfileId: string;
+  desktopProfileId: string;
+  profiles: ControllerProfile[];
+  autoRules: AutoProfileRule[];
+}
+
+export interface DriverStatus {
+  vigemInstalled: boolean;
+  hidhideInstalled: boolean;
+  hidhideActive: boolean;
+  activeOutputMode: OutputMode;
+  virtualTargetConnected: boolean;
+  cloakedDeviceCount: number;
+  vigemVersionNote: string;
+  hidhideNote: string;
+}
+
+export interface Ds4XmlScanItem {
+  filePath: string;
+  name: string;
+  outputMode: OutputMode;
+  mappedRules: number;
+  warnings: string[];
+}
+
+export interface Ds4ImportResult {
+  importedProfiles: ControllerProfile[];
+  importedAutoRules: AutoProfileRule[];
+  skippedNotes: string[];
+}
+
+export interface UninstallPlanSummary {
+  hasInstaller: boolean;
+  installerKind: string;
+  vigemInstalled: boolean;
+  hidhideInstalled: boolean;
+  dataDirs: string[];
+  autostartTaskPresent: boolean;
+  ds4ProfileSynced: boolean;
+}
+
+export interface NativeControllerState {
+  connected: boolean;
+  name: string;
+  kind: string;
+  transport: string;
+  buttons: number;
+  lx: number;
+  ly: number;
+  rx: number;
+  ry: number;
+  shapedLx: number;
+  shapedLy: number;
+  shapedRx: number;
+  shapedRy: number;
+  l2: number;
+  r2: number;
+  gyroX: number;
+  gyroY: number;
+  gyroZ: number;
+  hasGyro: boolean;
+  touchActive: boolean;
+  touchCount: number;
+  touchX: number;
+  touchY: number;
+  batteryPercent: number | null;
+  charging: boolean;
+  airMouseActive: boolean;
+  activeProfileId: string;
+  activeProfileName: string;
+  activeOutputMode: OutputMode;
+  autoSwitchedExe?: string | null;
+  rumbleLeft: number;
+  rumbleRight: number;
 }

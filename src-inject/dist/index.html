@@ -2,7 +2,39 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>CouchCord</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CouchCord — 10-Foot Controller Overlay</title>
+  <meta name="description" content="CouchCord 10-foot controller HUD, Voice PiP, On-Screen Keyboard, Spotify hub, and living-room system controls." />
+  <meta property="og:title" content="CouchCord — 10-Foot Controller Overlay" />
+  <meta property="og:description" content="CouchCord 10-foot controller HUD, Voice PiP, On-Screen Keyboard, Spotify hub, and living-room system controls." />
+  <link rel="icon" type="image/png" href="/icons/32x32.png" />
+  <link rel="stylesheet" href="/couchcord.css" />
+  <style>
+    html, body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      background: #070b14;
+      color: #f8fafc;
+      font-family: 'Segoe UI', 'SF Pro Display', 'Inter', system-ui, sans-serif;
+    }
+    #cc-web-bg {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      background:
+        radial-gradient(1200px 700px at 18% 15%, rgba(88, 101, 242, 0.24), transparent 60%),
+        radial-gradient(900px 600px at 85% 80%, rgba(16, 185, 129, 0.16), transparent 62%),
+        linear-gradient(145deg, #0b1020 0%, #10172b 52%, #070b14 100%);
+    }
+  </style>
 </head>
-<body style="background: transparent; margin: 0;"></body>
+<body>
+  <div id="cc-web-bg" aria-hidden="true"></div>
+  <div id="app-mount" data-cc-web-mock="1"></div>
+  <script src="/couchcord.js"></script>
+</body>
 </html>

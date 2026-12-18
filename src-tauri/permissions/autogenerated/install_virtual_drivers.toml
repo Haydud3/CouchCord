@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-install-virtual-drivers"
+description = "Enables the install_virtual_drivers command without any pre-configured scope."
+commands.allow = ["install_virtual_drivers"]
+
+[[permission]]
+identifier = "deny-install-virtual-drivers"
+description = "Denies the install_virtual_drivers command without any pre-configured scope."
+commands.deny = ["install_virtual_drivers"]

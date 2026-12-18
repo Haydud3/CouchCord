@@ -1,3 +1,6 @@
+mod controller;
+mod controller_profile;
+mod drivers;
 mod platform;
 mod spotify;
 mod system;
@@ -87,6 +90,9 @@ pub struct AppState {
     pub pip_perf_overlay: bool,
     pub voice_ducking: bool,
     pub onboarding_completed: bool,
+    pub couch_shell_mode: bool,
+    pub tv_safe_zone_pct: f32,
+    pub ui_scale_pct: u32,
     pub pending_display_revert: Option<(u32, u32, u32, u64)>,
     pub display_revert_gen: u64,
     pub spotify_running: bool,
@@ -129,6 +135,9 @@ impl Default for AppState {
             pip_perf_overlay: false,
             voice_ducking: false,
             onboarding_completed: false,
+            couch_shell_mode: false,
+            tv_safe_zone_pct: 0.0,
+            ui_scale_pct: default_ui_scale_pct(),
             pending_display_revert: None,
             display_revert_gen: 0,
             spotify_running: false,
@@ -172,6 +181,22 @@ struct PersistedSettings {
     onboarding_completed: bool,
     #[serde(default)]
     disable_update_prompts: bool,
+    #[serde(default)]
+    couch_shell_mode: bool,
+    #[serde(default)]
+    tv_safe_zone_pct: f32,
+    #[serde(default = "default_ui_scale_pct")]
+    ui_scale_pct: u32,
+    #[serde(default = "default_gyro_sensitivity")]
+    gyro_sensitivity: f32,
+    #[serde(default)]
+    gyro_invert_y: bool,
+    #[serde(default)]
+    gyro_bias_x: i32,
+    #[serde(default)]
+    gyro_bias_y: i32,
+    #[serde(default)]
+    gyro_bias_z: i32,
 }
 
 fn default_true() -> bool {
@@ -188,6 +213,14 @@ fn default_bg_opacity() -> f32 {
 
 fn default_spotify_auto_unload_minutes() -> u64 {
     10
+}
+
+fn default_ui_scale_pct() -> u32 {
+    100
+}
+
+fn default_gyro_sensitivity() -> f32 {
+    1.0
 }
 
 impl Default for PersistedSettings {
@@ -207,6 +240,14 @@ impl Default for PersistedSettings {
             voice_ducking: false,
             onboarding_completed: false,
             disable_update_prompts: false,
+            couch_shell_mode: false,
+            tv_safe_zone_pct: 0.0,
+            ui_scale_pct: default_ui_scale_pct(),
+            gyro_sensitivity: default_gyro_sensitivity(),
+            gyro_invert_y: false,
+            gyro_bias_x: 0,
+            gyro_bias_y: 0,
+            gyro_bias_z: 0,
         }
     }
 }
@@ -851,6 +892,7 @@ fn toggle_hud_maximize(app: AppHandle, state: State<'_, Mutex<AppState>>) -> Cou
 fn quit_app(app: AppHandle, state: State<'_, Mutex<AppState>>) {
     spotify::close_spotify_windows(&app, state.inner());
     platform::switch_ds4_profile(false);
+    drivers::hidhide_clear_all_for_uninstall();
     app.exit(0);
 }
 
@@ -974,18 +1016,157 @@ async fn launch_game(app: AppHandle, launch_uri: String) -> Result<String, Strin
 }
 
 #[tauri::command]
+async fn browse_game_directory(path: Option<String>) -> Result<system::DirectoryListing, String> {
+    tauri::async_runtime::spawn_blocking(move || system::browse_game_directory(path))
+        .await
+        .map_err(|e| format!("Browse game directory task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn add_custom_game(
+    title: Option<String>,
+    exe_path: String,
+) -> Result<system::GameLibraryEntry, String> {
+    tauri::async_runtime::spawn_blocking(move || system::add_custom_game(title, exe_path))
+        .await
+        .map_err(|e| format!("Add custom game task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn remove_custom_game(id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || system::remove_custom_game(&id))
+        .await
+        .map_err(|e| format!("Remove custom game task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn refresh_game_cover(id: String) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || system::refresh_game_cover(&id))
+        .await
+        .map_err(|e| format!("Refresh game cover task failed: {e}"))?
+}
+
+#[tauri::command]
 fn set_air_mouse_enabled(app: AppHandle, enabled: bool) -> Result<bool, String> {
     if enabled {
         dismiss_hud_for_external_focus(&app);
         let exit_app = app.clone();
-        platform::start_air_mouse(move || {
+        controller::start_air_mouse(move || {
             apply_hud_mode(&exit_app, HudMode::HudActive);
         });
         Ok(true)
     } else {
-        platform::stop_air_mouse();
+        controller::stop_air_mouse();
         Ok(false)
     }
+}
+
+#[tauri::command]
+fn get_native_controller_state() -> controller::NativeControllerState {
+    controller::get_last_native_controller_state()
+}
+
+#[tauri::command]
+fn set_controller_stream_active(active: bool) {
+    controller::set_telemetry_stream_active(active);
+}
+
+#[tauri::command]
+fn set_gyro_settings(sensitivity: f32, invert_y: bool) -> Result<controller::GyroConfig, String> {
+    let mut persisted = load_persisted_settings();
+    let clamped_sens = if sensitivity.is_nan() {
+        1.0
+    } else {
+        sensitivity.clamp(0.4, 2.5)
+    };
+    persisted.gyro_sensitivity = clamped_sens;
+    persisted.gyro_invert_y = invert_y;
+    save_persisted_settings(&persisted)?;
+
+    let cfg = controller::GyroConfig {
+        sensitivity: clamped_sens,
+        deadzone: 38,
+        invert_y,
+        bias_x: persisted.gyro_bias_x,
+        bias_y: persisted.gyro_bias_y,
+        bias_z: persisted.gyro_bias_z,
+    };
+    controller::set_gyro_config(cfg.clone());
+    Ok(cfg)
+}
+
+#[tauri::command]
+async fn calibrate_gyro_zero() -> Result<controller::GyroConfig, String> {
+    let cfg = tauri::async_runtime::spawn_blocking(controller::calibrate_gyro_zero_now)
+        .await
+        .map_err(|e| format!("Gyro calibration task failed: {e}"))??;
+    let mut persisted = load_persisted_settings();
+    persisted.gyro_bias_x = cfg.bias_x;
+    persisted.gyro_bias_y = cfg.bias_y;
+    persisted.gyro_bias_z = cfg.bias_z;
+    save_persisted_settings(&persisted)?;
+    Ok(cfg)
+}
+
+#[tauri::command]
+fn set_display_calibration(
+    state: State<'_, Mutex<AppState>>,
+    tv_safe_zone_pct: f32,
+    ui_scale_pct: u32,
+) -> Result<(), String> {
+    let safe_pct = if tv_safe_zone_pct.is_nan() {
+        0.0
+    } else {
+        tv_safe_zone_pct.clamp(0.0, 6.0)
+    };
+    let scale_pct = ui_scale_pct.clamp(90, 135);
+    {
+        let mut guard = match state.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        guard.tv_safe_zone_pct = safe_pct;
+        guard.ui_scale_pct = scale_pct;
+    }
+    let mut persisted = load_persisted_settings();
+    persisted.tv_safe_zone_pct = safe_pct;
+    persisted.ui_scale_pct = scale_pct;
+    save_persisted_settings(&persisted)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn set_couch_shell_mode(state: State<'_, Mutex<AppState>>, enabled: bool) -> Result<bool, String> {
+    {
+        let mut guard = match state.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        guard.couch_shell_mode = enabled;
+    }
+    let mut persisted = load_persisted_settings();
+    persisted.couch_shell_mode = enabled;
+    save_persisted_settings(&persisted)?;
+    Ok(enabled)
+}
+
+#[tauri::command]
+fn exit_to_desktop(app: AppHandle) -> Result<(), String> {
+    dismiss_hud_for_external_focus(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn enter_couch_shell(app: AppHandle, state: State<'_, Mutex<AppState>>) -> Result<(), String> {
+    {
+        let mut guard = match state.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        guard.is_maximized = true;
+    }
+    apply_hud_mode(&app, HudMode::HudActive);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1522,26 +1703,61 @@ fn spotify_get_state(state: State<'_, Mutex<AppState>>) -> spotify::SpotifySnaps
 }
 
 #[tauri::command]
-async fn spotify_set_classic(
+async fn spotify_open_login(
     app: AppHandle,
     state: State<'_, Mutex<AppState>>,
-    enabled: bool,
 ) -> Result<spotify::SpotifySnapshot, String> {
     let win = spotify::ensure_spotify_window(&app, SHARED_WEBVIEW_ARGS)?;
+    spotify::navigate_spotify_to_login(&win)?;
     let snap = {
         let mut g = match state.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
         g.spotify_running = true;
-        g.spotify_classic_ui = enabled;
+        g.spotify_classic_ui = false;
         g.spotify_state.active = true;
-        g.spotify_state.classic_ui = enabled;
+        g.spotify_state.needs_login = true;
+        g.spotify_state.classic_ui = false;
         g.spotify_state.clone()
     };
 
+    platform::set_webview_memory_usage_target(&win, false);
+    let _ = win.set_focusable(true);
+    let _ = win.set_always_on_top(true);
+    let _ = win.show();
+    platform::focus_overlay_window(&win);
+    spotify::sync_spotify_to_main(&app, &snap);
+    Ok(snap)
+}
+
+#[tauri::command]
+async fn spotify_set_classic(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    enabled: bool,
+) -> Result<spotify::SpotifySnapshot, String> {
+    let win = spotify::ensure_spotify_window(&app, SHARED_WEBVIEW_ARGS)?;
+    let (snap, needs_login) = {
+        let mut g = match state.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        let needs_login = g.spotify_state.needs_login && !g.spotify_state.authenticated;
+        g.spotify_running = true;
+        g.spotify_classic_ui = enabled && !needs_login;
+        g.spotify_state.active = true;
+        g.spotify_state.classic_ui = g.spotify_classic_ui;
+        (g.spotify_state.clone(), needs_login)
+    };
+
+    if enabled && needs_login {
+        spotify::navigate_spotify_to_login(&win)?;
+    }
+
     let _ = win.eval(format!(
-        "window.__CC_SPOTIFY_SET_CLASSIC__ && window.__CC_SPOTIFY_SET_CLASSIC__({enabled});"
+        "window.__CC_SPOTIFY_SET_CLASSIC__ && window.__CC_SPOTIFY_SET_CLASSIC__({});",
+        snap.classic_ui
     ));
     if enabled {
         platform::set_webview_memory_usage_target(&win, false);
@@ -1603,7 +1819,7 @@ async fn report_spotify_state(
     state: State<'_, Mutex<AppState>>,
     mut state_payload: spotify::SpotifySnapshot,
 ) -> Result<(), String> {
-    let (toast_key, should_show_login, should_hide_after_login, auto_unload_mins, classic_ui) = {
+    let (toast_key, should_hide_after_login, auto_unload_mins, classic_ui) = {
         let mut g = match state.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
@@ -1625,22 +1841,13 @@ async fn report_spotify_state(
 
         (
             new_toast_key,
-            !was_needs_login && state_payload.needs_login && !g.spotify_classic_ui,
             was_needs_login && !state_payload.needs_login && state_payload.authenticated && !g.spotify_classic_ui,
             g.spotify_auto_unload_minutes,
             g.spotify_classic_ui,
         )
     };
 
-    if should_show_login {
-        if let Some(sp_win) = app.get_webview_window("spotify") {
-            platform::set_webview_memory_usage_target(&sp_win, false);
-            let _ = sp_win.set_focusable(true);
-            let _ = sp_win.set_always_on_top(true);
-            let _ = sp_win.show();
-            platform::focus_overlay_window(&sp_win);
-        }
-    } else if should_hide_after_login && !classic_ui {
+    if should_hide_after_login && !classic_ui {
         if let Some(sp_win) = app.get_webview_window("spotify") {
             let _ = sp_win.set_focusable(false);
             let _ = sp_win.hide();
@@ -1685,6 +1892,72 @@ fn set_spotify_settings(
         spotify::schedule_spotify_idle_check(&app, auto_unload_minutes, is_playing);
     }
     Ok(())
+}
+
+#[tauri::command]
+fn get_controller_studio_store() -> controller_profile::ControllerStudioStore {
+    controller_profile::load_studio_store()
+}
+
+#[tauri::command]
+fn save_controller_studio_store(
+    store: controller_profile::ControllerStudioStore,
+) -> Result<controller_profile::ControllerStudioStore, String> {
+    controller_profile::save_studio_store(store)
+}
+
+#[tauri::command]
+fn get_driver_status() -> drivers::DriverStatus {
+    controller::current_driver_status()
+}
+
+#[tauri::command]
+async fn install_virtual_drivers(target: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || drivers::install_virtual_controller_drivers(&target))
+        .await
+        .map_err(|e| format!("Driver installation task failed: {e}"))?
+}
+
+#[tauri::command]
+fn test_controller_rumble(left: u8, right: u8) {
+    controller::trigger_test_rumble(left, right, 360);
+}
+
+#[tauri::command]
+async fn scan_ds4windows_profiles() -> Result<Vec<controller_profile::Ds4XmlScanItem>, String> {
+    tauri::async_runtime::spawn_blocking(controller_profile::scan_ds4windows_profiles_on_disk)
+        .await
+        .map_err(|e| format!("Scan task failed: {e}"))
+}
+
+#[tauri::command]
+async fn import_ds4windows_profiles(
+    selected_paths: Option<Vec<String>>,
+) -> Result<controller_profile::Ds4ImportResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        controller_profile::import_ds4windows_profiles_from_disk(selected_paths)
+    })
+    .await
+    .map_err(|e| format!("Import task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn inspect_uninstall_plan() -> Result<drivers::UninstallPlanSummary, String> {
+    tauri::async_runtime::spawn_blocking(drivers::inspect_uninstall_plan)
+        .await
+        .map_err(|e| format!("Inspect uninstall task failed: {e}"))
+}
+
+#[tauri::command]
+fn execute_complete_uninstall(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    remove_drivers: bool,
+) -> Result<String, String> {
+    spotify::close_spotify_windows(&app, state.inner());
+    platform::switch_ds4_profile(false);
+    controller_profile::reset_studio_store_cache();
+    drivers::execute_complete_uninstall(&app, remove_drivers)
 }
 
 struct SpotifyTrayHandles {
@@ -1742,7 +2015,21 @@ fn setup_system_tray(app: &AppHandle) -> tauri::Result<()> {
     let toggle_item = MenuItem::with_id(
         app,
         "toggle_hud",
-        "Toggle CouchCord HUD (Ctrl+Alt+Shift+D)",
+        "Toggle CouchCord HUD (PS+Triangle / Ctrl+Alt+Shift+D)",
+        true,
+        None::<&str>,
+    )?;
+    let shell_item = MenuItem::with_id(
+        app,
+        "enter_shell",
+        "Enter Couch Shell (Fullscreen)",
+        true,
+        None::<&str>,
+    )?;
+    let desktop_item = MenuItem::with_id(
+        app,
+        "exit_desktop",
+        "Exit to Windows Desktop",
         true,
         None::<&str>,
     )?;
@@ -1775,6 +2062,8 @@ fn setup_system_tray(app: &AppHandle) -> tauri::Result<()> {
         app,
         &[
             &toggle_item,
+            &shell_item,
+            &desktop_item,
             &classic_item,
             &PredefinedMenuItem::separator(app)?,
             &status,
@@ -1815,6 +2104,14 @@ fn setup_system_tray(app: &AppHandle) -> tauri::Result<()> {
         })
         .on_menu_event(move |app, event| match event.id.as_ref() {
             "toggle_hud" => toggle_overlay(app),
+            "enter_shell" => {
+                let state_ref = app.state::<Mutex<AppState>>();
+                if let Ok(mut g) = state_ref.lock() {
+                    g.is_maximized = true;
+                }
+                apply_hud_mode(app, HudMode::HudActive);
+            }
+            "exit_desktop" => dismiss_hud_for_external_focus(app),
             "sp_play_pause" => {
                 let _ = spotify::dispatch_spotify_command(app, SHARED_WEBVIEW_ARGS, "toggle-play", None, None);
             }
@@ -1853,6 +2150,7 @@ fn setup_system_tray(app: &AppHandle) -> tauri::Result<()> {
             "quit" => {
                 spotify::close_spotify_windows(app, app.state::<Mutex<AppState>>().inner());
                 platform::switch_ds4_profile(false);
+                drivers::hidhide_clear_all_for_uninstall();
                 app.exit(0);
             }
             _ => {}
@@ -1886,11 +2184,20 @@ pub fn run() {
     let start_open = std::env::args().any(|arg| arg == "--open");
     let start_keyboard = std::env::args().any(|arg| arg == "--keyboard");
     let start_minimized = std::env::args().any(|arg| arg == "--minimized");
+    let start_desktop = std::env::args().any(|arg| arg == "--desktop");
     if !platform::acquire_single_instance_or_wake(start_open, start_keyboard) {
         return;
     }
 
     let persisted = load_persisted_settings();
+    controller::set_gyro_config(controller::GyroConfig {
+        sensitivity: persisted.gyro_sensitivity,
+        deadzone: 38,
+        invert_y: persisted.gyro_invert_y,
+        bias_x: persisted.gyro_bias_x,
+        bias_y: persisted.gyro_bias_y,
+        bias_z: persisted.gyro_bias_z,
+    });
     let initial_state = AppState {
         ram_saver: persisted.ram_saver,
         eco_suspend_minutes: persisted.eco_suspend_minutes,
@@ -1901,6 +2208,9 @@ pub fn run() {
         pip_perf_overlay: persisted.pip_perf_overlay,
         voice_ducking: persisted.voice_ducking,
         onboarding_completed: persisted.onboarding_completed,
+        couch_shell_mode: persisted.couch_shell_mode,
+        tv_safe_zone_pct: persisted.tv_safe_zone_pct,
+        ui_scale_pct: persisted.ui_scale_pct,
         spotify_now_playing_toast: persisted.spotify_now_playing_toast,
         spotify_auto_unload_minutes: persisted.spotify_auto_unload_minutes,
         ..Default::default()
@@ -1967,7 +2277,19 @@ pub fn run() {
             get_game_library,
             get_game_covers,
             launch_game,
+            browse_game_directory,
+            add_custom_game,
+            remove_custom_game,
+            refresh_game_cover,
             set_air_mouse_enabled,
+            get_native_controller_state,
+            set_controller_stream_active,
+            set_gyro_settings,
+            calibrate_gyro_zero,
+            set_display_calibration,
+            set_couch_shell_mode,
+            exit_to_desktop,
+            enter_couch_shell,
             force_kill_active_game,
             set_default_audio_device,
             set_preferred_audio_device,
@@ -2004,10 +2326,20 @@ pub fn run() {
             spotify_unload,
             spotify_control,
             spotify_get_state,
+            spotify_open_login,
             spotify_set_classic,
             spotify_hide_to_background,
             report_spotify_state,
-            set_spotify_settings
+            set_spotify_settings,
+            get_controller_studio_store,
+            save_controller_studio_store,
+            get_driver_status,
+            install_virtual_drivers,
+            test_controller_rumble,
+            scan_ds4windows_profiles,
+            import_ds4windows_profiles,
+            inspect_uninstall_plan,
+            execute_complete_uninstall
         ])
         .setup(move |app| {
             let handle = app.handle();
@@ -2166,12 +2498,53 @@ pub fn run() {
                 }
             });
 
-            // Open on first run (unless --minimized) so new users immediately see CouchCord + Quick Guide;
+            let chord_handle = handle.clone();
+            let telemetry_handle = handle.clone();
+            let visible_check_handle = handle.clone();
+            controller::start_controller_daemon(
+                move |chord| match chord {
+                    controller::GlobalChordEvent::ToggleHud => toggle_overlay(&chord_handle),
+                    controller::GlobalChordEvent::ToggleOsk => toggle_osk_overlay(&chord_handle),
+                    controller::GlobalChordEvent::ToggleAirMouse => {
+                        if controller::is_air_mouse_active() {
+                            controller::stop_air_mouse();
+                            apply_hud_mode(&chord_handle, HudMode::HudActive);
+                        } else {
+                            dismiss_hud_for_external_focus(&chord_handle);
+                            let exit_app = chord_handle.clone();
+                            controller::start_air_mouse(move || {
+                                apply_hud_mode(&exit_app, HudMode::HudActive);
+                            });
+                        }
+                    }
+                },
+                move |pad| {
+                    if let Some(win) = telemetry_handle.get_webview_window("main") {
+                        if let Ok(payload) = serde_json::to_string(pad) {
+                            let js = format!(
+                                "window.__COUCHCORD_NATIVE_PAD__ && window.__COUCHCORD_NATIVE_PAD__({payload});"
+                            );
+                            let _ = win.eval(&js);
+                        }
+                    }
+                },
+                move || {
+                    let state_ref = visible_check_handle.state::<Mutex<AppState>>();
+                    let g = match state_ref.lock() {
+                        Ok(g) => g,
+                        Err(p) => p.into_inner(),
+                    };
+                    matches!(g.mode, HudMode::HudActive | HudMode::OskOnly)
+                },
+            );
+
+            // Open on first run (unless --minimized) or when Couch Shell Mode is enabled;
             // otherwise start hidden in the system tray unless --open or --keyboard was passed.
             let first_run_open = !start_minimized && !settings.onboarding_completed;
+            let couch_shell_open = settings.couch_shell_mode && !start_desktop;
             if start_keyboard {
                 apply_hud_mode(handle, HudMode::OskOnly);
-            } else if start_open || first_run_open {
+            } else if start_open || first_run_open || couch_shell_open {
                 apply_hud_mode(handle, HudMode::HudActive);
             } else {
                 apply_hud_mode(handle, HudMode::Hidden);
@@ -2229,6 +2602,10 @@ mod tests {
         assert!(!defaults.voice_ducking);
         assert!(!defaults.onboarding_completed);
         assert!(!defaults.disable_update_prompts);
+        assert!(!defaults.couch_shell_mode);
+        assert_eq!(defaults.ui_scale_pct, 100);
+        assert!((defaults.tv_safe_zone_pct - 0.0).abs() < f32::EPSILON);
+        assert!((defaults.gyro_sensitivity - 1.0).abs() < f32::EPSILON);
         assert!(defaults.preferred_audio_output_id.is_none());
         assert!(defaults.preferred_audio_input_id.is_none());
 
@@ -2244,6 +2621,9 @@ mod tests {
         assert!(!migrated.voice_ducking);
         assert!(!migrated.onboarding_completed);
         assert!(!migrated.disable_update_prompts);
+        assert!(!migrated.couch_shell_mode);
+        assert_eq!(migrated.ui_scale_pct, 100);
+        assert!((migrated.gyro_sensitivity - 1.0).abs() < f32::EPSILON);
         assert!((migrated.bg_opacity - 0.58).abs() < f32::EPSILON);
 
         // Empty JSON uses new defaults including eco_suspend_minutes = 3.
@@ -2254,6 +2634,8 @@ mod tests {
         assert!(empty.auto_osk);
         assert!(empty.audio_hijack_guard);
         assert!(!empty.pip_perf_overlay);
+        assert!(!empty.couch_shell_mode);
+        assert_eq!(empty.ui_scale_pct, 100);
         assert!(!empty.voice_ducking);
         assert!(!empty.disable_update_prompts);
 

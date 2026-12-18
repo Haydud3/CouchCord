@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-enter-couch-shell"
+description = "Enables the enter_couch_shell command without any pre-configured scope."
+commands.allow = ["enter_couch_shell"]
+
+[[permission]]
+identifier = "deny-enter-couch-shell"
+description = "Denies the enter_couch_shell command without any pre-configured scope."
+commands.deny = ["enter_couch_shell"]
