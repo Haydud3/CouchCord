@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-air-mouse-enabled"
+description = "Enables the set_air_mouse_enabled command without any pre-configured scope."
+commands.allow = ["set_air_mouse_enabled"]
+
+[[permission]]
+identifier = "deny-set-air-mouse-enabled"
+description = "Denies the set_air_mouse_enabled command without any pre-configured scope."
+commands.deny = ["set_air_mouse_enabled"]

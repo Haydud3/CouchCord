@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-preferred-audio-device"
+description = "Enables the set_preferred_audio_device command without any pre-configured scope."
+commands.allow = ["set_preferred_audio_device"]
+
+[[permission]]
+identifier = "deny-set-preferred-audio-device"
+description = "Denies the set_preferred_audio_device command without any pre-configured scope."
+commands.deny = ["set_preferred_audio_device"]

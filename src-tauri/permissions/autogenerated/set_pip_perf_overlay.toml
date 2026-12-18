@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-pip-perf-overlay"
+description = "Enables the set_pip_perf_overlay command without any pre-configured scope."
+commands.allow = ["set_pip_perf_overlay"]
+
+[[permission]]
+identifier = "deny-set-pip-perf-overlay"
+description = "Denies the set_pip_perf_overlay command without any pre-configured scope."
+commands.deny = ["set_pip_perf_overlay"]

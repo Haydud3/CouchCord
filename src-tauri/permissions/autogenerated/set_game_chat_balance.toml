@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-game-chat-balance"
+description = "Enables the set_game_chat_balance command without any pre-configured scope."
+commands.allow = ["set_game_chat_balance"]
+
+[[permission]]
+identifier = "deny-set-game-chat-balance"
+description = "Denies the set_game_chat_balance command without any pre-configured scope."
+commands.deny = ["set_game_chat_balance"]

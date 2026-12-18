@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-endpoint-volume"
+description = "Enables the set_endpoint_volume command without any pre-configured scope."
+commands.allow = ["set_endpoint_volume"]
+
+[[permission]]
+identifier = "deny-set-endpoint-volume"
+description = "Denies the set_endpoint_volume command without any pre-configured scope."
+commands.deny = ["set_endpoint_volume"]

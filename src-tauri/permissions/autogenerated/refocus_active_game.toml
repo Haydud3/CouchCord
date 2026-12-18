@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-refocus-active-game"
+description = "Enables the refocus_active_game command without any pre-configured scope."
+commands.allow = ["refocus_active_game"]
+
+[[permission]]
+identifier = "deny-refocus-active-game"
+description = "Denies the refocus_active_game command without any pre-configured scope."
+commands.deny = ["refocus_active_game"]

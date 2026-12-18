@@ -1,0 +1,1189 @@
+import { sfx } from './audio';
+import type { ClassicUiController } from './classic';
+import type { DiscordDomBridge } from './dom_bridge';
+import type { CouchCordHud } from './hud';
+import { ipc } from './ipc';
+import type { ControllerOsk } from './osk';
+import type { CouchCordState, GamepadStatus } from './types';
+
+type Direction = 'up' | 'down' | 'left' | 'right';
+
+const DPAD_REPEAT_MS = 160;
+const STICK_DEADZONE = 0.55;
+
+export class GamepadEngine {
+  private bridge: DiscordDomBridge;
+  private hud: CouchCordHud;
+  private classic: ClassicUiController;
+  private osk: ControllerOsk;
+  private getState: () => CouchCordState;
+  private onRequestClassicUi: (enabled: boolean) => void;
+  private onRequestDismiss: () => void;
+  private focusedEl: HTMLElement | null = null;
+  private rafId: number | null = null;
+  private active = false;
+  private started = false;
+  private prevPressed: boolean[] = [];
+  private prevStickCombo = false;
+  private prevAirMouseChord = false;
+  private dirHoldStart: Record<Direction, number> = { up: 0, down: 0, left: 0, right: 0 };
+  private dirLastRepeat: Record<Direction, number> = { up: 0, down: 0, left: 0, right: 0 };
+  private connected = false;
+  private gamepadName = '';
+  private lastArrowRepeatAt = 0;
+  private heldKeys = new Set<string>();
+  private kbStickComboTriggered = false;
+  private lastTriggerAt = 0;
+
+  constructor(opts: {
+    bridge: DiscordDomBridge;
+    hud: CouchCordHud;
+    classic: ClassicUiController;
+    osk: ControllerOsk;
+    getState: () => CouchCordState;
+    onRequestClassicUi: (enabled: boolean) => void;
+    onRequestDismiss: () => void;
+  }) {
+    this.bridge = opts.bridge;
+    this.hud = opts.hud;
+    this.classic = opts.classic;
+    this.osk = opts.osk;
+    this.getState = opts.getState;
+    this.onRequestClassicUi = opts.onRequestClassicUi;
+    this.onRequestDismiss = opts.onRequestDismiss;
+
+    this.hud.setFocusRestoreHandler((key) => {
+      this.restoreFocusByKey(key);
+    });
+  }
+
+  start(): void {
+    if (this.started) return;
+    this.started = true;
+    window.addEventListener('gamepadconnected', this.onGamepadConnected);
+    window.addEventListener('gamepaddisconnected', this.onGamepadDisconnected);
+    window.addEventListener('keydown', this.onKeyDown, true);
+    window.addEventListener('keyup', this.onKeyUp, true);
+    window.addEventListener('blur', this.onWindowBlur);
+
+    if (this.active) {
+      this.startLoop();
+    }
+  }
+
+  public setActive(next: boolean): void {
+    if (this.active === next) return;
+    this.active = next;
+    if (next) {
+      if (this.started) {
+        this.startLoop();
+      }
+      return;
+    }
+    this.stopLoop();
+    this.heldKeys.clear();
+    this.kbStickComboTriggered = false;
+    this.prevStickCombo = false;
+    this.prevAirMouseChord = false;
+    this.prevPressed = [];
+    this.dirHoldStart = { up: 0, down: 0, left: 0, right: 0 };
+    this.dirLastRepeat = { up: 0, down: 0, left: 0, right: 0 };
+  }
+
+  private startLoop(): void {
+    if (this.rafId !== null) return;
+    const loop = (now: number) => {
+      if (!this.active || !this.started) {
+        this.rafId = null;
+        return;
+      }
+      this.poll(now);
+      this.rafId = window.requestAnimationFrame(loop);
+    };
+    this.rafId = window.requestAnimationFrame(loop);
+  }
+
+  private stopLoop(): void {
+    if (this.rafId !== null) {
+      window.cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+  }
+
+  stop(): void {
+    this.started = false;
+    this.active = false;
+    this.stopLoop();
+    window.removeEventListener('gamepadconnected', this.onGamepadConnected);
+    window.removeEventListener('gamepaddisconnected', this.onGamepadDisconnected);
+    window.removeEventListener('keydown', this.onKeyDown, true);
+    window.removeEventListener('keyup', this.onKeyUp, true);
+    window.removeEventListener('blur', this.onWindowBlur);
+  }
+
+  private onGamepadConnected = (e: GamepadEvent): void => {
+    this.connected = true;
+    this.gamepadName = e.gamepad.id.split('(')[0].trim() || 'Controller';
+    const status: GamepadStatus = { connected: true, name: this.gamepadName };
+    this.hud.setGamepadStatus(status);
+    this.hud.pushToast('Controller Connected', this.gamepadName, 'green');
+  };
+
+  private onGamepadDisconnected = (): void => {
+    this.connected = false;
+    this.gamepadName = '';
+    this.hud.setGamepadStatus({ connected: false, name: '' });
+  };
+
+  private onWindowBlur = (): void => {
+    this.heldKeys.clear();
+    this.kbStickComboTriggered = false;
+  };
+
+  private onKeyUp = (e: KeyboardEvent): void => {
+    if (!this.active && this.heldKeys.size === 0) return;
+    this.heldKeys.delete(e.key);
+    if (
+      !(
+        (this.heldKeys.has('F1') && this.heldKeys.has('F2')) ||
+        (this.heldKeys.has('F21') && this.heldKeys.has('F22'))
+      )
+    ) {
+      this.kbStickComboTriggered = false;
+    }
+  };
+
+  private onKeyDown = (e: KeyboardEvent): void => {
+    if (!this.active) return;
+    const state = this.getState();
+    if (state.mode !== 'HUD_ACTIVE' && state.mode !== 'OSK_ONLY') return;
+
+    this.heldKeys.add(e.key);
+
+    const consume = () => {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+    };
+
+    const kbStickCombo =
+      (this.heldKeys.has('F1') && this.heldKeys.has('F2')) ||
+      (this.heldKeys.has('F21') && this.heldKeys.has('F22'));
+    if (kbStickCombo) {
+      consume();
+      if (!this.kbStickComboTriggered) {
+        this.kbStickComboTriggered = true;
+        sfx.select();
+        this.onRequestDismiss();
+      }
+      return;
+    }
+
+    if (e.key === 'F1' || e.key === 'F2' || e.key === 'F21' || e.key === 'F22') {
+      consume();
+      return;
+    }
+
+    if (e.key === 'Tab') {
+      consume();
+      this.handleOptions();
+      return;
+    }
+
+    if (e.key === 'F9' || e.key === 'F19') {
+      consume();
+      sfx.select();
+      this.onRequestDismiss();
+      return;
+    }
+
+    if (e.key === 'F10' || e.key === 'F20') {
+      consume();
+      this.handleOptions();
+      return;
+    }
+
+    if (e.key === 'F3' || e.key === 'F13') {
+      consume();
+      this.handleBumper(-1);
+      return;
+    }
+
+    if (e.key === 'F4' || e.key === 'F14') {
+      consume();
+      this.handleBumper(1);
+      return;
+    }
+
+    if (e.key === 'F5' || e.key === 'F15') {
+      consume();
+      this.handleSquare();
+      return;
+    }
+
+    if (e.key === 'F6' || e.key === 'F16') {
+      consume();
+      this.handleTriangle();
+      return;
+    }
+
+    if (e.key === 'F7' || e.key === 'F17' || e.code === 'F7') {
+      consume();
+      this.handleTrigger(-1);
+      return;
+    }
+
+    if (e.key === 'F8' || e.key === 'F18' || e.code === 'F8') {
+      consume();
+      this.handleTrigger(1);
+      return;
+    }
+
+    const target = e.target as HTMLElement | null;
+    const isNativeInput =
+      state.classicUi &&
+      !this.osk.isOpen() &&
+      target instanceof Element &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.getAttribute('role') === 'textbox');
+
+    if (isNativeInput) return;
+
+    if (e.key === 'PageUp') {
+      consume();
+      this.scrollActiveView(-120);
+      return;
+    }
+
+    if (e.key === 'PageDown') {
+      consume();
+      this.scrollActiveView(120);
+      return;
+    }
+
+    if (
+      e.repeat &&
+      (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight')
+    ) {
+      const now = performance.now();
+      if (now - this.lastArrowRepeatAt < 110) {
+        consume();
+        return;
+      }
+      this.lastArrowRepeatAt = now;
+    }
+
+    switch (e.key) {
+      case 'ArrowUp':
+        consume();
+        this.moveFocus('up');
+        break;
+      case 'ArrowDown':
+        consume();
+        this.moveFocus('down');
+        break;
+      case 'ArrowLeft':
+        consume();
+        this.moveFocus('left');
+        break;
+      case 'ArrowRight':
+        consume();
+        this.moveFocus('right');
+        break;
+      case 'Enter':
+      case ' ':
+        consume();
+        this.handleCross();
+        break;
+      case 'Escape':
+        consume();
+        this.handleCircle();
+        break;
+      case 'q':
+      case 'Q':
+        consume();
+        this.handleBumper(-1);
+        break;
+      case 'e':
+      case 'E':
+        consume();
+        this.handleBumper(1);
+        break;
+      case 'm':
+      case 'M':
+        if (!this.osk.isOpen()) {
+          consume();
+          this.handleSquare();
+        }
+        break;
+      case 'y':
+      case 'Y':
+        if (!this.osk.isOpen()) {
+          consume();
+          this.handleTriangle();
+        }
+        break;
+      default:
+        // Block stray character presses in Console Mode so Discord cannot auto-focus its hidden chat box
+        if (!state.classicUi && !this.osk.isOpen() && !e.ctrlKey && !e.altKey && !e.metaKey) {
+          consume();
+        }
+        break;
+    }
+  };
+
+  private poll(now: number): void {
+    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    const gp = pads[0] || pads[1] || pads[2] || pads[3];
+    if (!gp) return;
+
+    if (!this.connected) {
+      this.connected = true;
+      this.gamepadName = gp.id.split('(')[0].trim() || 'Controller';
+      this.hud.setGamepadStatus({ connected: true, name: this.gamepadName });
+    }
+
+    const state = this.getState();
+    const pressed = gp.buttons.map((b, idx) =>
+      b.pressed || b.value > (idx === 6 || idx === 7 ? 0.35 : 0.5)
+    );
+    const justPressed = (idx: number) => Boolean(pressed[idx] && !this.prevPressed[idx]);
+
+    // Only drive HUD/OSK navigation when overlay is active and capturing input
+    if (state.mode === 'HUD_ACTIVE' || state.mode === 'OSK_ONLY') {
+      if (!state.classicUi) {
+        const appMount = document.getElementById('app-mount');
+        if (appMount && document.activeElement instanceof HTMLElement && appMount.contains(document.activeElement)) {
+          document.activeElement.blur();
+        }
+      }
+      const airMouseChord = Boolean(pressed[4] && pressed[5] && pressed[8]);
+      const stickCombo = Boolean(pressed[10] && pressed[11]);
+      if (airMouseChord && !this.prevAirMouseChord) {
+        sfx.select();
+        void ipc.setAirMouseEnabled(true);
+        this.hud.pushToast(
+          'Air Mouse Active',
+          'R-Stick Move • ✕ Click • □ Right-Click • ○ Exit',
+          'blurple'
+        );
+      } else if (
+        (stickCombo && !this.prevStickCombo) ||
+        (justPressed(8) && !(pressed[4] && pressed[5]))
+      ) {
+        sfx.select();
+        this.onRequestDismiss();
+      } else if (justPressed(9)) {
+        this.handleOptions();
+      } else if (justPressed(0)) {
+        this.handleCross();
+      } else if (justPressed(1)) {
+        this.handleCircle();
+      } else if (justPressed(2)) {
+        this.handleSquare();
+      } else if (justPressed(3)) {
+        this.handleTriangle();
+      } else if (justPressed(4)) {
+        this.handleBumper(-1);
+      } else if (justPressed(5)) {
+        this.handleBumper(1);
+      } else if (justPressed(6)) {
+        this.handleTrigger(-1);
+      } else if (justPressed(7)) {
+        this.handleTrigger(1);
+      }
+      this.prevAirMouseChord = airMouseChord;
+      this.prevStickCombo = stickCombo;
+
+      const axX = gp.axes[0] ?? 0;
+      const axY = gp.axes[1] ?? 0;
+      this.processDirection('up', Boolean(pressed[12] || axY < -STICK_DEADZONE), now);
+      this.processDirection('down', Boolean(pressed[13] || axY > STICK_DEADZONE), now);
+      this.processDirection('left', Boolean(pressed[14] || axX < -STICK_DEADZONE), now);
+      this.processDirection('right', Boolean(pressed[15] || axX > STICK_DEADZONE), now);
+
+      // Right stick Y smooth scrolling
+      const rxY = gp.axes[3] ?? 0;
+      if (Math.abs(rxY) > 0.3) {
+        this.scrollActiveView(rxY * 14);
+      }
+    } else {
+      this.prevStickCombo = false;
+      this.prevAirMouseChord = false;
+    }
+
+    this.prevPressed = pressed;
+  }
+
+  private processDirection(dir: Direction, held: boolean, now: number): void {
+    if (!held) {
+      this.dirHoldStart[dir] = 0;
+      this.dirLastRepeat[dir] = 0;
+      return;
+    }
+
+    if (this.dirHoldStart[dir] === 0) {
+      this.dirHoldStart[dir] = now;
+      this.dirLastRepeat[dir] = now;
+      this.moveFocus(dir);
+      return;
+    }
+
+    if (now - this.dirLastRepeat[dir] >= DPAD_REPEAT_MS) {
+      this.dirLastRepeat[dir] = now;
+      this.moveFocus(dir);
+    }
+  }
+
+  private getActiveScope(): HTMLElement | null {
+    if (this.osk.isOpen()) {
+      return this.osk.getScopeElement();
+    }
+    const state = this.getState();
+    if (!state.classicUi) {
+      return this.hud.getScopeElement();
+    }
+    return this.classic.getActiveOverlayLayer() || document.body;
+  }
+
+  private getFocusables(): HTMLElement[] {
+    const scope = this.getActiveScope();
+    if (!scope) return [];
+
+    const state = this.getState();
+    if (state.classicUi && !this.osk.isOpen()) {
+      this.classic.tagNativeFocusables();
+    }
+
+    return Array.from(scope.querySelectorAll<HTMLElement>('[data-cc-focusable="true"]')).filter(
+      (el) => {
+        const rect = el.getBoundingClientRect();
+        if (!state.classicUi) {
+          return rect.width > 4 && rect.height > 4;
+        }
+        return rect.width > 4 && rect.height > 4 && rect.bottom >= 0 && rect.top <= window.innerHeight + 600;
+      }
+    );
+  }
+
+  private applyFocus(el: HTMLElement | null, shouldScroll = true): void {
+    if (this.focusedEl && this.focusedEl !== el) {
+      this.focusedEl.classList.remove('cc-focused');
+    }
+    this.focusedEl = el;
+    if (!el) {
+      this.hud.setLastFocusedKey(null);
+      return;
+    }
+
+    el.classList.add('cc-focused');
+    this.hud.setLastFocusedKey(el.getAttribute('data-cc-focus-key'));
+    if (shouldScroll) {
+      el.scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'nearest' });
+
+      const pad = 14;
+      const innerScroller = el.closest<HTMLElement>('[data-cc-scroll-key]');
+      if (
+        innerScroller &&
+        !innerScroller.classList.contains('cc-main') &&
+        innerScroller.scrollHeight > innerScroller.clientHeight + 2
+      ) {
+        const er = el.getBoundingClientRect();
+        const sr = innerScroller.getBoundingClientRect();
+        if (er.top < sr.top + pad) {
+          innerScroller.scrollTop = Math.max(0, innerScroller.scrollTop - (sr.top + pad - er.top));
+        } else if (er.bottom > sr.bottom - pad) {
+          innerScroller.scrollTop += er.bottom - (sr.bottom - pad);
+        }
+      }
+
+      const mainScroller = el.closest<HTMLElement>('.cc-main');
+      if (mainScroller && mainScroller.scrollHeight > mainScroller.clientHeight + 2) {
+        const er = el.getBoundingClientRect();
+        const mr = mainScroller.getBoundingClientRect();
+        if (er.top < mr.top + pad) {
+          mainScroller.scrollTop = Math.max(0, mainScroller.scrollTop - (mr.top + pad - er.top));
+        } else if (er.bottom > mr.bottom - pad) {
+          mainScroller.scrollTop += er.bottom - (mr.bottom - pad);
+        }
+      }
+    }
+  }
+
+  public restoreFocusByKey(key: string | null): void {
+    const list = this.getFocusables();
+    if (list.length === 0) return;
+
+    if (key) {
+      const matched = list.find((el) => el.getAttribute('data-cc-focus-key') === key);
+      if (matched) {
+        this.applyFocus(matched, false);
+        return;
+      }
+    }
+
+    if (!this.focusedEl || !document.body.contains(this.focusedEl) || !list.includes(this.focusedEl)) {
+      const firstMain = list.find((el) => Boolean(el.closest('.cc-main'))) || list[0];
+      this.applyFocus(firstMain, false);
+    }
+  }
+
+  private hasSameRowSiblingInDirection(
+    pool: HTMLElement[],
+    current: HTMLElement,
+    dir: 'left' | 'right'
+  ): boolean {
+    const cr = current.getBoundingClientRect();
+    const cx = cr.left + cr.width / 2;
+    const cy = cr.top + cr.height / 2;
+    const maxRowDelta = Math.max(28, cr.height * 0.85);
+    return pool.some((el) => {
+      if (el === current) return false;
+      const r = el.getBoundingClientRect();
+      const ex = r.left + r.width / 2;
+      const ey = r.top + r.height / 2;
+      const dx = ex - cx;
+      const onSameRow = Math.abs(ey - cy) <= maxRowDelta;
+      return onSameRow && (dir === 'left' ? dx < -4 : dx > 4);
+    });
+  }
+
+  private moveFocus(dir: Direction): void {
+    // Per-user D-pad volume slider shortcut when focused on a voice participant row
+    if (
+      (dir === 'left' || dir === 'right') &&
+      this.focusedEl &&
+      !this.osk.isOpen() &&
+      !this.getState().classicUi
+    ) {
+      const volUser = this.focusedEl.getAttribute('data-cc-volume-user');
+      if (volUser) {
+        const current = Number(this.focusedEl.getAttribute('data-cc-volume-val') || '100');
+        const delta = dir === 'right' ? 10 : -10;
+        sfx.nav();
+        this.bridge.setUserVolume(volUser, current + delta);
+        return;
+      }
+      const ownVolKind = this.focusedEl.getAttribute('data-cc-own-vol') as 'input' | 'output' | null;
+      if (ownVolKind === 'input' || ownVolKind === 'output') {
+        const current = Number(this.focusedEl.getAttribute('data-cc-own-vol-val') || '100');
+        const delta = dir === 'right' ? 10 : -10;
+        sfx.nav();
+        this.bridge.setDiscordOwnVolume(ownVolKind, current + delta);
+        return;
+      }
+      const sysVolKind = this.focusedEl.getAttribute('data-cc-sys-vol');
+      if (sysVolKind === 'output' || sysVolKind === 'input') {
+        const stepBtn = this.focusedEl.querySelector<HTMLElement>(
+          dir === 'right'
+            ? `[data-cc-sys-vol-step="${sysVolKind}:5"]`
+            : `[data-cc-sys-vol-step="${sysVolKind}:-5"]`
+        );
+        if (stepBtn) {
+          sfx.nav();
+          stepBtn.click();
+          return;
+        }
+      }
+      const appVolPid = this.focusedEl.getAttribute('data-cc-app-vol');
+      if (appVolPid) {
+        const stepBtn = this.focusedEl.querySelector<HTMLElement>(
+          dir === 'right'
+            ? `[data-cc-app-vol-step="${appVolPid}:5"]`
+            : `[data-cc-app-vol-step="${appVolPid}:-5"]`
+        );
+        if (stepBtn) {
+          sfx.nav();
+          stepBtn.click();
+          return;
+        }
+      }
+      if (this.focusedEl.hasAttribute('data-cc-game-chat-mix')) {
+        const stepBtn = this.focusedEl.querySelector<HTMLElement>(
+          dir === 'right' ? '[data-cc-mix-step="10"]' : '[data-cc-mix-step="-10"]'
+        );
+        if (stepBtn) {
+          sfx.nav();
+          stepBtn.click();
+          return;
+        }
+      }
+      if (this.focusedEl.getAttribute('data-cc-setting-slider') === 'bg-opacity') {
+        const stepBtn = this.focusedEl.querySelector<HTMLElement>(
+          dir === 'right' ? '[data-cc-action="opacity-up"]' : '[data-cc-action="opacity-down"]'
+        );
+        if (stepBtn) {
+          sfx.nav();
+          stepBtn.click();
+          return;
+        }
+      }
+      if (this.focusedEl.getAttribute('data-cc-spotify-vol') === 'true') {
+        const stepBtn = this.focusedEl.querySelector<HTMLElement>(
+          dir === 'right' ? '[data-cc-action="sp-vol-up"]' : '[data-cc-action="sp-vol-down"]'
+        );
+        if (stepBtn) {
+          sfx.nav();
+          stepBtn.click();
+          return;
+        }
+      }
+      if (this.focusedEl.getAttribute('data-cc-spotify-seek') === 'true') {
+        sfx.nav();
+        this.hud.seekSpotifyDelta(dir === 'right' ? 8 : -8);
+        return;
+      }
+    }
+
+    const candidates = this.getFocusables();
+    if (candidates.length === 0) return;
+
+    if (!this.focusedEl || !candidates.includes(this.focusedEl)) {
+      sfx.nav();
+      const firstMain = candidates.find((el) => Boolean(el.closest('.cc-main'))) || candidates[0];
+      this.applyFocus(firstMain);
+      return;
+    }
+
+    // Never get stuck in the top header: pressing Down from any header control jumps into .cc-main
+    if (dir === 'down' && this.focusedEl.closest('.cc-header')) {
+      const mainFirst = candidates.find((el) => Boolean(el.closest('.cc-main')));
+      if (mainFirst) {
+        sfx.nav();
+        this.applyFocus(mainFirst);
+        return;
+      }
+    }
+
+    // Direct column transitions for Voice Hub, DM Chat & Servers so jumping panes is 1 press
+    if (dir === 'right' && this.focusedEl.closest('.cc-col-left')) {
+      const sameCol = candidates.filter((el) => Boolean(el.closest('.cc-col-left')));
+      if (!this.hasSameRowSiblingInDirection(sameCol, this.focusedEl, 'right')) {
+        const target =
+          candidates.find((el) => Boolean(el.closest('.cc-col-right'))) ||
+          candidates.find((el) => Boolean(el.closest('.cc-friends-rail-section')));
+        if (target) {
+          sfx.nav();
+          this.applyFocus(target);
+          return;
+        }
+      }
+    }
+    if (dir === 'left' && this.focusedEl.closest('.cc-col-right')) {
+      const sameCol = candidates.filter((el) => Boolean(el.closest('.cc-col-right')));
+      if (!this.hasSameRowSiblingInDirection(sameCol, this.focusedEl, 'left')) {
+        const target = candidates.find((el) => Boolean(el.closest('.cc-col-left')));
+        if (target) {
+          sfx.nav();
+          this.applyFocus(target);
+          return;
+        }
+      }
+    }
+    if (dir === 'right' && this.focusedEl.closest('.cc-dm-sidebar')) {
+      const sameCol = candidates.filter((el) => Boolean(el.closest('.cc-dm-sidebar')));
+      if (!this.hasSameRowSiblingInDirection(sameCol, this.focusedEl, 'right')) {
+        const target =
+          candidates.find((el) => el.getAttribute('data-cc-focus-key') === 'dm-reply-osk') ||
+          candidates.find((el) => Boolean(el.closest('.cc-dm-chat-panel')));
+        if (target) {
+          sfx.nav();
+          this.applyFocus(target);
+          return;
+        }
+      }
+    }
+    if (dir === 'left' && this.focusedEl.closest('.cc-dm-chat-panel')) {
+      const sameCol = candidates.filter((el) => Boolean(el.closest('.cc-dm-chat-panel')));
+      if (!this.hasSameRowSiblingInDirection(sameCol, this.focusedEl, 'left')) {
+        const target =
+          candidates.find((el) => el.classList.contains('is-selected') && Boolean(el.closest('.cc-dm-sidebar'))) ||
+          candidates.find((el) => Boolean(el.closest('.cc-dm-sidebar')));
+        if (target) {
+          sfx.nav();
+          this.applyFocus(target);
+          return;
+        }
+      }
+    }
+    if (dir === 'right' && this.focusedEl.closest('.cc-music-left')) {
+      const sameCol = candidates.filter((el) => Boolean(el.closest('.cc-music-left')));
+      if (!this.hasSameRowSiblingInDirection(sameCol, this.focusedEl, 'right')) {
+        const target =
+          candidates.find((el) => Boolean(el.closest('.cc-music-right')) && el.hasAttribute('data-cc-sp-track')) ||
+          candidates.find((el) => Boolean(el.closest('.cc-music-right')));
+        if (target) {
+          sfx.nav();
+          this.applyFocus(target);
+          return;
+        }
+      }
+    }
+    if (dir === 'left' && this.focusedEl.closest('.cc-music-right')) {
+      const sameCol = candidates.filter((el) => Boolean(el.closest('.cc-music-right')));
+      if (!this.hasSameRowSiblingInDirection(sameCol, this.focusedEl, 'left')) {
+        const target =
+          candidates.find((el) => el.getAttribute('data-cc-focus-key') === 'sp-play') ||
+          candidates.find((el) => Boolean(el.closest('.cc-music-left')));
+        if (target) {
+          sfx.nav();
+          this.applyFocus(target);
+          return;
+        }
+      }
+    }
+    if (dir === 'right' && this.focusedEl.closest('.cc-servers-list')) {
+      const sameCol = candidates.filter((el) => Boolean(el.closest('.cc-servers-list')));
+      if (!this.hasSameRowSiblingInDirection(sameCol, this.focusedEl, 'right')) {
+        const target =
+          candidates.find((el) => Boolean(el.closest('.cc-server-inspector')) && el.classList.contains('cc-vc-card')) ||
+          candidates.find((el) => el.getAttribute('data-cc-focus-key') === 'srv-reply-osk') ||
+          candidates.find((el) => Boolean(el.closest('.cc-server-inspector')));
+        if (target) {
+          sfx.nav();
+          this.applyFocus(target);
+          return;
+        }
+      }
+    }
+    if (dir === 'left' && this.focusedEl.closest('.cc-server-inspector')) {
+      const sameCol = candidates.filter((el) => Boolean(el.closest('.cc-server-inspector')));
+      if (!this.hasSameRowSiblingInDirection(sameCol, this.focusedEl, 'left')) {
+        const target =
+          candidates.find((el) => el.classList.contains('is-selected') && Boolean(el.closest('.cc-servers-list'))) ||
+          candidates.find((el) => Boolean(el.closest('.cc-servers-list')));
+        if (target) {
+          sfx.nav();
+          this.applyFocus(target);
+          return;
+        }
+      }
+    }
+
+    // Keep Left/Right strictly within the same zone (.cc-header vs .cc-main),
+    // and keep Up/Down (plus same-row Left/Right when a row has multiple items like channel pills)
+    // inside the active split column.
+    const inHeader = Boolean(this.focusedEl.closest('.cc-header'));
+    const inMain = Boolean(this.focusedEl.closest('.cc-main'));
+    const splitCol = this.focusedEl.closest('.cc-dm-sidebar, .cc-dm-chat-panel, .cc-servers-list, .cc-server-inspector, .cc-music-left, .cc-music-right');
+
+    let pool = candidates;
+    if (inHeader) {
+      pool = candidates.filter((el) => Boolean(el.closest('.cc-header')));
+    } else if ((dir === 'left' || dir === 'right') && splitCol) {
+      const sameCol = candidates.filter(
+        (el) => el.closest('.cc-dm-sidebar, .cc-dm-chat-panel, .cc-servers-list, .cc-server-inspector, .cc-music-left, .cc-music-right') === splitCol
+      );
+      if (this.hasSameRowSiblingInDirection(sameCol, this.focusedEl, dir)) {
+        pool = sameCol;
+      } else if (
+        (dir === 'right' && splitCol.matches('.cc-dm-chat-panel, .cc-server-inspector, .cc-music-right')) ||
+        (dir === 'left' && splitCol.matches('.cc-dm-sidebar, .cc-servers-list, .cc-music-left'))
+      ) {
+        return;
+      } else {
+        pool = candidates.filter((el) => Boolean(el.closest('.cc-main')));
+      }
+    } else if ((dir === 'left' || dir === 'right') && inMain) {
+      pool = candidates.filter((el) => Boolean(el.closest('.cc-main')));
+    } else if ((dir === 'up' || dir === 'down') && splitCol) {
+      const sameCol = candidates.filter(
+        (el) => el.closest('.cc-dm-sidebar, .cc-dm-chat-panel, .cc-servers-list, .cc-server-inspector, .cc-music-left, .cc-music-right') === splitCol
+      );
+      if (sameCol.length > 0 && !(dir === 'up' && sameCol[0] === this.focusedEl)) {
+        pool = sameCol;
+      } else {
+        pool = candidates.filter((el) => Boolean(el.closest('.cc-main')));
+      }
+    } else if (inMain) {
+      pool = candidates.filter((el) => Boolean(el.closest('.cc-main')));
+    }
+
+    let best: HTMLElement | null = null;
+    const isConsoleHud = !this.getState().classicUi && !this.osk.isOpen();
+    const rawInnerScroller = isConsoleHud
+      ? this.focusedEl.closest<HTMLElement>('[data-cc-scroll-key]')
+      : null;
+    const innerScroller =
+      rawInnerScroller && !rawInnerScroller.classList.contains('cc-main')
+        ? rawInnerScroller
+        : null;
+
+    if ((dir === 'up' || dir === 'down') && innerScroller) {
+      best = this.findBestDirectionalCandidate(
+        pool.filter((el) => innerScroller.contains(el)),
+        this.focusedEl,
+        dir
+      );
+      if (!best) {
+        const outerPool = pool.filter(
+          (el) => !innerScroller.contains(el) && this.isVisibleInOwnScroller(el, null)
+        );
+        best =
+          this.findBestDirectionalCandidate(outerPool, this.focusedEl, dir) ??
+          this.findBestDirectionalCandidate(pool, this.focusedEl, dir);
+      }
+    } else if (isConsoleHud) {
+      const visiblePool = pool.filter((el) => this.isVisibleInOwnScroller(el, innerScroller));
+      best =
+        this.findBestDirectionalCandidate(visiblePool, this.focusedEl, dir) ??
+        this.findBestDirectionalCandidate(pool, this.focusedEl, dir);
+    } else {
+      best = this.findBestDirectionalCandidate(pool, this.focusedEl, dir);
+    }
+
+    if (best) {
+      sfx.nav();
+      this.applyFocus(best);
+    } else if (dir === 'up') {
+      const mainScroller = this.focusedEl.closest<HTMLElement>('.cc-main');
+      if (mainScroller && mainScroller.scrollTop > 4) {
+        mainScroller.scrollTo({ top: 0, behavior: 'smooth' });
+      } else if (inMain) {
+        // Top of content: allow D-pad Up into header tabs (active tab preferred)
+        const headerTarget =
+          candidates.find((el) => Boolean(el.closest('.cc-header')) && el.classList.contains('is-active')) ||
+          candidates.find((el) => Boolean(el.closest('.cc-header')) && el.classList.contains('cc-tab')) ||
+          candidates.find((el) => Boolean(el.closest('.cc-header')));
+        if (headerTarget) {
+          sfx.nav();
+          this.applyFocus(headerTarget);
+        }
+      }
+    }
+  }
+
+  private isVisibleInOwnScroller(
+    el: HTMLElement,
+    activeScroller: HTMLElement | null
+  ): boolean {
+    const scroller = el.closest<HTMLElement>('[data-cc-scroll-key]');
+    if (!scroller || scroller === activeScroller || scroller.classList.contains('cc-main')) {
+      return true;
+    }
+    const sr = scroller.getBoundingClientRect();
+    const er = el.getBoundingClientRect();
+    return er.bottom > sr.top + 8 && er.top < sr.bottom - 8;
+  }
+
+  private findBestDirectionalCandidate(
+    pool: HTMLElement[],
+    current: HTMLElement,
+    dir: Direction
+  ): HTMLElement | null {
+    const currentRect = current.getBoundingClientRect();
+    const cx = currentRect.left + currentRect.width / 2;
+    const cy = currentRect.top + currentRect.height / 2;
+
+    let best: HTMLElement | null = null;
+    let bestScore = Number.POSITIVE_INFINITY;
+
+    for (const el of pool) {
+      if (el === current) continue;
+      const r = el.getBoundingClientRect();
+      const ex = r.left + r.width / 2;
+      const ey = r.top + r.height / 2;
+      const dx = ex - cx;
+      const dy = ey - cy;
+
+      let primary = 0;
+      let ortho = 0;
+      if (dir === 'up') {
+        if (dy >= -4) continue;
+        const xGap = Math.max(0, currentRect.left - r.right, r.left - currentRect.right);
+        primary = -dy;
+        ortho = xGap * 0.65 + Math.abs(dx) * 0.05;
+      } else if (dir === 'down') {
+        if (dy <= 4) continue;
+        const xGap = Math.max(0, currentRect.left - r.right, r.left - currentRect.right);
+        primary = dy;
+        ortho = xGap * 0.65 + Math.abs(dx) * 0.05;
+      } else if (dir === 'left') {
+        if (dx >= -4) continue;
+        primary = -dx;
+        ortho = Math.abs(dy) * 2.5;
+      } else {
+        if (dx <= 4) continue;
+        primary = dx;
+        ortho = Math.abs(dy) * 2.5;
+      }
+
+      const score = primary + ortho;
+      if (score < bestScore) {
+        bestScore = score;
+        best = el;
+      }
+    }
+
+    return best;
+  }
+
+  private handleCross(): void {
+    const candidates = this.getFocusables();
+    if (!this.focusedEl || !candidates.includes(this.focusedEl)) {
+      if (candidates[0]) {
+        this.applyFocus(candidates[0]);
+      }
+      return;
+    }
+
+    if (
+      !this.osk.isOpen() &&
+      this.focusedEl.getAttribute('role') === 'textbox'
+    ) {
+      sfx.select();
+      this.osk.open(this.focusedEl, {
+        onFocusReset: (key) => this.restoreFocusByKey(key ?? 'osk-start'),
+        onClose: () => this.restoreFocusByKey(null)
+      });
+      return;
+    }
+
+    const volUser = this.focusedEl.getAttribute('data-cc-volume-user');
+    if (volUser && !this.getState().classicUi) {
+      const muted = this.bridge.toggleUserLocalMute(volUser);
+      sfx.mute(muted);
+      return;
+    }
+
+    const ownVolKind = this.focusedEl.getAttribute('data-cc-own-vol');
+    if (ownVolKind === 'input' && !this.getState().classicUi) {
+      sfx.mute(!this.bridge.snapshot.selfMuted);
+      this.bridge.toggleSelfMute();
+      return;
+    }
+    if (ownVolKind === 'output' && !this.getState().classicUi) {
+      sfx.mute(!this.bridge.snapshot.selfDeafened);
+      this.bridge.toggleSelfDeafen();
+      return;
+    }
+
+    const sysVolKind = this.focusedEl.getAttribute('data-cc-sys-vol');
+    if ((sysVolKind === 'output' || sysVolKind === 'input') && !this.getState().classicUi) {
+      const muteBtn = this.focusedEl.querySelector<HTMLElement>('[data-cc-sys-mute]');
+      if (muteBtn) {
+        muteBtn.click();
+        return;
+      }
+    }
+
+    const appVolPid = this.focusedEl.getAttribute('data-cc-app-vol');
+    if (appVolPid && !this.getState().classicUi) {
+      const muteBtn = this.focusedEl.querySelector<HTMLElement>('[data-cc-app-mute]');
+      if (muteBtn) {
+        muteBtn.click();
+        return;
+      }
+    }
+
+    sfx.select();
+    this.focusedEl.click();
+    window.setTimeout(() => {
+      if (this.osk.isOpen()) {
+        this.restoreFocusByKey(this.focusedEl?.getAttribute('data-cc-focus-key') ?? null);
+      }
+    }, 10);
+  }
+
+  private handleCircle(): void {
+    if (this.osk.isOpen()) {
+      sfx.nav();
+      this.osk.close();
+      return;
+    }
+    if (this.hud.isMessageModalOpen()) {
+      sfx.nav();
+      this.hud.closeMessageModal();
+      return;
+    }
+    if (this.hud.isSoundboardModalOpen()) {
+      sfx.nav();
+      this.hud.closeSoundboardModal();
+      return;
+    }
+    if (this.hud.isGroupPickerOpen()) {
+      sfx.nav();
+      this.hud.closeGroupPicker();
+      return;
+    }
+    if (this.hud.isDmModalOpen()) {
+      sfx.nav();
+      this.hud.closeDmModal();
+      return;
+    }
+    if (this.hud.isConfirmModalOpen()) {
+      sfx.nav();
+      this.hud.closeConfirmModal();
+      return;
+    }
+    if (this.hud.isGuideModalOpen()) {
+      sfx.nav();
+      this.hud.closeGuideModal();
+      return;
+    }
+    if (this.hud.isGroupModalOpen()) {
+      sfx.nav();
+      this.hud.closeGroupModal();
+      return;
+    }
+    if (this.hud.isQuickModalOpen()) {
+      sfx.nav();
+      this.hud.closeQuickModal();
+      return;
+    }
+    if (this.bridge.snapshot.isWatchingStream) {
+      sfx.nav();
+      (this.bridge as DiscordDomBridge & { stopWatchingStream?: () => boolean | void }).stopWatchingStream?.();
+      return;
+    }
+    if (this.hud.isDmChatOpen()) {
+      sfx.nav();
+      this.hud.closeDmChat();
+      return;
+    }
+    if (this.focusedEl?.closest('.cc-incoming-banner') && this.bridge.snapshot.incomingCall) {
+      const declineBtn = document.querySelector<HTMLElement>('[data-cc-action="decline-call"]');
+      if (declineBtn) {
+        declineBtn.click();
+        return;
+      }
+    }
+
+    const state = this.getState();
+    if (state.classicUi) {
+      sfx.nav();
+      const active = document.activeElement as HTMLElement | null;
+      if (active && active !== document.body) {
+        active.blur();
+      }
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true })
+      );
+      return;
+    }
+
+    // In Console Mode, Circle backs up to Voice Hub (or top element) rather than hiding Discord
+    sfx.nav();
+    this.hud.setTab('hub');
+  }
+
+  private handleSquare(): void {
+    if (this.osk.isOpen()) {
+      this.osk.backspace();
+      return;
+    }
+
+    if (!this.getState().classicUi && this.focusedEl) {
+      const closeHwnd = this.focusedEl.getAttribute('data-cc-square-close-hwnd');
+      if (closeHwnd) {
+        const closeChip = this.focusedEl.querySelector<HTMLElement>('[data-cc-close-hwnd]');
+        if (closeChip) {
+          closeChip.click();
+          return;
+        }
+      }
+      const friendId = this.focusedEl.getAttribute('data-cc-call-friend');
+      if (friendId) {
+        const friend = this.bridge.snapshot.friends.find((f) => f.id === friendId);
+        if (friend) {
+          if (friend.isGroup) {
+            this.hud.openGroupModal(friend);
+          } else {
+            this.hud.openQuickModal(friend);
+          }
+          return;
+        }
+      }
+    }
+
+    sfx.mute(!this.bridge.snapshot.selfMuted);
+    this.bridge.toggleSelfMute();
+  }
+
+  private handleTriangle(): void {
+    if (this.osk.isOpen()) {
+      this.osk.insertSpace();
+      return;
+    }
+    sfx.mute(!this.bridge.snapshot.selfDeafened);
+    this.bridge.toggleSelfDeafen();
+  }
+
+  private handleTrigger(dir: -1 | 1): void {
+    const now = performance.now();
+    if (now - this.lastTriggerAt < 180) {
+      return;
+    }
+    this.lastTriggerAt = now;
+    if (this.osk.isOpen()) {
+      if (dir === -1) this.osk.toggleShift();
+      else this.osk.toggleSymbols();
+      return;
+    }
+    const state = this.getState();
+    if (state.classicUi) {
+      this.scrollActiveView(dir === -1 ? -240 : 240);
+      return;
+    }
+    if (this.hud.getActiveTab() === 'music' && this.hud.isSpotifyActive()) {
+      this.hud.switchMusicView(dir);
+      return;
+    }
+    if (this.hud.isSpotifyActive()) {
+      this.hud.quickSpotifyTrigger(dir);
+    }
+  }
+
+  private handleBumper(dir: -1 | 1): void {
+    if (this.osk.isOpen()) {
+      this.moveFocus(dir === -1 ? 'left' : 'right');
+      return;
+    }
+    const state = this.getState();
+    if (state.classicUi) {
+      const target = this.classic.cycleColumn(dir);
+      if (target) this.applyFocus(target);
+      return;
+    }
+    this.hud.switchTab(dir);
+  }
+
+  private handleOptions(): void {
+    if (this.osk.isOpen()) {
+      this.osk.submit();
+      return;
+    }
+    const state = this.getState();
+    sfx.tab();
+    this.onRequestClassicUi(!state.classicUi);
+    window.setTimeout(() => {
+      if (!this.focusedEl || !document.body.contains(this.focusedEl)) {
+        this.restoreFocusByKey(null);
+      }
+    }, 30);
+  }
+
+  private scrollActiveView(deltaY: number): void {
+    const chatPanelFeed = this.focusedEl
+      ?.closest<HTMLElement>('.cc-dm-chat-panel, .cc-server-inspector')
+      ?.querySelector<HTMLElement>('.cc-chat-feed');
+    const innerList = this.focusedEl?.closest<HTMLElement>(
+      '.cc-chat-feed, .cc-sp-collections, .cc-sp-tracks, .cc-sp-lyrics, [data-cc-scroll-key], .cc-games-grid, .cc-sys-list'
+    );
+    const canScrollInner =
+      innerList &&
+      innerList.scrollHeight > innerList.clientHeight + 2 &&
+      ((deltaY < 0 && innerList.scrollTop > 0) ||
+        (deltaY > 0 && innerList.scrollTop + innerList.clientHeight < innerList.scrollHeight - 1));
+    const scroller =
+      (canScrollInner ? innerList : null) ||
+      chatPanelFeed ||
+      this.focusedEl?.closest<HTMLElement>('.cc-main, [class*="scroller_"]') ||
+      document.querySelector<HTMLElement>('.cc-chat-feed.is-tall') ||
+      document.querySelector<HTMLElement>('.cc-main');
+    if (scroller) {
+      scroller.scrollBy({ top: deltaY });
+    }
+  }
+}

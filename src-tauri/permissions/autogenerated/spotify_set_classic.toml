@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-spotify-set-classic"
+description = "Enables the spotify_set_classic command without any pre-configured scope."
+commands.allow = ["spotify_set_classic"]
+
+[[permission]]
+identifier = "deny-spotify-set-classic"
+description = "Denies the spotify_set_classic command without any pre-configured scope."
+commands.deny = ["spotify_set_classic"]

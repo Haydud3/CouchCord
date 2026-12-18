@@ -1,0 +1,24 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "spotify",
+  "description": "CouchCord permissions for lazy Spotify Web Player remote origin",
+  "windows": ["spotify"],
+  "local": false,
+  "remote": {
+    "urls": [
+      "https://open.spotify.com/*",
+      "https://*.spotify.com/*",
+      "https://accounts.spotify.com/*"
+    ]
+  },
+  "permissions": [
+    "core:default",
+    "core:window:allow-show",
+    "core:window:allow-hide",
+    "core:window:allow-close",
+    "core:window:allow-set-focus",
+    "allow-report-spotify-state",
+    "allow-spotify-hide-to-background",
+    "allow-spotify-unload"
+  ]
+}

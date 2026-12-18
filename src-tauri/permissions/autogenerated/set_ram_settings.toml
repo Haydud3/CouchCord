@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-ram-settings"
+description = "Enables the set_ram_settings command without any pre-configured scope."
+commands.allow = ["set_ram_settings"]
+
+[[permission]]
+identifier = "deny-set-ram-settings"
+description = "Denies the set_ram_settings command without any pre-configured scope."
+commands.deny = ["set_ram_settings"]

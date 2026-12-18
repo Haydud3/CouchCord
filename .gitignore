@@ -1,0 +1,19 @@
+# Rust / Tauri build artifacts
+src-tauri/target/
+src-tauri/gen/schemas/
+*.pdb
+
+# Node dependencies (src-inject/dist/ stays tracked so cargo build works without Node.js)
+src-inject/node_modules/
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+
+# Environment & Logs
+.env
+.env.*
+*.log

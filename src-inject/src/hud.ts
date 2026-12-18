@@ -1,0 +1,6494 @@
+import { sfx } from './audio';
+import type { DiscordDomBridge } from './dom_bridge';
+import { ipc } from './ipc';
+import type { ControllerOsk } from './osk';
+import type {
+  AppAudioSessionInfo,
+  ChatMessage,
+  ConsoleTab,
+  ControllerBatteryInfo,
+  DomBridgeSnapshot,
+  FriendDirectoryEntry,
+  FriendItem,
+  FriendsDirectoryTab,
+  GameLibraryEntry,
+  GamepadStatus,
+  IncomingCallInfo,
+  SpotifySnapshot,
+  SystemSnapshot
+} from './types';
+
+interface ConfirmActionState {
+  title: string;
+  subtitle: string;
+  confirmLabel: string;
+  altLabel?: string;
+  kind: 'close-app' | 'power' | 'quit-couchcord' | 'confirm-display' | 'force-kill-game';
+  hwnd?: number;
+  powerAction?: 'sleep' | 'restart' | 'shutdown';
+}
+
+interface LauncherInfo {
+  id: string;
+  name: string;
+  running?: boolean;
+  installed?: boolean;
+}
+
+interface DisplaySummary {
+  name?: string;
+  width: number;
+  height: number;
+  refreshHz: number;
+  scalePercent: number;
+  hdrEnabled?: boolean;
+  hdr?: boolean;
+  hdrSupported?: boolean;
+  maxRefreshHz?: number;
+  availableRates?: number[];
+  availableRefreshRates?: number[];
+}
+
+type HudSystemSnapshot = SystemSnapshot & {
+  controllers?: ControllerBatteryInfo[];
+  launchers?: LauncherInfo[];
+  runningApps?: SystemSnapshot['apps'];
+  display?: DisplaySummary | null;
+  preferredAudioOutputId?: string | null;
+  preferredAudioInputId?: string | null;
+  audioHijackGuard?: boolean;
+};
+
+type HudIpc = typeof ipc & {
+  setPreferredAudioDevice?: (isInput: boolean, id: string | null) => Promise<unknown>;
+  restorePreferredAudio?: () => Promise<unknown>;
+  setAudioHijackGuard?: (enabled: boolean) => Promise<unknown>;
+  launchOrFocusLauncher?: (id: string) => Promise<string | null>;
+  refocusActiveGame?: () => Promise<string | null>;
+  setDisplayHdr?: (enabled: boolean) => Promise<unknown>;
+  setDisplayMode?: (width: number, height: number, refreshHz: number) => Promise<unknown>;
+  confirmDisplayMode?: () => Promise<unknown>;
+  completeOnboarding?: () => Promise<unknown>;
+  setAppSessionVolume?: (pid: number, percent: number) => Promise<number | null>;
+  setAppSessionMute?: (pid: number, muted: boolean) => Promise<boolean | null>;
+  setGameChatBalance?: (balance: number) => Promise<void>;
+};
+
+type Wave2Bridge = DiscordDomBridge & {
+  createGroupDm?: (names: string[]) => boolean | void;
+  inviteFriendsToActiveDm?: (names: string[]) => boolean | void;
+  watchStream?: (name?: string) => boolean | void;
+  stopWatchingStream?: () => boolean | void;
+  toggleScreenShare?: () => boolean | void;
+  openSoundboard?: () => boolean | void;
+  playSoundboardClip?: (idOrName: string) => boolean | void;
+  replyToMessage?: (msgId: string, text: string) => boolean | void;
+  reactToMessage?: (msgId: string, emoji: string) => boolean | void;
+  markChannelRead?: () => boolean | void;
+};
+
+const sysIpc = ipc as HudIpc;
+
+function safeStorageGet(key: string): string | null {
+  try {
+    return window.localStorage ? window.localStorage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeStorageSet(key: string, val: string): void {
+  try {
+    if (window.localStorage) {
+      window.localStorage.setItem(key, val);
+    }
+  } catch {
+    // Discord removes window.localStorage; backend settings.json persists settings instead
+  }
+}
+
+const QUICK_PRESETS = [
+  'Hopping on in 5! 🎮',
+  'Join voice? 🎧',
+  'Invite me to lobby! 🚀',
+  'GGs, great run! 🔥'
+];
+
+const ICONS = {
+  gamepad:
+    '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="11" x2="10" y2="11"/><line x1="8" y1="9" x2="8" y2="13"/><line x1="15" y1="12" x2="15.01" y2="12"/><line x1="18" y1="10" x2="18.01" y2="10"/><path d="M17.32 5H6.68a4 4 0 0 0-3.978 3.59c-.006.052-.01.101-.017.152C2.604 9.416 2 14.456 2 16a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.414-1.414A2 2 0 0 1 9.828 16h4.344a2 2 0 0 1 1.414.586L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.545-.604-6.584-.685-7.258-.007-.05-.011-.1-.017-.151A4 4 0 0 0 17.32 5z"/></svg>',
+  radio:
+    '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"/></svg>',
+  users:
+    '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
+  grid:
+    '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>',
+  monitor:
+    '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>',
+  volume:
+    '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>',
+  mic:
+    '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>',
+  micOff:
+    '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="2" y1="2" x2="22" y2="22"/><path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2"/><path d="M5 10v2a7 7 0 0 0 12 5"/><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12"/><line x1="12" y1="19" x2="12" y2="22"/></svg>',
+  headphones:
+    '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"/></svg>',
+  volumeX:
+    '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>',
+  cpu:
+    '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg>',
+  music:
+    '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>',
+  sliders:
+    '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>'
+};
+
+interface ToastItem {
+  id: number;
+  title: string;
+  subtitle: string;
+  tone: 'blurple' | 'green' | 'rose';
+  leaving?: boolean;
+}
+
+export class CouchCordHud {
+  private root: HTMLDivElement;
+  private backdropEl: HTMLDivElement;
+  private headerEl: HTMLElement;
+  private mainEl: HTMLElement;
+  private footerEl: HTMLElement;
+  private toastsEl: HTMLDivElement;
+  private modalSlotEl: HTMLDivElement;
+  private theaterBarEl: HTMLDivElement;
+  private bridge: DiscordDomBridge;
+  private osk: ControllerOsk;
+  private visible = false;
+  private activeTab: ConsoleTab = 'hub';
+  private selectedGuildId: string | null = null;
+  private quickPingTarget: FriendItem | null = null;
+  private groupModalTargetId: string | null = null;
+  private dmActionTargetId: string | null = null;
+  private dmChatTargetId: string | null = null;
+  private friendsFilter: FriendsDirectoryTab = 'recent';
+  private groupPickerMode: 'create' | 'invite' | null = null;
+  private groupPickerSelected = new Set<string>();
+  private soundboardModalOpen = false;
+  private activeMessageTarget: ChatMessage | null = null;
+  private lightboxImageUrl: string | null = null;
+  private confirmModal: ConfirmActionState | null = null;
+  private guideModalOpen = false;
+  private onboardingCompleted = true;
+  private systemSnap: HudSystemSnapshot | null = null;
+  private syncedControllers: ControllerBatteryInfo[] | null = null;
+  private gameLibrary: GameLibraryEntry[] = [];
+  private gameLibraryLoading = false;
+  private gameCovers = new Map<string, string>();
+  private gameCoversLoading = false;
+  private spotifySnap: SpotifySnapshot | null = null;
+  private spotifyFilter: 'all' | 'playlist' | 'album' | 'station' | 'artist' = 'all';
+  private spotifyRecentSearches: string[] = [];
+  private systemRefreshTimer: number | null = null;
+  private systemRefreshIntervalMs = 0;
+  private bgOpacity = 0.58;
+  private ramSaver = true;
+  private ecoSuspendMinutes = 3;
+  private autoOsk = true;
+  private spotifyNowPlayingToast = true;
+  private spotifyAutoUnloadMinutes = 10;
+  private preferredAudioOutputId: string | null = null;
+  private preferredAudioInputId: string | null = null;
+  private audioHijackGuard = true;
+  private pipPerfOverlay = false;
+  private voiceDucking = false;
+  private toasts: ToastItem[] = [];
+  private lowBatteryNotifiedKeys = new Set<string>();
+  private gamepadStatus: GamepadStatus = { connected: false, name: '' };
+  private lastFocusedKey: string | null = null;
+  private preModalFocusKey: string | null = null;
+  private preDmChatFocusKey: string | null = null;
+  private autoScannedGuildIds = new Set<string>();
+  private lastRenderSig = '';
+  private lastHeaderSig = '';
+  private lastFooterSig = '';
+  private lastMainSig = '';
+  private lastTabStageKey = '';
+  private lastModalKey = 'none';
+  private lastTheaterKey = '';
+  private lastFeedKey = '';
+  private hadIncomingCall = false;
+  private hideAnimTimer: number | null = null;
+  private enterAnimTimer: number | null = null;
+  private displayCountdown = 0;
+  private displayCountdownTimer: number | null = null;
+  private sysVolDebounce: Record<'output' | 'input', number | null> = { output: null, input: null };
+  private sysVolHoldUntil: Record<'output' | 'input', number> = { output: 0, input: 0 };
+  private sysMuteHoldUntil: Record<'output' | 'input', number> = { output: 0, input: 0 };
+  private gameChatBalance = 0;
+  private gameChatDebounce: number | null = null;
+  private appVolDebounce = new Map<number, number>();
+  private appVolHoldUntil = new Map<number, number>();
+  private appMuteHoldUntil = new Map<number, number>();
+  private spVolDebounce: number | null = null;
+  private spVolHoldUntil = 0;
+  private spSeekDebounce: number | null = null;
+  private spSeekHoldUntil = 0;
+  private onFocusRestore: ((key: string | null) => void) | null = null;
+  private onRequestClassicUi: ((enabled: boolean) => void) | null = null;
+  private onRequestDismiss: (() => void) | null = null;
+  private onPerfOverlayChange: ((enabled: boolean) => void) | null = null;
+  private onVoiceDuckingChange: ((enabled: boolean) => void) | null = null;
+  private lastSnapshot: DomBridgeSnapshot;
+
+  constructor(bridge: DiscordDomBridge, osk: ControllerOsk) {
+    this.bridge = bridge;
+    this.osk = osk;
+    this.lastSnapshot = bridge.snapshot;
+    const savedOp = Number(safeStorageGet('couchcord.bg_opacity.v1') || '0.58');
+    if (Number.isFinite(savedOp)) {
+      this.bgOpacity = Math.max(0.15, Math.min(0.95, savedOp));
+    }
+    const savedRam = safeStorageGet('couchcord.ram_saver.v1');
+    if (savedRam !== null) this.ramSaver = savedRam !== 'false';
+    const savedEco = Number(safeStorageGet('couchcord.eco_minutes.v1') || '3');
+    if (Number.isFinite(savedEco)) this.ecoSuspendMinutes = savedEco;
+    try {
+      const savedSearches = JSON.parse(safeStorageGet('couchcord.sp_searches.v1') || '[]');
+      if (Array.isArray(savedSearches)) {
+        this.spotifyRecentSearches = savedSearches.filter((s) => typeof s === 'string').slice(0, 6);
+      }
+    } catch {
+      this.spotifyRecentSearches = [];
+    }
+
+    this.root = document.createElement('div');
+    this.root.id = 'couchcord-root';
+    this.root.className = 'cc-hud hidden';
+
+    this.backdropEl = document.createElement('div');
+    this.backdropEl.className = 'cc-backdrop';
+    this.headerEl = document.createElement('header');
+    this.headerEl.className = 'cc-header';
+    this.mainEl = document.createElement('main');
+    this.mainEl.className = 'cc-main';
+    this.footerEl = document.createElement('footer');
+    this.footerEl.className = 'cc-footer';
+    this.toastsEl = document.createElement('div');
+    this.toastsEl.id = 'couchcord-toasts';
+    this.toastsEl.className = 'cc-toasts';
+    this.modalSlotEl = document.createElement('div');
+    this.modalSlotEl.id = 'couchcord-modal-slot';
+    this.theaterBarEl = document.createElement('div');
+    this.theaterBarEl.id = 'couchcord-theater-slot';
+
+    this.backdropEl.append(
+      this.theaterBarEl,
+      this.headerEl,
+      this.mainEl,
+      this.footerEl,
+      this.toastsEl,
+      this.modalSlotEl
+    );
+    this.root.appendChild(this.backdropEl);
+    document.body.appendChild(this.root);
+
+    this.root.addEventListener('click', (e) => {
+      this.handleRootClick(e);
+    });
+
+    window.addEventListener('couchcord:request-quit', () => {
+      this.openQuitModal();
+    });
+  }
+
+  setFocusRestoreHandler(fn: (key: string | null) => void): void {
+    this.onFocusRestore = fn;
+  }
+
+  setModeHandlers(opts: {
+    onClassicUi: (enabled: boolean) => void;
+    onDismiss: () => void;
+    onPerfOverlayChange?: (enabled: boolean) => void;
+    onVoiceDuckingChange?: (enabled: boolean) => void;
+  }): void {
+    this.onRequestClassicUi = opts.onClassicUi;
+    this.onRequestDismiss = opts.onDismiss;
+    if (opts.onPerfOverlayChange) {
+      this.onPerfOverlayChange = opts.onPerfOverlayChange;
+    }
+    if (opts.onVoiceDuckingChange) {
+      this.onVoiceDuckingChange = opts.onVoiceDuckingChange;
+    }
+  }
+
+  private emitAudioPrefsSync(): void {
+    this.onPerfOverlayChange?.(this.pipPerfOverlay);
+    this.onVoiceDuckingChange?.(this.voiceDucking);
+    window.dispatchEvent(
+      new CustomEvent('couchcord:audio-prefs', {
+        detail: {
+          pipPerfOverlay: this.pipPerfOverlay,
+          voiceDucking: this.voiceDucking
+        }
+      })
+    );
+  }
+
+  setLastFocusedKey(key: string | null): void {
+    this.lastFocusedKey = key;
+  }
+
+  getScopeElement(): HTMLElement {
+    const confirmModal = this.modalSlotEl.querySelector<HTMLElement>('#couchcord-confirm-modal');
+    if (confirmModal) return confirmModal;
+    const lightboxModal = this.modalSlotEl.querySelector<HTMLElement>('#couchcord-lightbox-modal');
+    if (lightboxModal) return lightboxModal;
+    const msgModal = this.modalSlotEl.querySelector<HTMLElement>('#couchcord-msg-modal');
+    if (msgModal) return msgModal;
+    const sbModal = this.modalSlotEl.querySelector<HTMLElement>('#couchcord-soundboard-modal');
+    if (sbModal) return sbModal;
+    const gpModal = this.modalSlotEl.querySelector<HTMLElement>('#couchcord-group-picker-modal');
+    if (gpModal) return gpModal;
+    const guideModal = this.modalSlotEl.querySelector<HTMLElement>('#couchcord-guide-modal');
+    if (guideModal) return guideModal;
+    const dmModal = this.modalSlotEl.querySelector<HTMLElement>('#couchcord-dm-modal');
+    if (dmModal) return dmModal;
+    const groupModal = this.modalSlotEl.querySelector<HTMLElement>('#couchcord-group-modal');
+    if (groupModal) return groupModal;
+    const modal = this.modalSlotEl.querySelector<HTMLElement>('#couchcord-quick-modal');
+    return modal || this.root;
+  }
+
+  isGroupPickerOpen(): boolean {
+    return this.groupPickerMode !== null;
+  }
+
+  isSoundboardModalOpen(): boolean {
+    return this.soundboardModalOpen;
+  }
+
+  isMessageModalOpen(): boolean {
+    return this.activeMessageTarget !== null || this.lightboxImageUrl !== null;
+  }
+
+  isQuickModalOpen(): boolean {
+    return this.quickPingTarget !== null;
+  }
+
+  isGroupModalOpen(): boolean {
+    return this.groupModalTargetId !== null;
+  }
+
+  isDmModalOpen(): boolean {
+    return this.dmActionTargetId !== null;
+  }
+
+  isConfirmModalOpen(): boolean {
+    return this.confirmModal !== null;
+  }
+
+  isGuideModalOpen(): boolean {
+    return this.guideModalOpen;
+  }
+
+  isDmChatOpen(): boolean {
+    return this.activeTab === 'friends' && this.dmChatTargetId !== null;
+  }
+
+  private clearDisplayCountdown(): void {
+    if (this.displayCountdownTimer !== null) {
+      window.clearInterval(this.displayCountdownTimer);
+      this.displayCountdownTimer = null;
+    }
+    this.displayCountdown = 0;
+  }
+
+  closeConfirmModal(): void {
+    if (!this.confirmModal) return;
+    this.clearDisplayCountdown();
+    this.confirmModal = null;
+    this.lastFocusedKey = this.preModalFocusKey;
+    this.preModalFocusKey = null;
+    this.render(this.lastSnapshot);
+  }
+
+  openGuideModal(): void {
+    sfx.select();
+    this.clearDisplayCountdown();
+    this.preModalFocusKey = this.lastFocusedKey;
+    this.quickPingTarget = null;
+    this.groupModalTargetId = null;
+    this.dmActionTargetId = null;
+    this.confirmModal = null;
+    this.guideModalOpen = true;
+    this.lastFocusedKey = 'guide-close';
+    this.refreshSystemSnapshot();
+    this.render(this.lastSnapshot);
+  }
+
+  closeGuideModal(): void {
+    if (!this.guideModalOpen) return;
+    this.guideModalOpen = false;
+    this.onboardingCompleted = true;
+    this.lastFocusedKey = this.preModalFocusKey;
+    this.preModalFocusKey = null;
+    void sysIpc.completeOnboarding?.();
+    this.render(this.lastSnapshot);
+  }
+
+  private openQuitModal(): void {
+    sfx.select();
+    this.clearDisplayCountdown();
+    this.guideModalOpen = false;
+    this.quickPingTarget = null;
+    this.groupModalTargetId = null;
+    this.dmActionTargetId = null;
+    this.preModalFocusKey = this.lastFocusedKey;
+    this.confirmModal = {
+      title: 'Close CouchCord?',
+      subtitle: 'Quit exits CouchCord completely, or choose Hide to Tray to keep background notifications.',
+      confirmLabel: 'Quit CouchCord (✕)',
+      altLabel: 'Hide to Tray',
+      kind: 'quit-couchcord'
+    };
+    this.lastFocusedKey = 'confirm-primary';
+    if (this.visible) {
+      this.render(this.lastSnapshot);
+    }
+  }
+
+  applyPersistedSettings(cfg: {
+    ramSaver: boolean;
+    ecoSuspendMinutes: number;
+    bgOpacity: number;
+    autoOsk?: boolean;
+    spotifyNowPlayingToast?: boolean;
+    spotifyAutoUnloadMinutes?: number;
+    preferredAudioOutputId?: string | null;
+    preferredAudioInputId?: string | null;
+    audioHijackGuard?: boolean;
+    onboardingCompleted?: boolean;
+    pipPerfOverlay?: boolean;
+    voiceDucking?: boolean;
+  }): void {
+    this.ramSaver = Boolean(cfg.ramSaver);
+    this.ecoSuspendMinutes =
+      typeof cfg.ecoSuspendMinutes === 'number' && Number.isFinite(cfg.ecoSuspendMinutes)
+        ? cfg.ecoSuspendMinutes
+        : 3;
+    if (typeof cfg.autoOsk === 'boolean') {
+      this.autoOsk = cfg.autoOsk;
+    }
+    if (typeof cfg.spotifyNowPlayingToast === 'boolean') {
+      this.spotifyNowPlayingToast = cfg.spotifyNowPlayingToast;
+    }
+    if (typeof cfg.spotifyAutoUnloadMinutes === 'number') {
+      this.spotifyAutoUnloadMinutes = cfg.spotifyAutoUnloadMinutes;
+    }
+    if (cfg.preferredAudioOutputId !== undefined) {
+      this.preferredAudioOutputId = cfg.preferredAudioOutputId ?? null;
+    }
+    if (cfg.preferredAudioInputId !== undefined) {
+      this.preferredAudioInputId = cfg.preferredAudioInputId ?? null;
+    }
+    if (typeof cfg.audioHijackGuard === 'boolean') {
+      this.audioHijackGuard = cfg.audioHijackGuard;
+    }
+    if (typeof cfg.pipPerfOverlay === 'boolean') {
+      this.pipPerfOverlay = cfg.pipPerfOverlay;
+    }
+    if (typeof cfg.voiceDucking === 'boolean') {
+      this.voiceDucking = cfg.voiceDucking;
+    }
+    this.emitAudioPrefsSync();
+    if (typeof cfg.onboardingCompleted === 'boolean') {
+      this.onboardingCompleted = cfg.onboardingCompleted;
+      if (!cfg.onboardingCompleted && !this.guideModalOpen) {
+        this.guideModalOpen = true;
+        this.lastFocusedKey = 'guide-close';
+      }
+    }
+    const op = Number(cfg.bgOpacity);
+    if (Number.isFinite(op)) {
+      this.bgOpacity = Math.round(Math.max(0.15, Math.min(0.95, op)) * 100) / 100;
+      document.documentElement.style.setProperty('--cc-bg-opacity', this.bgOpacity.toFixed(2));
+    }
+    if (this.visible) {
+      this.render(this.lastSnapshot);
+    }
+  }
+
+  setSpotifySnapshot(sp: SpotifySnapshot | null): void {
+    if (sp && this.spotifySnap) {
+      const now = Date.now();
+      const next = { ...sp };
+      if (now < this.spVolHoldUntil) {
+        next.volume = this.spotifySnap.volume;
+      }
+      if (now < this.spSeekHoldUntil) {
+        next.progressPct = this.spotifySnap.progressPct;
+      }
+      this.spotifySnap = next;
+    } else {
+      this.spotifySnap = sp;
+    }
+    if (this.visible && (this.activeTab === 'music' || this.activeTab === 'settings' || sp?.isPlaying)) {
+      this.render(this.lastSnapshot);
+      this.patchSpotifyProgress();
+    }
+  }
+
+  private patchSpotifyProgress(): void {
+    if (!this.visible || this.activeTab !== 'music' || !this.spotifySnap) return;
+    const prog = Math.max(0, Math.min(100, this.spotifySnap.progressPct ?? 0));
+    const fill = this.root.querySelector<HTMLElement>('.cc-sp-seek-bar .cc-telemetry-fill');
+    if (fill) {
+      fill.style.width = `${prog}%`;
+    }
+    const elapsedEl = this.root.querySelector<HTMLElement>('.cc-sp-elapsed');
+    if (elapsedEl) {
+      elapsedEl.textContent = this.spotifySnap.elapsedText || '0:00';
+    }
+    const durEl = this.root.querySelector<HTMLElement>('.cc-sp-duration');
+    if (durEl) {
+      durEl.textContent = this.spotifySnap.durationText || '0:00';
+    }
+    this.syncActiveLyricLine(true);
+  }
+
+  private formatGpuTelemetryValue(
+    hasGpu: boolean,
+    gpuPct: number,
+    gpuTempC?: number | null
+  ): string {
+    const temp = typeof gpuTempC === 'number' ? `${Math.round(gpuTempC)}°C` : null;
+    if (hasGpu) {
+      return temp ? `${gpuPct}% • ${temp}` : `${gpuPct}%`;
+    }
+    return temp ?? 'N/A';
+  }
+
+  private patchSystemTelemetry(): void {
+    if (!this.visible || !this.systemSnap) return;
+    const sys = this.systemSnap;
+    if (this.activeTab === 'settings') {
+      const ramPill = this.mainEl.querySelector<HTMLElement>('[data-cc-ram-pill]');
+      if (ramPill) ramPill.textContent = `${sys.ramMb} MB`;
+      const heroRam = this.mainEl.querySelector<HTMLElement>('[data-cc-hero-ram]');
+      if (heroRam) {
+        heroRam.textContent = `${sys.ramMb} MB • ${this.ramSaver ? 'Eco Guard' : 'Standard'}`;
+      }
+      return;
+    }
+    if (this.activeTab !== 'system') return;
+
+    const cpuPct = Math.max(0, Math.min(100, sys.cpuPercent ?? 0));
+    const ramPct = Math.max(0, Math.min(100, sys.ramPercent ?? 0));
+    const ramUsedGb = ((sys.ramUsedMb ?? 0) / 1024).toFixed(1);
+    const ramTotalGb = ((sys.ramTotalMb ?? 0) / 1024).toFixed(1);
+    const hasGpu = typeof sys.gpuPercent === 'number';
+    const gpuPct = hasGpu ? Math.max(0, Math.min(100, sys.gpuPercent ?? 0)) : 0;
+    const gpuName = sys.gpuName || 'Graphics Adapter';
+    const gpuVram =
+      typeof sys.gpuVramUsedMb === 'number' && typeof sys.gpuVramTotalMb === 'number' && sys.gpuVramTotalMb > 0
+        ? `${(sys.gpuVramUsedMb / 1024).toFixed(1)} / ${(sys.gpuVramTotalMb / 1024).toFixed(1)} GB VRAM`
+        : gpuName;
+
+    const applyTile = (key: string, valText: string, pct: number, subText?: string) => {
+      const tile = this.mainEl.querySelector<HTMLElement>(`[data-cc-telemetry-tile="${key}"]`);
+      if (!tile) return;
+      const valEl = tile.querySelector<HTMLElement>('.cc-telemetry-val');
+      if (valEl) valEl.textContent = valText;
+      const fillEl = tile.querySelector<HTMLElement>('.cc-telemetry-fill');
+      if (fillEl) {
+        fillEl.style.width = `${pct}%`;
+        fillEl.classList.toggle('is-hot', pct >= 85);
+        fillEl.classList.toggle('is-warn', pct >= 65 && pct < 85);
+      }
+      if (subText !== undefined) {
+        const subEl = tile.querySelector<HTMLElement>('.cc-sys-sub');
+        if (subEl) subEl.textContent = subText;
+      }
+    };
+
+    applyTile('cpu', `${cpuPct}%`, cpuPct);
+    applyTile(
+      'ram',
+      `${ramPct}%`,
+      ramPct,
+      sys.ramTotalMb ? `${ramUsedGb} / ${ramTotalGb} GB • CouchCord ${sys.ramMb} MB` : `CouchCord ${sys.ramMb} MB`
+    );
+    applyTile(
+      'gpu',
+      this.formatGpuTelemetryValue(hasGpu, gpuPct, sys.gpuTempC),
+      gpuPct,
+      gpuVram
+    );
+  }
+
+  private syncActiveLyricLine(smooth: boolean): void {
+    const box = this.root.querySelector<HTMLElement>('.cc-sp-lyrics');
+    if (!box || !this.spotifySnap) return;
+    const activeIdx = this.spotifySnap.activeLyricIndex ?? null;
+    const rows = Array.from(box.querySelectorAll<HTMLElement>('.cc-sp-lyric-line'));
+    rows.forEach((row, idx) => {
+      const isActive = activeIdx !== null && idx === activeIdx;
+      const isPassed = activeIdx !== null && idx < activeIdx;
+      row.classList.toggle('is-active', isActive);
+      row.classList.toggle('is-passed', isPassed);
+    });
+    if (activeIdx !== null && rows[activeIdx]) {
+      const target = rows[activeIdx];
+      const top = Math.max(0, target.offsetTop - box.clientHeight / 2 + target.offsetHeight / 2);
+      if (Math.abs(box.scrollTop - top) > 4) {
+        box.scrollTo({ top, behavior: smooth ? 'smooth' : 'auto' });
+      }
+    }
+  }
+
+  getActiveTab(): ConsoleTab {
+    return this.activeTab;
+  }
+
+  isSpotifyActive(): boolean {
+    return Boolean(this.spotifySnap?.active && !this.spotifySnap?.needsLogin);
+  }
+
+  switchMusicView(dir: -1 | 1): void {
+    const order = ['home', 'playlists', 'liked', 'queue', 'search'];
+    const curr = this.spotifySnap?.activeView || 'home';
+    const idx = order.indexOf(curr);
+    const nextIdx = idx === -1 ? 0 : (idx + dir + order.length) % order.length;
+    const nextView = order[nextIdx];
+    this.spotifyFilter = 'all';
+    if (this.spotifySnap) {
+      this.spotifySnap = { ...this.spotifySnap, activeView: nextView };
+    }
+    sfx.tab();
+    this.lastFocusedKey = nextView === 'search' ? 'sp-search-osk' : `sp-view-${nextView}`;
+    void ipc.spotifyControl('set-view', nextView);
+    this.render(this.lastSnapshot);
+  }
+
+  quickSpotifyTrigger(dir: -1 | 1): void {
+    if (!this.isSpotifyActive()) return;
+    sfx.select();
+    if (dir === -1) {
+      void ipc.spotifyControl('toggle-play');
+      this.pushToast(
+        'Spotify Playback',
+        this.spotifySnap?.isPlaying ? 'Paused' : 'Playing',
+        'green'
+      );
+    } else {
+      void ipc.spotifyControl('next');
+      this.pushToast('Spotify Playback', 'Skipped to Next Track', 'green');
+    }
+  }
+
+  seekSpotifyDelta(deltaPct: number): void {
+    if (!this.spotifySnap) return;
+    const next = Math.max(0, Math.min(100, (this.spotifySnap.progressPct ?? 0) + deltaPct));
+    this.spSeekHoldUntil = Date.now() + 1800;
+    this.spotifySnap = { ...this.spotifySnap, progressPct: next };
+    this.patchSpotifyProgress();
+    if (this.spSeekDebounce !== null) {
+      window.clearTimeout(this.spSeekDebounce);
+    }
+    this.spSeekDebounce = window.setTimeout(() => {
+      this.spSeekDebounce = null;
+      void ipc.spotifyControl('seek', null, next);
+    }, 110);
+  }
+
+  private recordSpotifySearch(query: string): void {
+    const clean = query.trim();
+    if (!clean) return;
+    this.spotifyRecentSearches = [
+      clean,
+      ...this.spotifyRecentSearches.filter((q) => q.toLowerCase() !== clean.toLowerCase())
+    ].slice(0, 6);
+    safeStorageSet('couchcord.sp_searches.v1', JSON.stringify(this.spotifyRecentSearches));
+  }
+
+  private setBgOpacity(next: number): void {
+    this.bgOpacity = Math.round(Math.max(0.15, Math.min(0.95, next)) * 100) / 100;
+    safeStorageSet('couchcord.bg_opacity.v1', this.bgOpacity.toFixed(2));
+    document.documentElement.style.setProperty('--cc-bg-opacity', this.bgOpacity.toFixed(2));
+    void ipc.setBgOpacity(this.bgOpacity);
+    this.render(this.lastSnapshot);
+  }
+
+  private getControllers(): ControllerBatteryInfo[] {
+    return this.syncedControllers ?? this.systemSnap?.controllers ?? [];
+  }
+
+  private handleControllerBatteries(controllers: ControllerBatteryInfo[]): void {
+    for (const ctrl of controllers) {
+      const key = ctrl.name || 'Controller';
+      if (typeof ctrl.percent === 'number' && ctrl.percent <= 15 && !ctrl.charging) {
+        if (!this.lowBatteryNotifiedKeys.has(key)) {
+          this.lowBatteryNotifiedKeys.add(key);
+          this.pushToast(
+            'Controller Battery Low',
+            `${key} is at ${Math.round(ctrl.percent)}% — plug in USB`,
+            'rose'
+          );
+        }
+      } else if (ctrl.charging || (typeof ctrl.percent === 'number' && ctrl.percent > 20)) {
+        this.lowBatteryNotifiedKeys.delete(key);
+      }
+    }
+  }
+
+  setControllers(controllers: ControllerBatteryInfo[]): void {
+    const list = Array.isArray(controllers) ? controllers : [];
+    this.syncedControllers = list;
+    if (this.systemSnap) {
+      this.systemSnap = { ...this.systemSnap, controllers: list };
+    }
+    this.handleControllerBatteries(list);
+    if (this.visible) {
+      this.render(this.lastSnapshot);
+    }
+  }
+
+  private refreshSystemSnapshot(): void {
+    void ipc.getSystemSnapshot().then((rawSys) => {
+      if (!rawSys) return;
+      const sys = { ...(rawSys as HudSystemSnapshot) };
+      const now = Date.now();
+      if (this.systemSnap) {
+        if (now < this.sysVolHoldUntil.output) {
+          sys.defaultOutputVolume = this.systemSnap.defaultOutputVolume;
+        }
+        if (now < this.sysVolHoldUntil.input) {
+          sys.defaultInputVolume = this.systemSnap.defaultInputVolume;
+        }
+        if (now < this.sysMuteHoldUntil.output) {
+          sys.defaultOutputMuted = this.systemSnap.defaultOutputMuted;
+        }
+        if (now < this.sysMuteHoldUntil.input) {
+          sys.defaultInputMuted = this.systemSnap.defaultInputMuted;
+        }
+        if (Array.isArray(sys.appAudioSessions) && Array.isArray(this.systemSnap.appAudioSessions)) {
+          const prevByPid = new Map(this.systemSnap.appAudioSessions.map((s) => [s.pid, s]));
+          sys.appAudioSessions = sys.appAudioSessions.map((s) => {
+            const prev = prevByPid.get(s.pid);
+            if (!prev) return s;
+            const holdVol = now < (this.appVolHoldUntil.get(s.pid) ?? 0);
+            const holdMute = now < (this.appMuteHoldUntil.get(s.pid) ?? 0);
+            return {
+              ...s,
+              volume: holdVol ? prev.volume : s.volume,
+              muted: holdMute ? prev.muted : s.muted
+            };
+          });
+        }
+      }
+      this.systemSnap = sys;
+      if (sys.preferredAudioOutputId !== undefined) {
+        this.preferredAudioOutputId = sys.preferredAudioOutputId ?? null;
+      }
+      if (sys.preferredAudioInputId !== undefined) {
+        this.preferredAudioInputId = sys.preferredAudioInputId ?? null;
+      }
+      if (typeof sys.audioHijackGuard === 'boolean') {
+        this.audioHijackGuard = sys.audioHijackGuard;
+      }
+      if (Array.isArray(sys.controllers)) {
+        this.syncedControllers = sys.controllers;
+        this.handleControllerBatteries(sys.controllers);
+      }
+      if (this.visible) {
+        this.render(this.lastSnapshot);
+      }
+    });
+  }
+
+  private syncSystemRefreshLoop(): void {
+    const desiredMs = !this.visible
+      ? 0
+      : this.activeTab === 'system' || this.activeTab === 'settings'
+      ? 4000
+      : 10000;
+    if (desiredMs === 0) {
+      if (this.systemRefreshTimer !== null) {
+        window.clearInterval(this.systemRefreshTimer);
+        this.systemRefreshTimer = null;
+      }
+      this.systemRefreshIntervalMs = 0;
+      return;
+    }
+    if (this.systemRefreshTimer !== null && this.systemRefreshIntervalMs === desiredMs) {
+      return;
+    }
+    if (this.systemRefreshTimer !== null) {
+      window.clearInterval(this.systemRefreshTimer);
+      this.systemRefreshTimer = null;
+    }
+    this.systemRefreshIntervalMs = desiredMs;
+    this.refreshSystemSnapshot();
+    this.systemRefreshTimer = window.setInterval(() => {
+      if (this.visible) {
+        this.refreshSystemSnapshot();
+      }
+    }, desiredMs);
+  }
+
+  closeDmChat(): void {
+    if (!this.dmChatTargetId) return;
+    this.dmChatTargetId = null;
+    this.lastFocusedKey = this.preDmChatFocusKey;
+    this.preDmChatFocusKey = null;
+    this.render(this.lastSnapshot);
+  }
+
+  closeQuickModal(): void {
+    if (!this.quickPingTarget) return;
+    this.quickPingTarget = null;
+    this.lastFocusedKey = this.preModalFocusKey;
+    this.preModalFocusKey = null;
+    this.render(this.lastSnapshot);
+  }
+
+  closeGroupModal(): void {
+    if (!this.groupModalTargetId) return;
+    this.groupModalTargetId = null;
+    this.lastFocusedKey = this.preModalFocusKey;
+    this.preModalFocusKey = null;
+    this.render(this.lastSnapshot);
+  }
+
+  closeDmModal(): void {
+    if (!this.dmActionTargetId) return;
+    this.dmActionTargetId = null;
+    this.lastFocusedKey = this.preModalFocusKey;
+    this.preModalFocusKey = null;
+    this.render(this.lastSnapshot);
+  }
+
+  openDmModal(friend: FriendItem): void {
+    sfx.select();
+    this.preModalFocusKey = this.lastFocusedKey;
+    this.quickPingTarget = null;
+    this.groupModalTargetId = null;
+    this.dmActionTargetId = friend.id;
+    this.lastFocusedKey = 'dm-call-btn';
+    if (friend.isGroup && friend.groupMembers.length === 0) {
+      this.bridge.inspectGroupMembers(friend.href || friend.id);
+    }
+    this.render(this.lastSnapshot);
+  }
+
+  openQuickModal(friend: FriendItem): void {
+    sfx.select();
+    this.preModalFocusKey = this.lastFocusedKey;
+    this.groupModalTargetId = null;
+    this.quickPingTarget = friend;
+    this.lastFocusedKey = 'quick-preset-0';
+    this.render(this.lastSnapshot);
+  }
+
+  openGroupModal(friend: FriendItem): void {
+    sfx.select();
+    this.preModalFocusKey = this.lastFocusedKey;
+    this.quickPingTarget = null;
+    this.groupModalTargetId = friend.id;
+    this.lastFocusedKey = 'group-sync-btn';
+    if (friend.groupMembers.length === 0) {
+      this.bridge.inspectGroupMembers(friend.href || friend.id);
+    }
+    this.render(this.lastSnapshot);
+  }
+
+  openGroupPicker(mode: 'create' | 'invite'): void {
+    sfx.select();
+    if (!this.groupModalTargetId && !this.dmActionTargetId && !this.quickPingTarget) {
+      this.preModalFocusKey = this.lastFocusedKey;
+    }
+    this.quickPingTarget = null;
+    this.groupModalTargetId = null;
+    this.dmActionTargetId = null;
+    this.soundboardModalOpen = false;
+    this.activeMessageTarget = null;
+    this.lightboxImageUrl = null;
+    this.groupPickerMode = mode;
+    this.groupPickerSelected.clear();
+    if ((this.lastSnapshot.friendsDirectory || []).length === 0) {
+      this.bridge.syncFriendsDirectory('all');
+    }
+    this.lastFocusedKey = 'gp-pick-0';
+    this.render(this.lastSnapshot);
+  }
+
+  closeGroupPicker(): void {
+    if (!this.groupPickerMode) return;
+    this.groupPickerMode = null;
+    this.groupPickerSelected.clear();
+    this.lastFocusedKey = this.preModalFocusKey;
+    this.preModalFocusKey = null;
+    this.render(this.lastSnapshot);
+  }
+
+  openSoundboardModal(): void {
+    sfx.select();
+    this.preModalFocusKey = this.lastFocusedKey;
+    this.quickPingTarget = null;
+    this.groupModalTargetId = null;
+    this.dmActionTargetId = null;
+    this.groupPickerMode = null;
+    this.activeMessageTarget = null;
+    this.lightboxImageUrl = null;
+    this.soundboardModalOpen = true;
+    (this.bridge as Wave2Bridge).openSoundboard?.();
+    this.lastFocusedKey =
+      (this.lastSnapshot.soundboardClips || []).length > 0 ? 'sb-clip-0' : 'sb-close';
+    this.render(this.lastSnapshot);
+  }
+
+  closeSoundboardModal(): void {
+    if (!this.soundboardModalOpen) return;
+    this.soundboardModalOpen = false;
+    this.lastFocusedKey = this.preModalFocusKey;
+    this.preModalFocusKey = null;
+    this.render(this.lastSnapshot);
+  }
+
+  openMessageModal(msg: ChatMessage): void {
+    sfx.select();
+    this.preModalFocusKey = this.lastFocusedKey;
+    this.quickPingTarget = null;
+    this.groupModalTargetId = null;
+    this.dmActionTargetId = null;
+    this.groupPickerMode = null;
+    this.soundboardModalOpen = false;
+    this.lightboxImageUrl = null;
+    this.activeMessageTarget = msg;
+    this.lastFocusedKey = 'msg-act-reply';
+    this.render(this.lastSnapshot);
+  }
+
+  closeMessageModal(): void {
+    if (this.lightboxImageUrl) {
+      this.lightboxImageUrl = null;
+      this.lastFocusedKey = this.activeMessageTarget ? 'msg-act-reply' : this.preModalFocusKey;
+      if (!this.activeMessageTarget) {
+        this.preModalFocusKey = null;
+      }
+      this.render(this.lastSnapshot);
+      return;
+    }
+    if (!this.activeMessageTarget) return;
+    this.activeMessageTarget = null;
+    this.lastFocusedKey = this.preModalFocusKey;
+    this.preModalFocusKey = null;
+    this.render(this.lastSnapshot);
+  }
+
+  private onTabActivated(): void {
+    if (this.activeTab === 'friends') {
+      this.bridge.ensureDmsLoaded();
+      if (this.friendsFilter !== 'recent') {
+        this.bridge.syncFriendsDirectory(this.friendsFilter);
+      }
+    } else if (this.activeTab === 'servers') {
+      const targetGuild =
+        this.selectedGuildId ||
+        this.lastSnapshot.servers.find((s) => s.active)?.id ||
+        this.lastSnapshot.servers[0]?.id ||
+        null;
+      if (targetGuild && !this.autoScannedGuildIds.has(targetGuild)) {
+        const hasVcs = this.lastSnapshot.voiceChannels.some((vc) => vc.guildId === targetGuild);
+        const srv = this.lastSnapshot.servers.find((s) => s.id === targetGuild);
+        if (!hasVcs && !srv?.active) {
+          this.autoScannedGuildIds.add(targetGuild);
+          this.bridge.selectServer(targetGuild);
+        }
+      }
+    } else if (this.activeTab === 'music') {
+      void ipc.spotifyGetState().then((sp) => {
+        if (sp) this.setSpotifySnapshot(sp);
+      });
+    }
+    if (this.activeTab === 'hub' || this.activeTab === 'system') {
+      if (this.gameLibrary.length === 0) {
+        this.loadGameLibrary(false);
+      } else if (this.gameCovers.size === 0) {
+        this.loadMissingGameCovers();
+      }
+    }
+    this.syncSystemRefreshLoop();
+    sfx.tab();
+    this.lastFocusedKey = null;
+    this.render(this.lastSnapshot);
+  }
+
+  switchTab(dir: -1 | 1): void {
+    const order: ConsoleTab[] = ['hub', 'friends', 'servers', 'music', 'system', 'settings'];
+    const idx = order.indexOf(this.activeTab);
+    this.activeTab = order[(idx + dir + order.length) % order.length];
+    this.onTabActivated();
+  }
+
+  setTab(tab: ConsoleTab): void {
+    if (this.activeTab === tab) return;
+    this.activeTab = tab;
+    this.onTabActivated();
+  }
+
+  setGamepadStatus(status: GamepadStatus): void {
+    const changed =
+      this.gamepadStatus.connected !== status.connected ||
+      this.gamepadStatus.name !== status.name;
+    this.gamepadStatus = status;
+    if (changed && this.visible) {
+      this.render(this.lastSnapshot);
+    }
+  }
+
+  pushToast(title: string, subtitle = '', tone: ToastItem['tone'] = 'blurple'): void {
+    const id = Date.now() + Math.random();
+    this.toasts = [...this.toasts.slice(-2), { id, title, subtitle, tone, leaving: false }];
+    if (this.visible) {
+      this.renderToasts();
+    }
+    window.setTimeout(() => {
+      const target = this.toasts.find((t) => t.id === id);
+      if (target) {
+        target.leaving = true;
+      }
+      const el = this.toastsEl.querySelector<HTMLElement>(`[data-cc-toast-id="${id}"]`);
+      if (el) {
+        el.classList.add('is-leaving');
+      }
+      window.setTimeout(() => {
+        this.toasts = this.toasts.filter((t) => t.id !== id);
+        if (this.visible) {
+          this.renderToasts();
+        }
+      }, 170);
+    }, 3000);
+  }
+
+  setVisible(visible: boolean, snap: DomBridgeSnapshot, immediate = false): void {
+    this.visible = visible;
+    this.lastSnapshot = snap;
+    if (!visible) {
+      this.syncSystemRefreshLoop();
+      this.lastRenderSig = '';
+      this.hadIncomingCall = false;
+      document.documentElement.classList.remove('cc-stream-theater');
+      this.theaterBarEl.innerHTML = '';
+      this.lastTheaterKey = '';
+      if (this.enterAnimTimer !== null) {
+        window.clearTimeout(this.enterAnimTimer);
+        this.enterAnimTimer = null;
+      }
+      if (immediate) {
+        if (this.hideAnimTimer !== null) {
+          window.clearTimeout(this.hideAnimTimer);
+          this.hideAnimTimer = null;
+        }
+        this.gameCovers.clear();
+        this.root.classList.add('hidden');
+        this.root.classList.remove('is-entering', 'is-leaving');
+        this.mainEl.innerHTML = '';
+        this.modalSlotEl.innerHTML = '';
+        this.lastHeaderSig = '';
+        this.lastFooterSig = '';
+        this.lastMainSig = '';
+        this.lastTabStageKey = '';
+        this.lastModalKey = 'none';
+        return;
+      }
+      if (!this.root.classList.contains('hidden') && !this.root.classList.contains('is-leaving')) {
+        this.root.classList.remove('is-entering');
+        this.root.classList.add('is-leaving');
+        if (this.hideAnimTimer !== null) {
+          window.clearTimeout(this.hideAnimTimer);
+        }
+        this.hideAnimTimer = window.setTimeout(() => {
+          this.hideAnimTimer = null;
+          if (this.visible) return;
+          this.gameCovers.clear();
+          this.root.classList.add('hidden');
+          this.root.classList.remove('is-leaving');
+          this.mainEl.innerHTML = '';
+          this.modalSlotEl.innerHTML = '';
+          this.lastHeaderSig = '';
+          this.lastFooterSig = '';
+          this.lastMainSig = '';
+          this.lastTabStageKey = '';
+          this.lastModalKey = 'none';
+        }, 145);
+      } else if (this.root.classList.contains('hidden')) {
+        this.gameCovers.clear();
+      }
+      return;
+    }
+
+    if (this.hideAnimTimer !== null) {
+      window.clearTimeout(this.hideAnimTimer);
+      this.hideAnimTimer = null;
+    }
+    const wasHidden =
+      this.root.classList.contains('hidden') || this.root.classList.contains('is-leaving');
+    this.root.classList.remove('hidden', 'is-leaving');
+    if (wasHidden) {
+      this.root.classList.add('is-entering');
+      if (this.enterAnimTimer !== null) {
+        window.clearTimeout(this.enterAnimTimer);
+      }
+      this.enterAnimTimer = window.setTimeout(() => {
+        this.enterAnimTimer = null;
+        this.root.classList.remove('is-entering');
+      }, 160);
+    }
+    this.syncSystemRefreshLoop();
+    if (this.activeTab === 'hub' || this.activeTab === 'system') {
+      if (this.gameLibrary.length === 0) {
+        this.loadGameLibrary(false);
+      } else if (this.gameCovers.size === 0) {
+        this.loadMissingGameCovers();
+      }
+    }
+    this.render(snap);
+    this.renderToasts();
+  }
+
+  private loadGameLibrary(forceRefresh = false): void {
+    if (forceRefresh) {
+      this.gameCovers.clear();
+    }
+    if (this.gameLibraryLoading && !forceRefresh) return;
+    this.gameLibraryLoading = true;
+    void ipc.getGameLibrary(forceRefresh).then((games) => {
+      this.gameLibraryLoading = false;
+      if (Array.isArray(games)) {
+        this.gameLibrary = games;
+        this.loadMissingGameCovers();
+        if (this.visible && (this.activeTab === 'hub' || this.activeTab === 'system')) {
+          this.render(this.lastSnapshot);
+        }
+      }
+    });
+  }
+
+  private loadMissingGameCovers(): void {
+    if (this.gameCoversLoading || !this.visible || this.gameLibrary.length === 0) return;
+    const prioritized = [...this.gameLibrary].sort(
+      (a, b) => Number(b.isRunning) - Number(a.isRunning)
+    );
+    const missingIds = prioritized
+      .slice(0, 24)
+      .map((g) => g.id)
+      .filter((id) => Boolean(id) && !this.gameCovers.has(id));
+    if (missingIds.length === 0) return;
+    this.gameCoversLoading = true;
+    void ipc.getGameCovers(missingIds).then((covers) => {
+      this.gameCoversLoading = false;
+      if (!this.visible) {
+        this.gameCovers.clear();
+        return;
+      }
+      if (!covers || typeof covers !== 'object') return;
+      let added = false;
+      for (const [id, dataUrl] of Object.entries(covers)) {
+        if (typeof dataUrl === 'string' && dataUrl.startsWith('data:image/')) {
+          if (!this.gameCovers.has(id) && this.gameCovers.size >= 24) {
+            const oldestKey = this.gameCovers.keys().next().value;
+            if (oldestKey !== undefined) {
+              this.gameCovers.delete(oldestKey);
+            }
+          }
+          this.gameCovers.set(id, dataUrl);
+          added = true;
+        }
+      }
+      if (added && this.visible && (this.activeTab === 'hub' || this.activeTab === 'system')) {
+        this.render(this.lastSnapshot);
+      }
+    });
+  }
+
+  private getActiveGame(): HudSystemSnapshot['apps'][number] | null {
+    const apps = this.systemSnap?.runningApps || this.systemSnap?.apps || [];
+    return apps.find((a) => a.isGame) || null;
+  }
+
+  private isPreferredAudioDisplaced(): boolean {
+    const sys = this.systemSnap;
+    const prefId = sys?.preferredAudioOutputId ?? this.preferredAudioOutputId;
+    if (!prefId || !sys || sys.audioOutputs.length === 0) return false;
+    const prefDev = sys.audioOutputs.find((d) => d.id === prefId);
+    const currentDef = sys.audioOutputs.find((d) => d.isDefault);
+    return Boolean(prefDev && !prefDev.isDefault) || Boolean(currentDef && currentDef.id !== prefId);
+  }
+
+  private getPreferredAudioOutputName(): string {
+    const sys = this.systemSnap;
+    const prefId = sys?.preferredAudioOutputId ?? this.preferredAudioOutputId;
+    if (!prefId || !sys) return 'TV Audio';
+    return sys.audioOutputs.find((d) => d.id === prefId)?.name || 'TV Audio';
+  }
+
+  render(snap: DomBridgeSnapshot): void {
+    this.lastSnapshot = snap;
+    if (!this.visible) return;
+
+    if (!this.selectedGuildId && snap.servers.length > 0) {
+      const active = snap.servers.find((s) => s.active) || snap.servers[0];
+      this.selectedGuildId = active.id;
+    }
+
+    const primaryCtrl = this.getControllers()[0] ?? null;
+    const activeGame = this.getActiveGame();
+    const audioDisplaced = this.isPreferredAudioDisplaced();
+
+    const renderSig = JSON.stringify({
+      t: this.activeTab,
+      s: this.selectedGuildId,
+      dm: this.dmChatTargetId,
+      ff: this.activeTab === 'friends' ? this.friendsFilter : null,
+      qp: this.quickPingTarget?.id ?? null,
+      gm: this.groupModalTargetId,
+      da: this.dmActionTargetId,
+      gpm: this.groupPickerMode,
+      gps: this.groupPickerMode ? Array.from(this.groupPickerSelected).sort().join(',') : '',
+      sb: this.soundboardModalOpen,
+      mm: this.activeMessageTarget?.id ?? null,
+      lb: this.lightboxImageUrl,
+      mix: this.gameChatBalance,
+      cm: this.confirmModal,
+      gd: this.guideModalOpen,
+      sys:
+        this.activeTab === 'system' || this.activeTab === 'settings'
+          ? {
+              sys: this.systemSnap
+                ? {
+                    ...this.systemSnap,
+                    cpuPercent: 0,
+                    ramPercent: 0,
+                    ramUsedMb: 0,
+                    ramMb: 0,
+                    gpuPercent: null,
+                    gpuVramUsedMb: null,
+                    gpuTempC: null
+                  }
+                : null,
+              ctrls: this.syncedControllers
+            }
+          : {
+              ctrl: primaryCtrl,
+              disp: audioDisplaced,
+              prefOut: this.preferredAudioOutputId,
+              game: activeGame?.hwnd ?? null,
+              ds4: this.systemSnap?.ds4Synced,
+              auto: this.systemSnap?.autostartEnabled
+            },
+      sp:
+        this.activeTab === 'music'
+          ? this.spotifySnap
+            ? { ...this.spotifySnap, elapsedText: '', progressPct: 0, activeLyricIndex: null }
+            : null
+          : this.spotifySnap?.active
+          ? { active: true, p: this.spotifySnap.isPlaying, t: this.spotifySnap.trackTitle }
+          : null,
+      spf: this.activeTab === 'music' ? this.spotifyFilter : null,
+      spr: this.activeTab === 'music' ? this.spotifyRecentSearches : null,
+      games: this.activeTab === 'hub' || this.activeTab === 'system' ? this.gameLibrary : null,
+      covers:
+        this.activeTab === 'hub' || this.activeTab === 'system'
+          ? Array.from(this.gameCovers.keys())
+          : null,
+      op: this.bgOpacity,
+      ram: this.ramSaver,
+      eco: this.ecoSuspendMinutes,
+      aosk: this.autoOsk,
+      ahg: this.audioHijackGuard,
+      ppo: this.pipPerfOverlay,
+      vd: this.voiceDucking,
+      spt: this.spotifyNowPlayingToast,
+      spu: this.spotifyAutoUnloadMinutes,
+      gp: this.gamepadStatus,
+      sfx: sfx.enabled,
+      snap
+    });
+    if (renderSig === this.lastRenderSig) {
+      this.patchSpotifyProgress();
+      this.patchSystemTelemetry();
+      return;
+    }
+    this.lastRenderSig = renderSig;
+
+    const hasIncoming = Boolean(snap.incomingCall);
+    if (hasIncoming && !this.hadIncomingCall) {
+      sfx.incomingCall();
+      if (
+        !this.confirmModal &&
+        !this.guideModalOpen &&
+        !this.quickPingTarget &&
+        !this.groupModalTargetId &&
+        !this.dmActionTargetId &&
+        !this.groupPickerMode &&
+        !this.soundboardModalOpen &&
+        !this.activeMessageTarget &&
+        !this.lightboxImageUrl &&
+        !this.osk.isOpen()
+      ) {
+        this.lastFocusedKey = 'incoming-answer';
+      }
+    }
+    this.hadIncomingCall = hasIncoming;
+
+    const theaterKey = snap.isWatchingStream ? `watch:${snap.activeStreamOwner || ''}` : '';
+    document.documentElement.classList.toggle('cc-stream-theater', Boolean(snap.isWatchingStream));
+    if (theaterKey !== this.lastTheaterKey) {
+      this.lastTheaterKey = theaterKey;
+      this.theaterBarEl.innerHTML = snap.isWatchingStream
+        ? `
+          <div class="cc-theater-bar">
+            <div class="cc-theater-info">
+              <span class="cc-live-dot"></span>
+              <span>Watching ${escapeHtml(snap.activeStreamOwner || 'Stream')} • ○ Exit Theater</span>
+            </div>
+            <button type="button"
+                    class="cc-btn cc-btn-danger cc-btn-sm"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="theater-exit"
+                    data-cc-action="exit-theater">
+              Exit Theater (○)
+            </button>
+          </div>
+        `
+        : '';
+    }
+
+    // 1. Patch Header
+    const headerSig = JSON.stringify({
+      t: this.activeTab,
+      iv: snap.inVoice,
+      spPlaying: Boolean(this.spotifySnap?.isPlaying),
+      sfx: sfx.enabled,
+      gp: this.gamepadStatus,
+      bat: primaryCtrl ? { n: primaryCtrl.name, p: primaryCtrl.percent, c: primaryCtrl.charging } : null
+    });
+    if (headerSig !== this.lastHeaderSig) {
+      this.headerEl.innerHTML = this.renderHeader(snap, primaryCtrl);
+      this.lastHeaderSig = headerSig;
+    }
+
+    // 2. Patch Main Stage
+    const incomingBannerHtml = snap.incomingCall
+      ? this.renderIncomingCallBanner(snap.incomingCall)
+      : '';
+    const bodyHtml =
+      this.activeTab === 'hub'
+        ? this.renderHubTab(snap)
+        : this.activeTab === 'friends'
+        ? this.renderFriendsTab(snap)
+        : this.activeTab === 'servers'
+        ? this.renderServersTab(snap)
+        : this.activeTab === 'music'
+        ? this.renderMusicTab()
+        : this.activeTab === 'system'
+        ? this.renderSystemTab()
+        : this.renderSettingsTab(snap);
+
+    const musicSubKey =
+      this.activeTab === 'music'
+        ? this.spotifySnap?.active
+          ? this.spotifySnap.needsLogin
+            ? 'login'
+            : this.spotifySnap.authenticated
+            ? this.spotifySnap.activeView || 'home'
+            : 'boot'
+          : 'standby'
+        : '';
+    const tabStageKey = `${this.activeTab}:${this.dmChatTargetId ?? ''}:${
+      this.activeTab === 'friends' ? this.friendsFilter : ''
+    }:${musicSubKey}`;
+    const mainSig = `${tabStageKey}::${incomingBannerHtml}::${bodyHtml}`;
+
+    if (mainSig !== this.lastMainSig) {
+      const stageChanged = tabStageKey !== this.lastTabStageKey;
+      this.lastTabStageKey = tabStageKey;
+
+      const prevMainScroll = this.mainEl.scrollTop;
+      const scrollMap = new Map<string, number>();
+      this.mainEl.querySelectorAll<HTMLElement>('[data-cc-scroll-key]').forEach((el) => {
+        const key = el.getAttribute('data-cc-scroll-key');
+        if (key) scrollMap.set(key, el.scrollTop);
+      });
+      const prevFeed = this.mainEl.querySelector<HTMLElement>('.cc-chat-feed');
+      const prevFeedScroll = prevFeed?.scrollTop ?? 0;
+      const prevFeedAtBottom = prevFeed
+        ? prevFeed.scrollHeight - prevFeed.scrollTop - prevFeed.clientHeight <= 24
+        : true;
+      const currentFeedKey = `${this.activeTab}:${this.dmChatTargetId ?? ''}:${snap.activeServerName}:${snap.activeChannelName}`;
+      const feedChanged = currentFeedKey !== this.lastFeedKey;
+      this.lastFeedKey = currentFeedKey;
+
+      this.mainEl.innerHTML = `
+        ${incomingBannerHtml}
+        <div class="cc-tab-stage ${stageChanged ? 'is-entering' : ''}">
+          ${bodyHtml}
+        </div>
+      `;
+
+      if (!stageChanged && prevMainScroll > 0) {
+        this.mainEl.scrollTop = prevMainScroll;
+      }
+      if (!stageChanged) {
+        this.mainEl.querySelectorAll<HTMLElement>('[data-cc-scroll-key]').forEach((el) => {
+          const key = el.getAttribute('data-cc-scroll-key');
+          if (!key) return;
+          const saved = scrollMap.get(key);
+          if (typeof saved === 'number' && saved > 0) {
+            el.scrollTop = saved;
+          }
+        });
+      }
+      const nextFeed = this.mainEl.querySelector<HTMLElement>('.cc-chat-feed');
+      if (nextFeed) {
+        if (feedChanged || prevFeedAtBottom) {
+          nextFeed.scrollTop = nextFeed.scrollHeight;
+        } else {
+          nextFeed.scrollTop = prevFeedScroll;
+        }
+      }
+      this.syncActiveLyricLine(false);
+      this.lastMainSig = mainSig;
+    }
+
+    // 3. Patch Footer
+    const footerSig = JSON.stringify({
+      t: this.activeTab,
+      ic: Boolean(snap.incomingCall),
+      m: snap.selfMuted,
+      d: snap.selfDeafened,
+      iv: snap.inVoice,
+      sp: this.isSpotifyActive()
+    });
+    if (footerSig !== this.lastFooterSig) {
+      this.footerEl.innerHTML = this.renderFooter(snap);
+      this.lastFooterSig = footerSig;
+    }
+
+    // 4. Patch Modal Slot (only when modal key changes so background scrapes never flicker open modals)
+    const groupTarget = this.groupModalTargetId
+      ? snap.friends.find((f) => f.id === this.groupModalTargetId) || null
+      : null;
+    const dmTarget = this.dmActionTargetId
+      ? snap.friends.find((f) => f.id === this.dmActionTargetId) || null
+      : null;
+
+    let modalKey = 'none';
+    let modalHtml = '';
+    if (this.confirmModal) {
+      const m = this.confirmModal;
+      modalKey = `confirm:${m.kind}:${m.hwnd ?? ''}:${m.powerAction ?? ''}:${m.title}`;
+      modalHtml = this.renderConfirmModal(m);
+    } else if (this.lightboxImageUrl) {
+      modalKey = `lightbox:${this.lightboxImageUrl}`;
+      modalHtml = this.renderLightboxModal(this.lightboxImageUrl);
+    } else if (this.activeMessageTarget) {
+      const m = this.activeMessageTarget;
+      modalKey = `msg:${m.id}:${m.reactions?.length ?? 0}`;
+      modalHtml = this.renderMessageModal(m);
+    } else if (this.soundboardModalOpen) {
+      const clips = snap.soundboardClips || [];
+      modalKey = `soundboard:${clips.map((c) => c.id).join(',')}`;
+      modalHtml = this.renderSoundboardModal(snap);
+    } else if (this.groupPickerMode) {
+      modalKey = `gpick:${this.groupPickerMode}:${Array.from(this.groupPickerSelected).sort().join(',')}:${snap.friendsDirectory.length}:${snap.friends.length}`;
+      modalHtml = this.renderGroupPickerModal(snap);
+    } else if (this.guideModalOpen) {
+      const ctrlReady = this.gamepadStatus.connected || this.getControllers().length > 0;
+      const ds4Ready = Boolean(this.systemSnap?.ds4Synced);
+      const tvReady = Boolean(this.systemSnap?.preferredAudioOutputId ?? this.preferredAudioOutputId);
+      const bootReady = Boolean(this.systemSnap?.autostartEnabled);
+      modalKey = `guide:${ctrlReady ? 1 : 0}:${ds4Ready ? 1 : 0}:${tvReady ? 1 : 0}:${bootReady ? 1 : 0}`;
+      modalHtml = this.renderGuideModal();
+    } else if (this.quickPingTarget) {
+      modalKey = `quick:${this.quickPingTarget.id}`;
+      modalHtml = this.renderQuickModal(this.quickPingTarget);
+    } else if (groupTarget) {
+      modalKey = `group:${groupTarget.id}:${groupTarget.groupMembers.length}:${Boolean(groupTarget.activeCall)}`;
+      modalHtml = this.renderGroupModal(groupTarget);
+    } else if (dmTarget) {
+      modalKey = `dm:${dmTarget.id}:${dmTarget.groupMembers.length}:${Boolean(dmTarget.activeCall)}`;
+      modalHtml = this.renderDmActionModal(dmTarget);
+    }
+
+    if (modalKey !== this.lastModalKey) {
+      this.modalSlotEl.innerHTML = modalHtml;
+      this.lastModalKey = modalKey;
+    }
+
+    this.onFocusRestore?.(this.lastFocusedKey);
+  }
+
+  private renderHeader(snap: DomBridgeSnapshot, primaryCtrl: ControllerBatteryInfo | null): string {
+    const gpName = this.gamepadStatus.connected
+      ? this.gamepadStatus.name || primaryCtrl?.name || 'Controller'
+      : primaryCtrl
+      ? primaryCtrl.name || 'Controller'
+      : 'D-Pad Ready';
+    const isConnected = this.gamepadStatus.connected || Boolean(primaryCtrl);
+    const hasBat = Boolean(primaryCtrl && typeof primaryCtrl.percent === 'number');
+    const batPct = hasBat ? (primaryCtrl!.percent as number) : 0;
+    const isLowBat = Boolean(primaryCtrl && hasBat && batPct <= 15 && !primaryCtrl.charging);
+    const batHtml =
+      primaryCtrl && hasBat
+        ? `<span class="cc-gp-bat ${isLowBat ? 'is-low' : ''}">${primaryCtrl.charging ? '⚡' : '🔋'} ${Math.round(batPct)}%</span>`
+        : '';
+
+    return `
+      <div class="cc-header-left">
+        <div class="cc-mac-controls" role="group" aria-label="Window Controls">
+          <button type="button" class="cc-mac-btn is-close" data-cc-focusable="true" data-cc-focus-key="hdr-close" data-cc-action="close-app" title="Close CouchCord" aria-label="Close CouchCord">
+            <svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="2.5" y1="2.5" x2="9.5" y2="9.5"/><line x1="9.5" y1="2.5" x2="2.5" y2="9.5"/></svg>
+          </button>
+          <button type="button" class="cc-mac-btn is-hide" data-cc-focusable="true" data-cc-focus-key="hdr-hide" data-cc-action="hide-overlay" title="${snap.inVoice ? 'Minimize to Voice PiP (Share / L3+R3)' : 'Hide to Tray (Share / L3+R3)'}" aria-label="Hide CouchCord">
+            <svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="2.5" y1="6" x2="9.5" y2="6"/></svg>
+          </button>
+          <button type="button" class="cc-mac-btn is-max" data-cc-focusable="true" data-cc-focus-key="hdr-max" data-cc-action="toggle-maximize" title="Maximize / Restore" aria-label="Maximize or Restore">
+            <svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="7 2 10 2 10 5"/><polyline points="5 10 2 10 2 7"/><line x1="10" y1="2" x2="6.5" y2="5.5"/><line x1="2" y1="10" x2="5.5" y2="6.5"/></svg>
+          </button>
+        </div>
+
+        <div class="cc-brand">
+          <div class="cc-brand-badge">${ICONS.gamepad}</div>
+          <div>
+            <div class="cc-brand-title">CouchCord</div>
+            <div class="cc-brand-sub">Console Party OS</div>
+          </div>
+        </div>
+
+        <nav class="cc-tabs" aria-label="Console Tabs">
+          <button type="button" class="cc-bumper-btn" data-cc-action="tab-prev" title="Previous Tab (L1 / Q)">L1</button>
+          <button type="button" class="cc-tab ${this.activeTab === 'hub' ? 'is-active' : ''}" data-cc-focusable="true" data-cc-focus-key="tab-hub" data-cc-tab="hub">${ICONS.radio}<span>Voice Hub</span></button>
+          <button type="button" class="cc-tab ${this.activeTab === 'friends' ? 'is-active' : ''}" data-cc-focusable="true" data-cc-focus-key="tab-friends" data-cc-tab="friends">${ICONS.users}<span>Friends &amp; DMs</span></button>
+          <button type="button" class="cc-tab ${this.activeTab === 'servers' ? 'is-active' : ''}" data-cc-focusable="true" data-cc-focus-key="tab-servers" data-cc-tab="servers">${ICONS.grid}<span>Servers</span></button>
+          <button type="button" class="cc-tab ${this.activeTab === 'music' ? 'is-active' : ''}" data-cc-focusable="true" data-cc-focus-key="tab-music" data-cc-tab="music">${ICONS.music}<span>Music</span>${this.spotifySnap?.isPlaying ? '<span class="cc-sp-tab-dot" title="Playing"></span>' : ''}</button>
+          <button type="button" class="cc-tab ${this.activeTab === 'system' ? 'is-active' : ''}" data-cc-focusable="true" data-cc-focus-key="tab-system" data-cc-tab="system">${ICONS.cpu}<span>System</span></button>
+          <button type="button" class="cc-tab ${this.activeTab === 'settings' ? 'is-active' : ''}" data-cc-focusable="true" data-cc-focus-key="tab-settings" data-cc-tab="settings">${ICONS.sliders}<span>Settings</span></button>
+          <button type="button" class="cc-bumper-btn" data-cc-action="tab-next" title="Next Tab (R1 / E)">R1</button>
+        </nav>
+      </div>
+
+      <div class="cc-header-right">
+        <button type="button" class="cc-icon-btn" data-cc-focusable="true" data-cc-focus-key="hdr-sfx" data-cc-action="toggle-sfx">
+          ${ICONS.volume}
+          <span>${sfx.enabled ? 'SFX On' : 'SFX Off'}</span>
+        </button>
+        <div class="cc-gp-pill ${isConnected ? 'is-connected' : ''} ${isLowBat ? 'is-low-bat' : ''}" title="${escapeAttr(gpName)}">
+          <span class="cc-gp-dot"></span>
+          ${ICONS.gamepad}
+          <span class="cc-gp-pill-label">${escapeHtml(gpName)}</span>
+          ${batHtml}
+        </div>
+        <button type="button" class="cc-classic-btn" data-cc-focusable="true" data-cc-focus-key="hdr-classic" data-cc-action="classic-ui">
+          ${ICONS.monitor}
+          <span>Classic UI</span>
+          <span class="cc-bumper">OPTIONS</span>
+        </button>
+      </div>
+    `;
+  }
+
+  private renderFooter(snap: DomBridgeSnapshot): string {
+    return `
+      <div class="cc-prompts">
+        <span><b class="cc-glyph cc-cross">✕</b> ${snap.incomingCall ? 'Answer' : 'Select'}</span>
+        <span><b class="cc-glyph cc-circle">○</b> Back</span>
+        <span><b class="cc-glyph cc-square">□</b> ${snap.selfMuted ? 'Unmute' : 'Mute'}</span>
+        <span><b class="cc-glyph cc-triangle">△</b> ${snap.selfDeafened ? 'Undeafen' : 'Deafen'}</span>
+        <span><b class="cc-bumper">L1 / R1</b> Tabs</span>
+        ${
+          this.activeTab === 'music' && this.isSpotifyActive()
+            ? '<span><b class="cc-bumper">L2 / R2</b> Views</span>'
+            : this.isSpotifyActive()
+            ? '<span><b class="cc-bumper">L2 / R2</b> ♪ Play/Next</span>'
+            : ''
+        }
+      </div>
+      <div class="cc-prompts-right">
+        <span><b class="cc-bumper">SHARE</b> ${snap.inVoice ? 'PiP' : 'Hide'}</span>
+        <span><b class="cc-bumper">OPTIONS</b> Classic</span>
+      </div>
+    `;
+  }
+
+  private renderToasts(): void {
+    const container = this.toastsEl;
+    if (!container) return;
+    const activeIds = new Set(this.toasts.map((t) => String(t.id)));
+    Array.from(container.children).forEach((child) => {
+      const tid = child.getAttribute('data-cc-toast-id');
+      if (!tid || !activeIds.has(tid)) {
+        child.remove();
+      }
+    });
+    for (const t of this.toasts) {
+      const tid = String(t.id);
+      let node = container.querySelector<HTMLElement>(`[data-cc-toast-id="${tid}"]`);
+      if (!node) {
+        const wrapper = document.createElement('div');
+        wrapper.innerHTML = `
+          <div class="cc-toast tone-${t.tone} ${t.leaving ? 'is-leaving' : ''}" data-cc-toast-id="${tid}">
+            <div class="cc-toast-bar"></div>
+            <div>
+              <div class="cc-toast-title">${escapeHtml(t.title)}</div>
+              ${t.subtitle ? `<div class="cc-toast-sub">${escapeHtml(t.subtitle)}</div>` : ''}
+            </div>
+          </div>
+        `;
+        node = wrapper.firstElementChild as HTMLElement | null;
+        if (node) container.appendChild(node);
+      } else if (t.leaving) {
+        node.classList.add('is-leaving');
+      }
+    }
+  }
+
+  private renderIncomingCallBanner(call: IncomingCallInfo): string {
+    return `
+      <section class="cc-incoming-banner" role="alert" aria-label="Incoming Call">
+        <div class="cc-incoming-caller">
+          <div class="cc-avatar is-lg is-ringing" style="background:${escapeAttr(call.callerColor)}">
+            ${call.callerAvatarUrl ? `<img src="${escapeAttr(call.callerAvatarUrl)}" alt="" />` : escapeHtml(call.callerInitials)}
+          </div>
+          <div class="cc-incoming-meta">
+            <div class="cc-live-badge"><span class="cc-live-dot"></span> ${escapeHtml(call.subtitle)}</div>
+            <div class="cc-incoming-name">${escapeHtml(call.callerName)}</div>
+          </div>
+        </div>
+        <div class="cc-incoming-actions">
+          <button type="button"
+                  class="cc-btn cc-btn-answer"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="incoming-answer"
+                  data-cc-action="answer-call">
+            <b class="cc-glyph cc-cross">✕</b> Answer
+          </button>
+          <button type="button"
+                  class="cc-btn cc-btn-danger"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="incoming-decline"
+                  data-cc-action="decline-call">
+            Decline
+          </button>
+        </div>
+      </section>
+    `;
+  }
+
+  private isFriendConnected(snap: DomBridgeSnapshot, fr: FriendItem): boolean {
+    if (!snap.inVoice || !snap.connectedDmId) return false;
+    return (
+      fr.id === snap.connectedDmId ||
+      fr.id === `private-channels-${snap.connectedDmId}` ||
+      fr.href.endsWith(`/${snap.connectedDmId}`)
+    );
+  }
+
+  private renderHubTab(snap: DomBridgeSnapshot): string {
+    const activeGame = this.getActiveGame();
+    const returnGameHtml = activeGame
+      ? `
+        <button type="button"
+                class="cc-btn cc-btn-sm cc-btn-primary cc-return-game-pill"
+                data-cc-focusable="true"
+                data-cc-focus-key="dock-return-game"
+                data-cc-action="refocus-game">
+          🎮 Return to Game • ${escapeHtml(activeGame.title.slice(0, 22))}
+        </button>
+      `
+      : '';
+
+    const isOutgoingRinging = Boolean(
+      snap.inVoice && snap.outgoingCallName && !snap.participants.some((p) => !p.isSelf)
+    );
+    const dockHtml = snap.inVoice
+      ? `
+        <div class="cc-card cc-dock is-connected ${isOutgoingRinging ? 'is-ringing' : ''}">
+          <div class="cc-dock-head">
+            <div>
+              <div class="cc-live-badge ${isOutgoingRinging ? 'is-ringing' : ''}"><span class="cc-live-dot"></span> ${
+                isOutgoingRinging ? 'Ringing...' : 'Voice Connected'
+              }</div>
+              <h2 class="cc-h2">${escapeHtml(
+                snap.voiceChannelName ||
+                  (isOutgoingRinging ? snap.outgoingCallName || 'Outgoing Call' : 'Voice Channel')
+              )}</h2>
+              <div class="cc-muted-text">${escapeHtml(
+                isOutgoingRinging
+                  ? `Calling ${snap.outgoingCallName}`
+                  : snap.voiceServerName || 'Active Call'
+              )}</div>
+            </div>
+            <button type="button" class="cc-btn cc-btn-danger" data-cc-focusable="true" data-cc-focus-key="dock-leave" data-cc-action="${
+              isOutgoingRinging ? 'cancel-call' : 'disconnect'
+            }">
+              ${isOutgoingRinging ? 'Cancel Call' : 'Leave'}
+            </button>
+          </div>
+
+          <div class="cc-member-list">
+            ${snap.participants
+              .map(
+                (m) => `
+              <div class="cc-member-row ${m.isSpeaking ? 'is-speaking' : ''}"
+                   data-cc-focusable="true"
+                   data-cc-focus-key="member-${escapeAttr(m.id)}"
+                   data-cc-volume-user="${m.isSelf ? '' : escapeAttr(m.id)}"
+                   data-cc-volume-val="${m.volume}"
+                   data-cc-action="${m.isSelf ? 'toggle-mute' : 'noop'}">
+                <div class="cc-member-info">
+                  <div class="cc-avatar ${m.isSpeaking ? 'is-speaking' : ''}" style="background:${escapeAttr(m.color)}">
+                    ${m.avatarUrl ? `<img src="${escapeAttr(m.avatarUrl)}" alt="" />` : escapeHtml(m.initials)}
+                  </div>
+                  <div class="cc-member-text">
+                    <div class="cc-member-name">${escapeHtml(m.name)} ${m.isSelf ? '<span class="cc-you">YOU</span>' : ''}${m.isStreaming ? '<span class="cc-live-stream-pill">🔴 LIVE</span>' : ''}</div>
+                    <div class="cc-member-state">${
+                      m.isSpeaking
+                        ? 'Speaking'
+                        : m.localMuted
+                        ? 'Local Muted • ✕ Unmute'
+                        : m.deafened
+                        ? 'Deafened'
+                        : m.muted
+                        ? 'Muted'
+                        : !m.isSelf
+                        ? 'Connected • ◀▶ Vol • ✕ Mute'
+                        : 'Connected'
+                    }</div>
+                  </div>
+                </div>
+                <div class="cc-member-controls">
+                  ${
+                    !m.isSelf
+                      ? `
+                    <div class="cc-vol-pill" title="Left / Right D-pad to adjust volume">
+                      <button type="button" class="cc-vol-step" data-cc-vol-delta="-10" data-cc-vol-id="${escapeAttr(m.id)}" aria-label="Decrease volume">−</button>
+                      <div class="cc-vol-track"><div class="cc-vol-track-fill" style="width:${Math.min(100, Math.round(m.volume / 2))}%"></div></div>
+                      <span>${m.volume}%</span>
+                      <button type="button" class="cc-vol-step" data-cc-vol-delta="10" data-cc-vol-id="${escapeAttr(m.id)}" aria-label="Increase volume">+</button>
+                    </div>
+                    <button type="button"
+                            class="cc-btn cc-btn-sm cc-mute-pill-btn ${m.localMuted ? 'is-active-danger' : ''}"
+                            data-cc-user-mute="${escapeAttr(m.id)}"
+                            title="Mute / Unmute ${escapeAttr(m.name)} (✕)">
+                      ${m.localMuted ? ICONS.micOff : ICONS.mic}
+                      <span>${m.localMuted ? 'Muted' : 'Mute'}</span>
+                    </button>
+                    ${
+                      m.isStreaming
+                        ? `<button type="button"
+                                   class="cc-btn cc-btn-sm cc-btn-answer"
+                                   data-cc-focusable="true"
+                                   data-cc-focus-key="member-watch-${escapeAttr(m.id)}"
+                                   data-cc-watch-stream="${escapeAttr(m.name)}">
+                             ${snap.isWatchingStream && snap.activeStreamOwner === m.name ? 'Watching' : 'Watch'}
+                           </button>`
+                        : ''
+                    }
+                  `
+                      : ''
+                  }
+                  ${m.muted ? '<span class="cc-status-tag is-danger">Muted</span>' : ''}
+                  ${m.deafened ? '<span class="cc-status-tag is-danger">Deaf</span>' : ''}
+                </div>
+              </div>
+            `
+              )
+              .join('')}
+          </div>
+
+          <div class="cc-dock-actions">
+            <button type="button" class="cc-btn ${snap.selfMuted ? 'is-active-danger' : ''}" data-cc-focusable="true" data-cc-focus-key="dock-mute" data-cc-action="toggle-mute">
+              <b class="cc-glyph cc-square">□</b> ${snap.selfMuted ? 'Unmute' : 'Mute'}
+            </button>
+            <button type="button" class="cc-btn ${snap.selfDeafened ? 'is-active-danger' : ''}" data-cc-focusable="true" data-cc-focus-key="dock-deafen" data-cc-action="toggle-deafen">
+              <b class="cc-glyph cc-triangle">△</b> ${snap.selfDeafened ? 'Undeafen' : 'Deafen'}
+            </button>
+            <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="dock-pip" data-cc-action="enter-pip">
+              <b class="cc-bumper">L3+R3</b> PiP
+            </button>
+            <button type="button" class="cc-btn ${snap.isScreenSharing ? 'cc-btn-active-green' : ''}" data-cc-focusable="true" data-cc-focus-key="dock-share-screen" data-cc-action="toggle-screen-share">
+              🖥 ${snap.isScreenSharing ? 'Stop Share' : 'Screen'}
+            </button>
+            <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="dock-soundboard" data-cc-action="open-soundboard">
+              🎵 Soundboard
+            </button>
+          </div>
+          ${returnGameHtml}
+          ${this.renderDiscordAudioBar(snap)}
+          ${this.renderGameChatBalanceSlider('dock-game-chat-mix', true)}
+        </div>
+      `
+      : (() => {
+          const quickVc = snap.voiceChannels[0] || null;
+          const quickRejoinHtml = quickVc
+            ? `
+              <button type="button"
+                      class="cc-quick-rejoin"
+                      data-cc-focusable="true"
+                      data-cc-focus-key="dock-quick-rejoin"
+                      data-cc-join-vc="${escapeAttr(quickVc.id)}"
+                      data-cc-join-guild="${escapeAttr(quickVc.guildId)}">
+                <div class="cc-vc-left">
+                  <div class="cc-srv-badge" style="background:${escapeAttr(quickVc.guildColor)}">${escapeHtml(quickVc.guildShort)}</div>
+                  <div class="cc-vc-info">
+                    <div class="cc-vc-meta">Quick Join • ${escapeHtml(quickVc.guildName)}</div>
+                    <div class="cc-vc-title">${escapeHtml(quickVc.name)}</div>
+                  </div>
+                </div>
+                <span class="cc-join-pill">✕ Join</span>
+              </button>
+            `
+            : `
+              <div class="cc-quick-rejoin is-idle">
+                <div class="cc-vc-left">
+                  <div class="cc-srv-badge" style="background:#5865f2">${ICONS.headphones}</div>
+                  <div class="cc-vc-info">
+                    <div class="cc-vc-meta">Headset &amp; Mic Synced</div>
+                    <div class="cc-vc-title">Pick a room or ring a friend</div>
+                  </div>
+                </div>
+              </div>
+            `;
+
+          return `
+            <div class="cc-card cc-dock">
+              <div class="cc-dock-top">
+                <div class="cc-headset-badge">${ICONS.headphones}<span>Controller Headset Ready</span></div>
+                <h2 class="cc-h2">Jump straight into voice</h2>
+                <p class="cc-body-text">
+                  Join a live squad room on the right or ring a friend below with one press.
+                </p>
+                ${quickRejoinHtml}
+              </div>
+
+              <div class="cc-self-strip">
+                <div class="cc-member-info">
+                  <div class="cc-avatar ${snap.selfSpeaking ? 'is-speaking' : ''}" style="background:#5865F2">
+                    ${snap.selfAvatarUrl ? `<img src="${escapeAttr(snap.selfAvatarUrl)}" alt="" />` : escapeHtml(snap.selfInitials)}
+                  </div>
+                  <div class="cc-member-text">
+                    <div class="cc-member-name">${escapeHtml(snap.selfName)}</div>
+                    <div class="cc-member-state">${snap.selfDeafened ? 'Deafened' : snap.selfMuted ? 'Mic Muted' : 'Open Mic Ready'}</div>
+                  </div>
+                </div>
+                <div class="cc-dock-actions-inline">
+                  <button type="button" class="cc-btn ${snap.selfMuted ? 'is-active-danger' : ''}" data-cc-focusable="true" data-cc-focus-key="dock-mute" data-cc-action="toggle-mute">
+                    ${snap.selfMuted ? ICONS.micOff : ICONS.mic}
+                    <span>${snap.selfMuted ? 'Muted' : 'Mute'}</span>
+                  </button>
+                  <button type="button" class="cc-btn ${snap.selfDeafened ? 'is-active-danger' : ''}" data-cc-focusable="true" data-cc-focus-key="dock-deafen" data-cc-action="toggle-deafen">
+                    ${snap.selfDeafened ? ICONS.volumeX : ICONS.headphones}
+                    <span>${snap.selfDeafened ? 'Deaf' : 'Audio'}</span>
+                  </button>
+                </div>
+              </div>
+              ${returnGameHtml}
+              ${this.renderDiscordAudioBar(snap)}
+            </div>
+          `;
+        })();
+
+    const ongoingDmListHtml = snap.ongoingDmCalls
+      .map(
+        (dm) => `
+          <button type="button"
+                  class="cc-vc-card is-dm-call"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="dm-call-${escapeAttr(dm.dmId)}"
+                  data-cc-call-btn="${escapeAttr(dm.friendId)}">
+            <div class="cc-vc-left">
+              <div class="cc-srv-badge" style="background:${escapeAttr(dm.color)}">
+                ${dm.avatarUrl ? `<img src="${escapeAttr(dm.avatarUrl)}" alt="" />` : escapeHtml(dm.initials)}
+              </div>
+              <div class="cc-vc-info">
+                <div class="cc-vc-meta">${dm.isGroup ? 'Group DM Call' : 'Direct Message Call'} • Ongoing</div>
+                <div class="cc-vc-title">${escapeHtml(dm.name)}</div>
+                ${
+                  dm.participants.length > 0
+                    ? `<div class="cc-vc-members">${escapeHtml(dm.participants.map((p) => p.name).join(', '))}</div>`
+                    : ''
+                }
+              </div>
+            </div>
+            <div class="cc-vc-right">
+              ${
+                dm.participants.length > 0
+                  ? `
+                <div class="cc-vc-avatars">
+                  ${dm.participants
+                    .slice(0, 3)
+                    .map(
+                      (m) => `<span class="cc-vc-mini-avatar" style="background:${escapeAttr(m.color)}">${m.avatarUrl ? `<img src="${escapeAttr(m.avatarUrl)}" alt="" />` : escapeHtml(m.initials)}</span>`
+                    )
+                    .join('')}
+                </div>
+                <span class="cc-occ-pill is-live">${dm.participants.length} In Call</span>
+              `
+                  : '<span class="cc-occ-pill is-live">In Call</span>'
+              }
+              <span class="cc-join-pill is-join">Join Call</span>
+            </div>
+          </button>
+        `
+      )
+      .join('');
+
+    const voiceListHtml =
+      snap.voiceChannels.length > 0 || snap.ongoingDmCalls.length > 0
+        ? ongoingDmListHtml +
+          snap.voiceChannels
+            .slice(0, Math.max(2, 7 - snap.ongoingDmCalls.length))
+            .map(
+              (vc) => `
+          <div class="cc-vc-row">
+            <button type="button"
+                    class="cc-vc-card ${vc.joined ? 'is-joined' : ''}"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="vc-${escapeAttr(vc.id)}"
+                    data-cc-join-vc="${escapeAttr(vc.id)}"
+                    data-cc-join-guild="${escapeAttr(vc.guildId)}"
+                    data-cc-vc-joined="${vc.joined ? 'true' : 'false'}">
+              <div class="cc-vc-left">
+                <div class="cc-srv-badge" style="background:${escapeAttr(vc.guildColor)}">${escapeHtml(vc.guildShort)}</div>
+                <div class="cc-vc-info">
+                  <div class="cc-vc-meta">${escapeHtml(vc.guildName)} ${vc.pinned ? '• ★ Pinned' : ''}</div>
+                  <div class="cc-vc-title">${escapeHtml(vc.name)}</div>
+                  ${
+                    vc.members.length > 0
+                      ? `<div class="cc-vc-members">${escapeHtml(vc.members.map((m) => m.name).join(', '))}</div>`
+                      : ''
+                  }
+                </div>
+              </div>
+              <div class="cc-vc-right">
+                ${
+                  vc.members.length > 0
+                    ? `
+                  <div class="cc-vc-avatars">
+                    ${vc.members
+                      .slice(0, 3)
+                      .map(
+                        (m) => `<span class="cc-vc-mini-avatar" style="background:${escapeAttr(m.color)}">${m.avatarUrl ? `<img src="${escapeAttr(m.avatarUrl)}" alt="" />` : escapeHtml(m.initials)}</span>`
+                      )
+                      .join('')}
+                  </div>
+                  <span class="cc-occ-pill is-live">${vc.members.length} Active</span>
+                `
+                    : '<span class="cc-occ-pill">Empty</span>'
+                }
+                <span class="cc-join-pill ${vc.joined ? 'is-leave' : ''}">${vc.joined ? 'Connected • Leave' : 'Join'}</span>
+              </div>
+            </button>
+            <button type="button"
+                    class="cc-btn cc-btn-sm cc-vc-pin-btn ${vc.pinned ? 'is-pinned' : ''}"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="vc-pin-${escapeAttr(vc.id)}"
+                    data-cc-pin-vc="${escapeAttr(vc.id)}"
+                    title="${vc.pinned ? 'Unpin Room' : 'Pin Room to Top'}">
+              ${vc.pinned ? '★' : '☆'}
+            </button>
+          </div>
+        `
+            )
+            .join('')
+        : `
+          <div class="cc-empty-card">
+            <div class="cc-h3">No cached voice rooms yet</div>
+            <p class="cc-body-text">Select a server below or open the Servers tab to scan its voice rooms.</p>
+            <div class="cc-server-chips">
+              ${snap.servers
+                .slice(0, 4)
+                .map(
+                  (s) => `
+                <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="quick-srv-${escapeAttr(s.id)}" data-cc-select-srv="${escapeAttr(s.id)}">
+                  ${escapeHtml(s.name)}
+                </button>
+              `
+                )
+                .join('')}
+            </div>
+          </div>
+        `;
+
+    const prioritizedFriends = [...snap.friends].sort((a, b) => {
+      const aLive = a.activeCall && !this.isFriendConnected(snap, a) ? 1 : 0;
+      const bLive = b.activeCall && !this.isFriendConnected(snap, b) ? 1 : 0;
+      return bLive - aLive;
+    });
+
+    const friendsRailHtml =
+      prioritizedFriends.length > 0
+        ? prioritizedFriends
+            .slice(0, 5)
+            .map((fr) => {
+              const isConnected = this.isFriendConnected(snap, fr);
+              const isJoinableCall = Boolean(fr.activeCall && !isConnected);
+              return `
+          <div class="cc-friend-card ${isJoinableCall ? 'is-in-call' : ''}"
+               data-cc-focusable="true"
+               data-cc-focus-key="hub-fr-${escapeAttr(fr.id)}"
+               data-cc-call-friend="${escapeAttr(fr.id)}"
+               data-cc-friend-json="${escapeAttr(fr.id)}">
+            <div class="cc-friend-top">
+              <div class="cc-avatar-wrap">
+                <div class="cc-avatar" style="background:${escapeAttr(fr.color)}">
+                  ${fr.avatarUrl ? `<img src="${escapeAttr(fr.avatarUrl)}" alt="" />` : escapeHtml(fr.initials)}
+                </div>
+                <span class="cc-status-dot status-${fr.status}"></span>
+              </div>
+              <div class="cc-friend-meta">
+                <div class="cc-friend-name ${fr.isGroup ? 'is-group' : ''}">
+                  ${escapeHtml(fr.name)}
+                  ${fr.isGroup ? `<span class="cc-group-badge">GROUP${fr.memberCount ? ` • ${fr.memberCount}` : ''}</span>` : ''}
+                  ${isJoinableCall ? '<span class="cc-occ-pill is-live cc-mini-live-pill">In Call</span>' : ''}
+                </div>
+                <div class="cc-friend-sub ${fr.isGroup ? 'is-group' : ''}">
+                  ${escapeHtml(
+                    fr.isGroup && fr.groupMembers.length > 0 && !isJoinableCall
+                      ? fr.groupMembers.join(', ')
+                      : fr.statusText
+                  )}
+                </div>
+                ${fr.activityGame ? `<span class="cc-game-pill">🎮 ${escapeHtml(fr.activityGame)}</span>` : ''}
+              </div>
+              ${fr.unread ? '<span class="cc-unread-dot" title="Unread"></span>' : ''}
+            </div>
+            <div class="cc-friend-actions">
+              <span class="cc-call-tag ${isJoinableCall ? 'is-join' : isConnected ? 'is-joined' : ''}">${isConnected ? '✓ Connected' : isJoinableCall ? '✕ Join Call' : '✕ Call'}</span>
+              ${
+                fr.isGroup
+                  ? `<button type="button" class="cc-ping-tag cc-mini-btn" data-cc-members-btn="${escapeAttr(fr.id)}">Members</button>`
+                  : '<span class="cc-ping-tag">□ Ping</span>'
+              }
+            </div>
+          </div>
+        `;
+            })
+            .join('')
+        : `<div class="cc-empty-inline">Open Direct Messages in Discord to populate your online friends rail.</div>`;
+
+    return `
+      <div class="cc-hub-grid">
+        <section class="cc-col-left">
+          <div class="cc-section-title">${snap.inVoice ? 'Live Party Dock' : 'Audio & Quick Resume'}</div>
+          ${dockHtml}
+        </section>
+
+        <section class="cc-col-right">
+          <div class="cc-section-title">Active &amp; Pinned Voice Channels</div>
+          <div class="cc-vc-list" data-cc-scroll-key="vc-list">
+            ${voiceListHtml}
+          </div>
+        </section>
+      </div>
+
+      <section class="cc-friends-rail-section">
+        <div class="cc-section-title">Online Friends — One-Press DM Call (✕) or Quick-Ping (□)</div>
+        <div class="cc-friends-rail">
+          ${friendsRailHtml}
+        </div>
+      </section>
+
+      <section class="cc-games-shelf-section">
+        <div class="cc-games-shelf-head">
+          <div class="cc-section-title">Jump Back In — Games &amp; Quick Switcher</div>
+          <button type="button"
+                  class="cc-btn cc-btn-sm"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="hub-air-mouse"
+                  data-cc-action="toggle-air-mouse">
+            🖱️ Air Mouse
+          </button>
+        </div>
+        ${
+          this.gameLibrary.length > 0
+            ? `
+          <div class="cc-games-shelf">
+            ${[...this.gameLibrary]
+              .sort((a, b) => Number(b.isRunning) - Number(a.isRunning))
+              .slice(0, 6)
+              .map((g) => this.renderGameCard(g, 'hub-game', true))
+              .join('')}
+          </div>
+        `
+            : `<div class="cc-empty-inline">Scanning Steam &amp; Epic libraries... Open System → Scan to refresh installed games.</div>`
+        }
+      </section>
+    `;
+  }
+
+  private getGamePosterPalette(title: string): { gradient: string; glow: string; monogram: string } {
+    const palettes = [
+      {
+        gradient: 'linear-gradient(135deg, #1e1b4b 0%, #3730a3 52%, #0284c7 100%)',
+        glow: 'radial-gradient(circle at 82% 20%, rgba(56, 189, 248, 0.42), transparent 55%)'
+      },
+      {
+        gradient: 'linear-gradient(135deg, #3b0764 0%, #6d28d9 52%, #db2777 100%)',
+        glow: 'radial-gradient(circle at 80% 22%, rgba(244, 114, 182, 0.4), transparent 55%)'
+      },
+      {
+        gradient: 'linear-gradient(135deg, #064e3b 0%, #0f766e 52%, #0284c7 100%)',
+        glow: 'radial-gradient(circle at 80% 22%, rgba(52, 211, 153, 0.4), transparent 55%)'
+      },
+      {
+        gradient: 'linear-gradient(135deg, #450a0a 0%, #991b1b 48%, #d97706 100%)',
+        glow: 'radial-gradient(circle at 80% 22%, rgba(251, 191, 36, 0.38), transparent 55%)'
+      },
+      {
+        gradient: 'linear-gradient(135deg, #0f172a 0%, #1d4ed8 54%, #6366f1 100%)',
+        glow: 'radial-gradient(circle at 78% 20%, rgba(129, 140, 248, 0.44), transparent 55%)'
+      },
+      {
+        gradient: 'linear-gradient(135deg, #1f2937 0%, #4338ca 50%, #06b6d4 100%)',
+        glow: 'radial-gradient(circle at 82% 20%, rgba(34, 211, 238, 0.4), transparent 55%)'
+      }
+    ];
+    let hash = 2166136261;
+    for (let i = 0; i < title.length; i++) {
+      hash ^= title.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    const picked = palettes[Math.abs(hash) % palettes.length];
+    const words = title
+      .replace(/[^a-zA-Z0-9\s]/g, ' ')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    const monogram =
+      words.length >= 2
+        ? `${words[0][0]}${words[1][0]}`.toUpperCase()
+        : (words[0] || 'GM').slice(0, 2).toUpperCase();
+    return { ...picked, monogram };
+  }
+
+  private formatGameSubtitle(g: GameLibraryEntry, isRunning: boolean): string {
+    if (isRunning || g.isRunning) return 'Active Session';
+    const raw = g.lastPlayed;
+    if (typeof raw === 'number' && raw > 0) {
+      const tsMs = raw > 1e12 ? raw : raw * 1000;
+      const diffHours = (Date.now() - tsMs) / 3_600_000;
+      if (diffHours >= 0 && diffHours < 24) return 'Played Today';
+      if (diffHours >= 24 && diffHours < 48) return 'Played Yesterday';
+      const diffDays = Math.floor(diffHours / 24);
+      if (diffDays >= 2 && diffDays <= 30) return `Played ${diffDays}d ago`;
+    }
+    return 'Ready to Play';
+  }
+
+  private renderGameCard(g: GameLibraryEntry, keyPrefix: string, compact = false): string {
+    const rawStore = (g.store || 'PC').trim().toUpperCase();
+    const storeLabel = escapeHtml(
+      rawStore.includes('STEAM')
+        ? 'STEAM'
+        : rawStore.includes('EPIC')
+        ? 'EPIC'
+        : rawStore || 'PC'
+    );
+    const storeTone = rawStore.includes('STEAM')
+      ? 'is-steam'
+      : rawStore.includes('EPIC')
+      ? 'is-epic'
+      : 'is-pc';
+    const safeId = escapeAttr(g.id);
+    const isRunning = Boolean(g.isRunning && g.hwnd);
+    const coverUrl = this.gameCovers.get(g.id) || null;
+    const poster = this.getGamePosterPalette(g.title || 'Game');
+    const subtitle = escapeHtml(this.formatGameSubtitle(g, isRunning));
+    const actionAttrs = isRunning
+      ? `data-cc-focus-hwnd="${g.hwnd}" data-cc-square-close-hwnd="${g.hwnd}" data-cc-square-close-title="${escapeAttr(g.title)}"`
+      : `data-cc-launch-game="${escapeAttr(g.launchUri)}" data-cc-game-title="${escapeAttr(g.title)}"`;
+
+    return `
+      <div class="cc-game-card ${compact ? 'is-compact' : ''} ${g.isRunning ? 'is-running' : ''} ${coverUrl ? 'has-cover' : 'is-poster'}"
+           role="button"
+           tabindex="-1"
+           data-cc-focusable="true"
+           data-cc-focus-key="${keyPrefix}-go-${safeId}"
+           ${actionAttrs}
+           title="${escapeAttr(g.title)}">
+        <div class="cc-game-art" ${coverUrl ? '' : `style="background:${poster.glow}, ${poster.gradient};"`}>
+          ${
+            coverUrl
+              ? `<img class="cc-game-cover-img" src="${escapeAttr(coverUrl)}" alt="" loading="lazy" decoding="async" />`
+              : `<div class="cc-game-poster-crest" aria-hidden="true">
+                   <span class="cc-game-poster-glyph">${ICONS.gamepad}</span>
+                   <span class="cc-game-poster-mono">${escapeHtml(poster.monogram)}</span>
+                 </div>`
+          }
+          <div class="cc-game-art-scrim"></div>
+          <div class="cc-game-badges">
+            ${
+              g.isRunning
+                ? '<span class="cc-game-badge is-running"><span class="cc-game-live-dot"></span>● PLAYING</span>'
+                : '<span></span>'
+            }
+            <span class="cc-game-badge ${storeTone}">${storeLabel}</span>
+          </div>
+          <div class="cc-game-overlay-info">
+            <div class="cc-game-title">${escapeHtml(g.title)}</div>
+            <div class="cc-game-footer">
+              <span class="cc-game-sub">${subtitle}</span>
+              <div class="cc-game-prompts">
+                ${
+                  isRunning
+                    ? `<span class="cc-game-prompt is-resume"><b class="cc-game-key is-cross">✕</b> RESUME</span>
+                       <button type="button"
+                               class="cc-game-close-chip"
+                               data-cc-close-hwnd="${g.hwnd}"
+                               data-cc-close-title="${escapeAttr(g.title)}"
+                               title="Close ${escapeAttr(g.title)} (□)">
+                         <b class="cc-game-key is-square">□</b> CLOSE
+                       </button>`
+                    : `<span class="cc-game-prompt is-play"><b class="cc-game-key is-cross">✕</b> PLAY</span>`
+                }
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderChatFeed(messages: DomBridgeSnapshot['messages'], emptyText: string, tall = false): string {
+    return `
+      <div class="cc-chat-feed ${tall ? 'is-tall' : ''}">
+        ${
+          messages.length > 0
+            ? messages
+                .map(
+                  (m, idx) => `
+              <div class="cc-msg-row"
+                   data-cc-focusable="true"
+                   data-cc-focus-key="msg-${idx}"
+                   data-cc-msg-id="${escapeAttr(m.id)}"
+                   data-cc-msg-row="true">
+                <div class="cc-msg-avatar" style="background:${escapeAttr(m.color)}">
+                  ${m.avatarUrl ? `<img src="${escapeAttr(m.avatarUrl)}" alt="" />` : escapeHtml(m.initials)}
+                </div>
+                <div class="cc-msg-body">
+                  ${
+                    m.replyToAuthor || m.replyToText
+                      ? `
+                    <div class="cc-msg-reply-quote">
+                      <span class="cc-msg-reply-author">↩ ${escapeHtml(m.replyToAuthor || 'Reply')}</span>
+                      ${m.replyToText ? `<span class="cc-msg-reply-snippet">${escapeHtml(m.replyToText)}</span>` : ''}
+                    </div>
+                  `
+                      : ''
+                  }
+                  <div class="cc-msg-meta">
+                    <span class="cc-msg-author">${escapeHtml(m.author)}</span>
+                    ${m.time ? `<span class="cc-msg-time">${escapeHtml(m.time)}</span>` : ''}
+                  </div>
+                  ${m.text ? `<div class="cc-msg-text">${escapeHtml(m.text)}</div>` : ''}
+                  ${
+                    m.imageUrls && m.imageUrls.length > 0
+                      ? `
+                    <div class="cc-msg-images">
+                      ${m.imageUrls
+                        .slice(0, 4)
+                        .map((url) => `<img class="cc-msg-thumb" src="${escapeAttr(url)}" alt="Attachment" loading="lazy" />`)
+                        .join('')}
+                    </div>
+                  `
+                      : ''
+                  }
+                  ${
+                    m.reactions && m.reactions.length > 0
+                      ? `
+                    <div class="cc-msg-reactions">
+                      ${m.reactions
+                        .map(
+                          (r) => `<span class="cc-reaction-pill ${r.selfReacted ? 'is-self' : ''}">${escapeHtml(r.emoji)} <b>${r.count}</b></span>`
+                        )
+                        .join('')}
+                    </div>
+                  `
+                      : ''
+                  }
+                </div>
+              </div>
+            `
+                )
+                .join('')
+            : `<div class="cc-empty-inline">${escapeHtml(emptyText)}</div>`
+        }
+      </div>
+    `;
+  }
+
+  private renderFriendsToolbar(snap: DomBridgeSnapshot): string {
+    const pendingCount = (snap.friendsDirectory || []).filter((d) =>
+      d.relation.startsWith('pending')
+    ).length;
+    return `
+      <div class="cc-friends-toolbar">
+        <div class="cc-friends-toolbar-group">
+          <button type="button"
+                  class="cc-btn cc-friends-tab-btn ${this.friendsFilter === 'recent' ? 'cc-btn-primary is-active' : ''}"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="fr-tab-recent"
+                  data-cc-friends-tab="recent">
+            Recent DMs
+          </button>
+          <button type="button"
+                  class="cc-btn cc-friends-tab-btn ${this.friendsFilter === 'online' ? 'cc-btn-primary is-active' : ''}"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="fr-tab-online"
+                  data-cc-friends-tab="online">
+            Online
+          </button>
+          <button type="button"
+                  class="cc-btn cc-friends-tab-btn ${this.friendsFilter === 'all' ? 'cc-btn-primary is-active' : ''}"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="fr-tab-all"
+                  data-cc-friends-tab="all">
+            All Friends
+          </button>
+          <button type="button"
+                  class="cc-btn cc-friends-tab-btn ${this.friendsFilter === 'pending' ? 'cc-btn-primary is-active' : ''}"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="fr-tab-pending"
+                  data-cc-friends-tab="pending">
+            Pending (${pendingCount})
+          </button>
+        </div>
+        <div class="cc-friends-toolbar-actions">
+          <button type="button"
+                  class="cc-btn cc-friends-tab-btn cc-friends-add-btn"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="fr-add-friend"
+                  data-cc-action="friends-add">
+            ➕ Add Friend
+          </button>
+          <button type="button"
+                  class="cc-btn cc-friends-tab-btn"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="fr-new-group"
+                  data-cc-action="open-group-picker-create">
+            ➕ New Group
+          </button>
+          <button type="button"
+                  class="cc-btn cc-friends-tab-btn"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="fr-sync-dir"
+                  data-cc-action="friends-sync">
+            ↻ Sync
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderFriendsDirectory(snap: DomBridgeSnapshot, toolbarHtml: string): string {
+    const dirEntries: FriendDirectoryEntry[] = (snap.friendsDirectory || []).filter((entry) => {
+      if (this.friendsFilter === 'online') {
+        return entry.status !== 'offline' && !entry.relation.startsWith('pending');
+      }
+      if (this.friendsFilter === 'all') {
+        return !entry.relation.startsWith('pending');
+      }
+      return entry.relation.startsWith('pending');
+    });
+
+    const heading =
+      this.friendsFilter === 'online'
+        ? 'Online Friends'
+        : this.friendsFilter === 'all'
+        ? 'All Friends'
+        : 'Pending Friend Requests';
+
+    const emptyMsg =
+      this.friendsFilter === 'pending'
+        ? 'No pending incoming or outgoing friend requests.'
+        : this.friendsFilter === 'online'
+        ? 'No friends currently online. Press ↻ Sync to refresh from Discord.'
+        : 'No friends synced yet. Press ↻ Sync to load your Discord friends list.';
+
+    if (dirEntries.length === 0) {
+      return `
+        ${toolbarHtml}
+        <div class="cc-empty-card">
+          <h2 class="cc-h2">${heading}</h2>
+          <p class="cc-body-text">${emptyMsg}</p>
+        </div>
+      `;
+    }
+
+    return `
+      ${toolbarHtml}
+      <div class="cc-section-head">
+        <h2 class="cc-h2">${heading}</h2>
+        <p class="cc-body-text">Call, open DM chat, or manage friend requests directly with your controller.</p>
+      </div>
+      <div class="cc-friends-grid">
+        ${dirEntries
+          .map((entry, idx) => {
+            const keyId = escapeAttr(entry.id || String(idx));
+            const targetId = escapeAttr(entry.id || entry.name);
+            const targetName = escapeAttr(entry.name);
+            const badgeHtml =
+              entry.relation === 'pending_in'
+                ? '<span class="cc-dir-badge is-incoming">Incoming</span>'
+                : entry.relation === 'pending_out'
+                ? '<span class="cc-dir-badge is-outgoing">Outgoing</span>'
+                : '<span class="cc-dir-badge">Friend</span>';
+            const subText =
+              entry.username && entry.username !== entry.name
+                ? `@${entry.username}${entry.statusText ? ` • ${entry.statusText}` : ''}`
+                : entry.statusText || (entry.relation === 'pending_in' ? 'Incoming Friend Request' : entry.relation === 'pending_out' ? 'Outgoing Friend Request' : '');
+            const actionsHtml =
+              entry.relation === 'pending_in'
+                ? `
+                  <button type="button"
+                          class="cc-btn cc-btn-answer"
+                          data-cc-focusable="true"
+                          data-cc-focus-key="dir-accept-${keyId}"
+                          data-cc-dir-accept="${targetId}"
+                          data-cc-dir-name="${targetName}">
+                    Accept
+                  </button>
+                  <button type="button"
+                          class="cc-btn cc-btn-danger"
+                          data-cc-focusable="true"
+                          data-cc-focus-key="dir-decline-${keyId}"
+                          data-cc-dir-decline="${targetId}"
+                          data-cc-dir-name="${targetName}">
+                    Decline
+                  </button>
+                `
+                : entry.relation === 'pending_out'
+                ? `
+                  <button type="button"
+                          class="cc-btn cc-btn-danger"
+                          data-cc-focusable="true"
+                          data-cc-focus-key="dir-decline-${keyId}"
+                          data-cc-dir-decline="${targetId}"
+                          data-cc-dir-name="${targetName}"
+                          data-cc-dir-cancel="true">
+                    Cancel Request
+                  </button>
+                `
+                : `
+                  <button type="button"
+                          class="cc-btn cc-btn-primary"
+                          data-cc-focusable="true"
+                          data-cc-focus-key="dir-call-${keyId}"
+                          data-cc-dir-call="${targetId}"
+                          data-cc-dir-name="${targetName}">
+                    Call
+                  </button>
+                  <button type="button"
+                          class="cc-btn"
+                          data-cc-focusable="true"
+                          data-cc-focus-key="dir-msg-${keyId}"
+                          data-cc-dir-msg="${targetId}"
+                          data-cc-dir-name="${targetName}">
+                    Chat
+                  </button>
+                `;
+
+            return `
+              <div class="cc-friend-card is-large cc-dir-card">
+                <div class="cc-friend-top">
+                  <div class="cc-avatar-wrap">
+                    <div class="cc-avatar is-lg" style="background:${escapeAttr(entry.color)}">
+                      ${entry.avatarUrl ? `<img src="${escapeAttr(entry.avatarUrl)}" alt="" />` : escapeHtml(entry.initials)}
+                    </div>
+                    <span class="cc-status-dot status-${entry.status}"></span>
+                  </div>
+                  <div class="cc-friend-meta">
+                    <div class="cc-friend-name is-dir">
+                      <span class="cc-dir-name-text">${escapeHtml(entry.name)}</span>
+                      ${badgeHtml}
+                    </div>
+                    <div class="cc-friend-sub">${escapeHtml(subText)}</div>
+                    ${entry.activityGame ? `<span class="cc-game-pill">🎮 ${escapeHtml(entry.activityGame)}</span>` : ''}
+                  </div>
+                </div>
+                <div class="cc-friend-actions">
+                  ${actionsHtml}
+                </div>
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+    `;
+  }
+
+  private renderFriendsTab(snap: DomBridgeSnapshot): string {
+    const activeChatFriend = this.dmChatTargetId
+      ? snap.friends.find((f) => f.id === this.dmChatTargetId) || null
+      : null;
+
+    if (activeChatFriend) {
+      const sidebarHtml = snap.friends
+        .map(
+          (fr) => `
+          <button type="button"
+                  class="cc-dm-tile ${fr.id === activeChatFriend.id ? 'is-selected' : ''}"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="dm-side-${escapeAttr(fr.id)}"
+                  data-cc-open-dm="${escapeAttr(fr.id)}">
+            <div class="cc-avatar-wrap">
+              <div class="cc-avatar" style="background:${escapeAttr(fr.color)}">
+                ${fr.avatarUrl ? `<img src="${escapeAttr(fr.avatarUrl)}" alt="" />` : escapeHtml(fr.initials)}
+              </div>
+              <span class="cc-status-dot status-${fr.status}"></span>
+            </div>
+            <div class="cc-dm-tile-info">
+              <div class="cc-dm-tile-name">${escapeHtml(fr.name)}</div>
+              <div class="cc-dm-tile-sub">${escapeHtml(fr.isGroup ? `Group${fr.memberCount ? ` • ${fr.memberCount}` : ''}` : fr.statusText)}</div>
+            </div>
+            ${fr.unread ? '<span class="cc-unread-dot"></span>' : ''}
+          </button>
+        `
+        )
+        .join('');
+
+      const activeCallPeer = snap.inVoice
+        ? snap.participants.find((p) => !p.isSelf && p.name.toLowerCase() === activeChatFriend.name.toLowerCase()) ||
+          snap.participants.find((p) => !p.isSelf)
+        : undefined;
+      const isConnectedToThisDm = this.isFriendConnected(snap, activeChatFriend);
+      const hasOngoingDmCall = Boolean(activeChatFriend.activeCall && !isConnectedToThisDm);
+
+      return `
+        <div class="cc-dm-split">
+          <div class="cc-dm-sidebar">
+            <div class="cc-dm-sidebar-head">
+              <div class="cc-section-title">Conversations</div>
+              <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="dm-back-grid" data-cc-action="close-dm-chat">
+                ← All
+              </button>
+            </div>
+            <div class="cc-dm-sidebar-list" data-cc-scroll-key="dm-sidebar">
+              ${sidebarHtml}
+            </div>
+          </div>
+
+          <div class="cc-dm-chat-panel cc-card">
+            <div class="cc-inspector-head">
+              <div class="cc-member-info">
+                <div class="cc-avatar is-lg" style="background:${escapeAttr(activeChatFriend.color)}">
+                  ${activeChatFriend.avatarUrl ? `<img src="${escapeAttr(activeChatFriend.avatarUrl)}" alt="" />` : escapeHtml(activeChatFriend.initials)}
+                </div>
+                <div>
+                  <h2 class="cc-h2">${escapeHtml(activeChatFriend.name)}</h2>
+                  <div class="cc-muted-text">
+                    ${escapeHtml(
+                      activeChatFriend.isGroup && activeChatFriend.groupMembers.length > 0
+                        ? `Members: ${activeChatFriend.groupMembers.join(', ')}`
+                        : activeChatFriend.statusText
+                    )}
+                  </div>
+                </div>
+              </div>
+              <div class="cc-dock-actions-inline">
+                ${
+                  activeCallPeer
+                    ? `
+                  <div class="cc-dm-call-vol"
+                       data-cc-focusable="true"
+                       data-cc-focus-key="dm-peer-vol"
+                       data-cc-volume-user="${escapeAttr(activeCallPeer.id)}"
+                       data-cc-volume-val="${activeCallPeer.volume}"
+                       title="D-Pad Left / Right adjusts call volume • ✕ Mutes">
+                    <button type="button" class="cc-mini-btn" data-cc-vol-delta="-10" data-cc-vol-id="${escapeAttr(activeCallPeer.id)}" aria-label="Decrease volume">−</button>
+                    <span class="cc-vol-val">${activeCallPeer.volume}%</span>
+                    <button type="button" class="cc-mini-btn" data-cc-vol-delta="10" data-cc-vol-id="${escapeAttr(activeCallPeer.id)}" aria-label="Increase volume">+</button>
+                    <button type="button" class="cc-btn cc-btn-sm cc-mute-pill-btn ${activeCallPeer.localMuted ? 'is-active-danger' : ''}" data-cc-focusable="true" data-cc-focus-key="dm-peer-mute" data-cc-user-mute="${escapeAttr(activeCallPeer.id)}">
+                      ${activeCallPeer.localMuted ? ICONS.micOff : ICONS.mic}
+                      <span>${activeCallPeer.localMuted ? 'Muted' : 'Mute'}</span>
+                    </button>
+                  </div>
+                `
+                    : ''
+                }
+                ${
+                  isConnectedToThisDm
+                    ? `<button type="button" class="cc-btn cc-btn-danger" data-cc-focusable="true" data-cc-focus-key="dm-call-active" data-cc-action="disconnect">Leave Call</button>`
+                    : `<button type="button" class="cc-btn ${hasOngoingDmCall ? 'cc-btn-answer' : 'cc-btn-primary'}" data-cc-focusable="true" data-cc-focus-key="dm-call-active" data-cc-call-btn="${escapeAttr(activeChatFriend.id)}">${hasOngoingDmCall ? 'Join Call' : 'Call'}</button>`
+                }
+                ${
+                  activeChatFriend.isGroup
+                    ? `<button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="dm-members-active" data-cc-members-btn="${escapeAttr(activeChatFriend.id)}">Members</button>`
+                    : `<button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="dm-ping-active" data-cc-ping-btn="${escapeAttr(activeChatFriend.id)}">Ping</button>`
+                }
+                <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="dm-invite-btn" data-cc-action="open-group-picker-invite">
+                  ➕ Invite
+                </button>
+                <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="dm-mark-read" data-cc-action="mark-read">
+                  ✓ Mark Read
+                </button>
+              </div>
+            </div>
+
+            ${
+              hasOngoingDmCall
+                ? `
+              <div class="cc-dm-ongoing-call">
+                <div class="cc-dm-ongoing-info">
+                  <span class="cc-live-dot"></span>
+                  <div>
+                    <div class="cc-dm-ongoing-title">Ongoing Call</div>
+                    <div class="cc-dm-ongoing-sub">${
+                      activeChatFriend.callParticipants && activeChatFriend.callParticipants.length > 0
+                        ? escapeHtml(`In call: ${activeChatFriend.callParticipants.map((p) => p.name).join(', ')}`)
+                        : 'Someone is currently in this call'
+                    }</div>
+                  </div>
+                </div>
+                <button type="button" class="cc-btn cc-btn-answer" data-cc-focusable="true" data-cc-focus-key="dm-join-ongoing" data-cc-call-btn="${escapeAttr(activeChatFriend.id)}">
+                  ✕ Join Call
+                </button>
+              </div>
+            `
+                : ''
+            }
+
+            ${this.renderChatFeed(
+              snap.messages.slice(-14),
+              'No visible messages yet — send one below with the Controller Keyboard.',
+              true
+            )}
+
+            <button type="button" class="cc-chat-composer" data-cc-focusable="true" data-cc-focus-key="dm-reply-osk" data-cc-action="open-osk">
+              <span class="cc-chat-composer-placeholder">Message ${escapeHtml(activeChatFriend.name)}...</span>
+              <span class="cc-join-pill">✕ Keyboard</span>
+            </button>
+          </div>
+        </div>
+      `;
+    }
+
+    const toolbarHtml = this.renderFriendsToolbar(snap);
+
+    if (this.friendsFilter !== 'recent') {
+      return this.renderFriendsDirectory(snap, toolbarHtml);
+    }
+
+    if (snap.friends.length === 0) {
+      return `
+        ${toolbarHtml}
+        <div class="cc-empty-card">
+          <h2 class="cc-h2">Friends &amp; Direct Messages</h2>
+          <p class="cc-body-text">No DM conversations detected yet. Switch to Classic UI once to sync your DM sidebar, or browse Online / All Friends above.</p>
+        </div>
+      `;
+    }
+
+    const sortedFriends = [...snap.friends].sort((a, b) => {
+      const aLive = a.activeCall && !this.isFriendConnected(snap, a) ? 1 : 0;
+      const bLive = b.activeCall && !this.isFriendConnected(snap, b) ? 1 : 0;
+      return bLive - aLive;
+    });
+
+    return `
+      ${toolbarHtml}
+      <div class="cc-section-head">
+        <h2 class="cc-h2">Friends &amp; Instant DM Calls</h2>
+        <p class="cc-body-text">Select a card for options, or use Call / Join Call / Chat directly.</p>
+      </div>
+      <div class="cc-friends-grid">
+        ${sortedFriends
+          .map((fr) => {
+            const isConnected = this.isFriendConnected(snap, fr);
+            const isJoinableCall = Boolean(fr.activeCall && !isConnected);
+            return `
+          <div class="cc-friend-card is-large ${isJoinableCall ? 'is-in-call' : ''}"
+               data-cc-focusable="true"
+               data-cc-focus-key="tab-fr-${escapeAttr(fr.id)}"
+               data-cc-call-friend="${escapeAttr(fr.id)}"
+               data-cc-friend-json="${escapeAttr(fr.id)}">
+            <div class="cc-friend-top">
+              <div class="cc-avatar-wrap">
+                <div class="cc-avatar is-lg" style="background:${escapeAttr(fr.color)}">
+                  ${fr.avatarUrl ? `<img src="${escapeAttr(fr.avatarUrl)}" alt="" />` : escapeHtml(fr.initials)}
+                </div>
+                <span class="cc-status-dot status-${fr.status}"></span>
+              </div>
+              <div class="cc-friend-meta">
+                <div class="cc-friend-name ${fr.isGroup ? 'is-group' : ''}">
+                  ${escapeHtml(fr.name)}
+                  ${fr.isGroup ? `<span class="cc-group-badge">GROUP${fr.memberCount ? ` • ${fr.memberCount}` : ''}</span>` : ''}
+                  ${isJoinableCall ? '<span class="cc-occ-pill is-live cc-mini-live-pill">In Call</span>' : ''}
+                </div>
+                <div class="cc-friend-sub ${fr.isGroup ? 'is-group' : ''}">
+                  ${escapeHtml(
+                    fr.isGroup && fr.groupMembers.length > 0 && !isJoinableCall
+                      ? `Members: ${fr.groupMembers.join(', ')}`
+                      : fr.statusText
+                  )}
+                </div>
+                ${fr.activityGame ? `<span class="cc-game-pill">🎮 ${escapeHtml(fr.activityGame)}</span>` : ''}
+              </div>
+              ${fr.unread ? '<span class="cc-unread-dot"></span>' : ''}
+            </div>
+            <div class="cc-friend-actions">
+              ${
+                isConnected
+                  ? `<button type="button" class="cc-btn cc-btn-danger" data-cc-action="disconnect">Leave</button>`
+                  : `<button type="button" class="cc-btn ${isJoinableCall ? 'cc-btn-answer' : 'cc-btn-primary'}" data-cc-call-btn="${escapeAttr(fr.id)}">${isJoinableCall ? 'Join Call' : 'Call'}</button>`
+              }
+              <button type="button" class="cc-btn" data-cc-open-dm="${escapeAttr(fr.id)}">Chat</button>
+              ${
+                fr.isGroup
+                  ? `<button type="button" class="cc-btn" data-cc-members-btn="${escapeAttr(fr.id)}">Members</button>`
+                  : `<button type="button" class="cc-btn" data-cc-ping-btn="${escapeAttr(fr.id)}">Ping</button>`
+              }
+            </div>
+          </div>
+        `;
+          })
+          .join('')}
+      </div>
+    `;
+  }
+
+  private renderServersTab(snap: DomBridgeSnapshot): string {
+    const selected =
+      snap.servers.find((s) => s.id === this.selectedGuildId) || snap.servers[0];
+    const guildVcs = selected
+      ? snap.voiceChannels.filter((vc) => vc.guildId === selected.id)
+      : [];
+
+    return `
+      <div class="cc-servers-grid">
+        <div class="cc-servers-list" data-cc-scroll-key="srv-list">
+          <div class="cc-section-title">Your Servers (${snap.servers.length})</div>
+          ${
+            snap.servers.length > 0
+              ? snap.servers
+                  .map(
+                    (srv) => `
+            <button type="button"
+                    class="cc-server-tile ${selected?.id === srv.id ? 'is-selected' : ''}"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="srv-${escapeAttr(srv.id)}"
+                    data-cc-select-srv="${escapeAttr(srv.id)}">
+              <div class="cc-srv-badge is-lg" style="background:${escapeAttr(srv.color)}">
+                ${srv.iconUrl ? `<img src="${escapeAttr(srv.iconUrl)}" alt="" />` : escapeHtml(srv.short)}
+              </div>
+              <div class="cc-server-info">
+                <div class="cc-server-name">${escapeHtml(srv.name)}</div>
+                <div class="cc-server-sub">${srv.active ? 'Loaded' : 'Select to inspect'}${srv.unread ? ' • Unread' : ''}</div>
+              </div>
+            </button>
+          `
+                  )
+                  .join('')
+              : `
+            <div class="cc-empty-card">
+              <div class="cc-h3">No servers detected yet</div>
+              <p class="cc-body-text">Discord may still be loading your server sidebar. Open Classic UI or refresh the bridge.</p>
+              <div class="cc-server-chips">
+                <button type="button" class="cc-btn cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="srv-sync-classic" data-cc-action="classic-ui">Open Classic UI</button>
+              </div>
+            </div>
+          `
+          }
+        </div>
+
+        <div class="cc-server-inspector cc-card" data-cc-scroll-key="srv-inspector">
+          <div class="cc-inspector-head">
+            <div>
+              <h2 class="cc-h2">${escapeHtml(selected?.name || snap.activeServerName)}</h2>
+              <div class="cc-muted-text">#${escapeHtml(snap.activeChannelName)}</div>
+            </div>
+            <div class="cc-dock-actions-inline">
+              <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="srv-mark-read" data-cc-action="mark-read">
+                ✓ Mark Read
+              </button>
+              <button type="button" class="cc-btn cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="srv-reply-top" data-cc-action="open-osk">
+                Reply with Controller Keyboard
+              </button>
+            </div>
+          </div>
+
+          <div class="cc-section-title">Voice Channels</div>
+          <div class="cc-vc-list is-compact" data-cc-scroll-key="srv-vc-list">
+            ${
+              guildVcs.length > 0
+                ? guildVcs
+                    .map(
+                      (vc) => `
+                  <div class="cc-vc-row">
+                    <button type="button"
+                            class="cc-vc-card ${vc.joined ? 'is-joined' : ''}"
+                            data-cc-focusable="true"
+                            data-cc-focus-key="srv-vc-${escapeAttr(vc.id)}"
+                            data-cc-join-vc="${escapeAttr(vc.id)}"
+                            data-cc-join-guild="${escapeAttr(vc.guildId)}"
+                            data-cc-vc-joined="${vc.joined ? 'true' : 'false'}">
+                      <div class="cc-vc-left">
+                        <div class="cc-vc-info">
+                          <div class="cc-vc-title">${escapeHtml(vc.name)}${vc.pinned ? ' ★' : ''}</div>
+                          ${
+                            vc.members.length > 0
+                              ? `<div class="cc-vc-members">${escapeHtml(vc.members.map((m) => m.name).join(', '))}</div>`
+                              : ''
+                          }
+                        </div>
+                      </div>
+                      <div class="cc-vc-right">
+                        ${
+                          vc.members.length > 0
+                            ? `
+                          <div class="cc-vc-avatars">
+                            ${vc.members
+                              .slice(0, 3)
+                              .map(
+                                (m) => `<span class="cc-vc-mini-avatar" style="background:${escapeAttr(m.color)}">${m.avatarUrl ? `<img src="${escapeAttr(m.avatarUrl)}" alt="" />` : escapeHtml(m.initials)}</span>`
+                              )
+                              .join('')}
+                          </div>
+                        `
+                            : ''
+                        }
+                        <span class="cc-join-pill ${vc.joined ? 'is-leave' : ''}">${vc.joined ? 'Connected • Leave' : `Join (${vc.members.length})`}</span>
+                      </div>
+                    </button>
+                    <button type="button"
+                            class="cc-btn cc-btn-sm cc-vc-pin-btn ${vc.pinned ? 'is-pinned' : ''}"
+                            data-cc-focusable="true"
+                            data-cc-focus-key="srv-vc-pin-${escapeAttr(vc.id)}"
+                            data-cc-pin-vc="${escapeAttr(vc.id)}"
+                            title="${vc.pinned ? 'Unpin Room' : 'Pin Room to Top'}">
+                      ${vc.pinned ? '★' : '☆'}
+                    </button>
+                  </div>
+                `
+                    )
+                    .join('')
+                : '<div class="cc-empty-inline">Select this server tile to load its voice channels.</div>'
+            }
+          </div>
+
+          <div class="cc-section-title">Text Channels</div>
+          ${
+            snap.textChannels.length > 0
+              ? `
+            <div class="cc-channel-pills">
+              ${snap.textChannels
+                .map(
+                  (ch) => `
+                <button type="button"
+                        class="cc-channel-pill ${ch.active ? 'is-active' : ''}"
+                        data-cc-focusable="true"
+                        data-cc-focus-key="srv-ch-${escapeAttr(ch.id)}"
+                        data-cc-select-channel="${escapeAttr(ch.id)}"
+                        data-cc-channel-guild="${escapeAttr(ch.guildId)}">
+                  <span># ${escapeHtml(ch.name)}</span>
+                  ${ch.unread ? '<span class="cc-unread-dot"></span>' : ''}
+                </button>
+              `
+                )
+                .join('')}
+            </div>
+          `
+              : '<div class="cc-empty-inline">Select this server tile to load its text channels.</div>'
+          }
+
+          <div class="cc-section-title">Recent Chat (#${escapeHtml(snap.activeChannelName)})</div>
+          ${this.renderChatFeed(
+            snap.messages,
+            'No visible messages in the current text channel.',
+            false
+          )}
+          <button type="button" class="cc-chat-composer" data-cc-focusable="true" data-cc-focus-key="srv-reply-osk" data-cc-action="open-osk">
+            <span class="cc-chat-composer-placeholder">Message #${escapeHtml(snap.activeChannelName)}...</span>
+            <span class="cc-join-pill">✕ Keyboard</span>
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderMusicTab(): string {
+    const sp = this.spotifySnap;
+    const autoUnloadLabel =
+      this.spotifyAutoUnloadMinutes === 0 ? 'Off' : `${this.spotifyAutoUnloadMinutes} min`;
+
+    if (!sp || !sp.active) {
+      return `
+        <div class="cc-card cc-sp-standby">
+          <div class="cc-sp-standby-top">
+            <div class="cc-sp-brand-pill">
+              <span class="cc-sp-brand-dot" aria-hidden="true">${ICONS.music}</span>
+              <span>Spotify Console Player</span>
+              <span class="cc-sp-ram-tag">0 MB Idle RAM</span>
+            </div>
+            <div class="cc-sp-meta-row">
+              <span class="cc-badge-pill ${this.spotifyNowPlayingToast ? 'is-good' : ''}">
+                Top-Right Song Toast: ${this.spotifyNowPlayingToast ? 'On' : 'Off'}
+              </span>
+              <span class="cc-badge-pill">Auto-Unload Paused: ${autoUnloadLabel}</span>
+            </div>
+          </div>
+
+          <div class="cc-sp-standby-hero">
+            <div class="cc-sp-hero-emblem" aria-hidden="true">${ICONS.music}</div>
+            <div class="cc-sp-hero-copy">
+              <h2 class="cc-sp-hero-title">Listen While You Play</h2>
+              <p class="cc-sp-hero-sub">
+                Spotify stays completely unloaded until you launch it here — keeping startup RAM at 0 MB while gaming. Launch on demand, browse your library with your controller, and unload anytime to reclaim every megabyte.
+              </p>
+              <div class="cc-sp-standby-actions">
+                <button type="button" class="cc-btn cc-sp-launch-btn" data-cc-focusable="true" data-cc-focus-key="sp-launch" data-cc-action="sp-launch">
+                  ▶ Launch Spotify Player
+                </button>
+                <button type="button" class="cc-btn cc-sp-secondary-btn" data-cc-focusable="true" data-cc-focus-key="sp-open-settings" data-cc-tab="settings">
+                  Toast &amp; RAM Settings
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="cc-sp-standby-features">
+            <div class="cc-sp-feature-tile">
+              <div class="cc-sp-feature-title">Zero Startup Overhead</div>
+              <div class="cc-sp-feature-sub">Lazy WebView spawns only on demand and auto-unloads when paused.</div>
+            </div>
+            <div class="cc-sp-feature-tile">
+              <div class="cc-sp-feature-title">Top-Right Song Toast</div>
+              <div class="cc-sp-feature-sub">Click-through album art &amp; track popup over fullscreen games.</div>
+            </div>
+            <div class="cc-sp-feature-tile">
+              <div class="cc-sp-feature-title">10-Foot Controller Deck</div>
+              <div class="cc-sp-feature-sub">D-pad transport, playlist browsing, OSK search, and volume mix.</div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (sp.needsLogin) {
+      return `
+        <div class="cc-card cc-sp-standby">
+          <div class="cc-sp-standby-top">
+            <div class="cc-sp-brand-pill">
+              <span class="cc-sp-brand-dot" aria-hidden="true">${ICONS.music}</span>
+              <span>Spotify Account Required</span>
+            </div>
+            <div class="cc-sp-meta-row">
+              <span class="cc-badge-pill">Session Cookies Saved Automatically</span>
+            </div>
+          </div>
+
+          <div class="cc-sp-standby-hero">
+            <div class="cc-sp-hero-emblem" aria-hidden="true">${ICONS.music}</div>
+            <div class="cc-sp-hero-copy">
+              <h2 class="cc-sp-hero-title">Sign in to Spotify</h2>
+              <p class="cc-sp-hero-sub">
+                Open the Spotify login window once to sign in. Cookies are remembered automatically, and Spotify runs hidden cleanly in the background afterward.
+              </p>
+              <div class="cc-sp-standby-actions">
+                <button type="button" class="cc-btn cc-sp-launch-btn" data-cc-focusable="true" data-cc-focus-key="sp-open-classic" data-cc-action="sp-open-classic">
+                  Open Spotify Sign-In Window
+                </button>
+                <button type="button" class="cc-btn cc-btn-danger cc-sp-secondary-btn" data-cc-focusable="true" data-cc-focus-key="sp-unload" data-cc-action="sp-unload">
+                  Unload Spotify (0 MB)
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="cc-sp-standby-features">
+            <div class="cc-sp-feature-tile">
+              <div class="cc-sp-feature-title">One-Time Login</div>
+              <div class="cc-sp-feature-sub">Sign in via Classic Spotify once; future launches stay in the Console HUD.</div>
+            </div>
+            <div class="cc-sp-feature-tile">
+              <div class="cc-sp-feature-title">Automatic Handoff</div>
+              <div class="cc-sp-feature-sub">As soon as sign-in finishes, CouchCord returns to your Console Music deck.</div>
+            </div>
+            <div class="cc-sp-feature-tile">
+              <div class="cc-sp-feature-title">Instant 0 MB Unload</div>
+              <div class="cc-sp-feature-sub">Close the WebView anytime without affecting Discord voice or games.</div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (!sp.authenticated) {
+      return `
+        <div class="cc-card cc-sp-standby">
+          <div class="cc-sp-standby-top">
+            <div class="cc-sp-brand-pill">
+              <span class="cc-sp-brand-dot" aria-hidden="true">${ICONS.music}</span>
+              <span>Starting Spotify</span>
+            </div>
+            <div class="cc-sp-meta-row">
+              <span class="cc-badge-pill is-good">Loading Web Player...</span>
+            </div>
+          </div>
+
+          <div class="cc-sp-standby-hero">
+            <div class="cc-sp-hero-emblem cc-sp-pulse" aria-hidden="true">${ICONS.music}</div>
+            <div class="cc-sp-hero-copy">
+              <h2 class="cc-sp-hero-title">Connecting to Spotify...</h2>
+              <p class="cc-sp-hero-sub">
+                Syncing your Home shelves, playlists, stations, and playback state. Your Console Music deck will appear automatically in a moment.
+              </p>
+              <div class="cc-sp-standby-actions">
+                <button type="button" class="cc-btn cc-sp-launch-btn" data-cc-focusable="true" data-cc-focus-key="sp-open-classic" data-cc-action="sp-open-classic">
+                  Open Classic Spotify
+                </button>
+                <button type="button" class="cc-btn cc-btn-danger cc-sp-secondary-btn" data-cc-focusable="true" data-cc-focus-key="sp-unload" data-cc-action="sp-unload">
+                  Cancel &amp; Unload (0 MB)
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="cc-sp-standby-features">
+            <div class="cc-sp-feature-tile">
+              <div class="cc-sp-feature-title">L2 / R2 Sub-Views</div>
+              <div class="cc-sp-feature-sub">Cycle Home, Library, Liked Songs, Queue, and Search instantly.</div>
+            </div>
+            <div class="cc-sp-feature-tile">
+              <div class="cc-sp-feature-title">Auto-Syncing Library</div>
+              <div class="cc-sp-feature-sub">No need to open Classic UI—everything loads right here.</div>
+            </div>
+            <div class="cc-sp-feature-tile">
+              <div class="cc-sp-feature-title">Top-Right Song Toast</div>
+              <div class="cc-sp-feature-sub">Track changes pop up cleanly over fullscreen games.</div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    const vol = Math.max(0, Math.min(100, sp.volume ?? 100));
+    const prog = Math.max(0, Math.min(100, sp.progressPct ?? 0));
+    const repeatLabel =
+      sp.repeatMode === 'track' ? 'Repeat 1' : sp.repeatMode === 'context' ? 'Repeat All' : 'Repeat Off';
+    const view = sp.activeView || 'home';
+    const filteredCollections =
+      this.spotifyFilter === 'all'
+        ? sp.collections
+        : sp.collections.filter((c) => c.kind === this.spotifyFilter);
+    const hasCollectionFilters =
+      (view === 'home' || view === 'playlists' || view === 'search') && sp.collections.length > 0;
+    const lyricsLines = sp.lyricsLines || [];
+
+    return `
+      <div class="cc-music-grid cc-sp-tv-shell">
+        <div class="cc-music-left">
+          <section class="cc-card cc-sp-deck" data-cc-scroll-key="sp-deck">
+            <div class="cc-sp-deck-top">
+              <div class="cc-sp-status-pill">
+                <span class="cc-sp-brand-dot" aria-hidden="true">${ICONS.music}</span>
+                ${
+                  sp.isPlaying
+                    ? '<span class="cc-sp-eq" aria-hidden="true"><i></i><i></i><i></i></span><span>Playing</span>'
+                    : '<span>Spotify TV</span>'
+                }
+              </div>
+              <div class="cc-sys-row-actions">
+                <button type="button" class="cc-btn cc-btn-sm ${view === 'lyrics' ? 'cc-btn-active-green' : ''}" data-cc-focusable="true" data-cc-focus-key="sp-view-lyrics" data-cc-sp-view="lyrics">
+                  Lyrics
+                </button>
+                <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="sp-open-classic" data-cc-action="sp-open-classic">
+                  Classic
+                </button>
+                <button type="button" class="cc-btn cc-btn-sm cc-btn-danger" data-cc-focusable="true" data-cc-focus-key="sp-unload" data-cc-action="sp-unload">
+                  Unload
+                </button>
+              </div>
+            </div>
+
+            <div class="cc-sp-tv-stage">
+              <div class="cc-sp-cover ${sp.isPlaying ? 'is-playing' : ''}">
+                <span class="cc-sp-tile-fallback">♪</span>
+                ${sp.coverUrl ? `<img src="${escapeAttr(sp.coverUrl)}" alt="" />` : ''}
+              </div>
+              <div class="cc-sp-tv-meta-row">
+                <div class="cc-sp-track-meta">
+                  <div class="cc-sp-track-title">${escapeHtml(sp.trackTitle || 'No track playing')}</div>
+                  <div class="cc-sp-track-artist">${escapeHtml(sp.artistName || 'Choose music on the right')}</div>
+                  ${
+                    sp.albumName &&
+                    sp.albumName.trim().toLowerCase() !== (sp.artistName || '').trim().toLowerCase() &&
+                    sp.albumName.trim().toLowerCase() !== (sp.trackTitle || '').trim().toLowerCase()
+                      ? `<div class="cc-sp-track-album">${escapeHtml(sp.albumName)}</div>`
+                      : ''
+                  }
+                </div>
+                <button type="button"
+                        class="cc-btn cc-btn-sm cc-sp-like-btn ${sp.isLiked ? 'is-liked' : ''}"
+                        data-cc-focusable="true"
+                        data-cc-focus-key="sp-like"
+                        data-cc-sp-cmd="toggle-like"
+                        aria-label="${sp.isLiked ? 'Remove from Liked Songs' : 'Save to Liked Songs'}">
+                  ${sp.isLiked ? '♥' : '♡'}
+                </button>
+              </div>
+            </div>
+
+            <div class="cc-sp-progress-wrap" data-cc-focusable="true" data-cc-focus-key="sp-seek-row" data-cc-spotify-seek="true" title="D-Pad Left / Right to seek">
+              <div class="cc-telemetry-bar cc-sp-seek-bar"><div class="cc-telemetry-fill cc-sp-fill" style="width:${prog}%"></div></div>
+              <div class="cc-sp-time-row">
+                <span class="cc-sp-elapsed">${escapeHtml(sp.elapsedText || '0:00')}</span>
+                <span class="cc-sp-seek-hint">◀ / ▶ Seek</span>
+                <span class="cc-sp-duration">${escapeHtml(sp.durationText || '0:00')}</span>
+              </div>
+            </div>
+
+            <div class="cc-sp-transport">
+              <button type="button" class="cc-btn cc-sp-icon-btn ${sp.shuffle ? 'is-on' : ''}" data-cc-focusable="true" data-cc-focus-key="sp-shuffle" data-cc-sp-cmd="shuffle" title="Shuffle">🔀</button>
+              <button type="button" class="cc-btn cc-sp-icon-btn" data-cc-focusable="true" data-cc-focus-key="sp-prev" data-cc-sp-cmd="prev" title="Previous">⏮</button>
+              <button type="button" class="cc-btn cc-sp-play-btn" data-cc-focusable="true" data-cc-focus-key="sp-play" data-cc-sp-cmd="toggle-play" title="${sp.isPlaying ? 'Pause' : 'Play'}">
+                ${sp.isPlaying ? '⏸' : '▶'}
+              </button>
+              <button type="button" class="cc-btn cc-sp-icon-btn" data-cc-focusable="true" data-cc-focus-key="sp-next" data-cc-sp-cmd="next" title="Next">⏭</button>
+              <button type="button" class="cc-btn cc-sp-icon-btn ${sp.repeatMode !== 'off' ? 'is-on' : ''}" data-cc-focusable="true" data-cc-focus-key="sp-repeat" data-cc-sp-cmd="repeat" title="${repeatLabel}">
+                ${sp.repeatMode === 'track' ? '🔂' : '🔁'}
+              </button>
+            </div>
+
+            <div class="cc-setting-row cc-sp-vol-row" data-cc-focusable="true" data-cc-focus-key="sp-vol-row" data-cc-spotify-vol="true">
+              <div class="cc-sp-vol-head">
+                <span class="cc-sp-vol-label">🔊 Volume</span>
+                <div class="cc-telemetry-bar cc-sp-vol-bar">
+                  <div class="cc-telemetry-fill cc-sp-fill" style="width:${vol}%"></div>
+                </div>
+                <div class="cc-slider-controls">
+                  <button type="button" class="cc-mini-btn" data-cc-action="sp-vol-down" aria-label="Spotify Volume Down">−</button>
+                  <span class="cc-slider-pill cc-sp-vol-pct">${vol}%</span>
+                  <button type="button" class="cc-mini-btn" data-cc-action="sp-vol-up" aria-label="Spotify Volume Up">+</button>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <div class="cc-music-right">
+          <section class="cc-card cc-sp-browser">
+            <div class="cc-sp-view-bar">
+              <button type="button" class="cc-bumper-btn" data-cc-action="sp-view-prev" title="Previous Music View (L2)">L2</button>
+              <div class="cc-sp-view-pills">
+                <button type="button" class="cc-btn cc-btn-sm ${view === 'home' ? 'cc-btn-active-green' : ''}" data-cc-focusable="true" data-cc-focus-key="sp-view-home" data-cc-sp-view="home">Home</button>
+                <button type="button" class="cc-btn cc-btn-sm ${view === 'playlists' ? 'cc-btn-active-green' : ''}" data-cc-focusable="true" data-cc-focus-key="sp-view-playlists" data-cc-sp-view="playlists">Library</button>
+                <button type="button" class="cc-btn cc-btn-sm ${view === 'liked' ? 'cc-btn-active-green' : ''}" data-cc-focusable="true" data-cc-focus-key="sp-view-liked" data-cc-sp-view="liked">♥ Liked</button>
+                <button type="button" class="cc-btn cc-btn-sm ${view === 'queue' ? 'cc-btn-active-green' : ''}" data-cc-focusable="true" data-cc-focus-key="sp-view-queue" data-cc-sp-view="queue">Up Next</button>
+                <button type="button" class="cc-btn cc-btn-sm ${view === 'search' ? 'cc-btn-active-green' : ''}" data-cc-focusable="true" data-cc-focus-key="sp-search-osk" data-cc-action="sp-search-osk">Search</button>
+              </div>
+              <button type="button" class="cc-bumper-btn" data-cc-action="sp-view-next" title="Next Music View (R2)">R2</button>
+              <button type="button" class="cc-btn cc-btn-sm cc-sp-sync-btn" data-cc-focusable="true" data-cc-focus-key="sp-sync" data-cc-sp-cmd="sync" title="Refresh Spotify View">↻</button>
+            </div>
+
+            ${
+              view === 'search'
+                ? `
+              <div class="cc-sp-search-box">
+                <button type="button" class="cc-chat-composer cc-sp-search-trigger" data-cc-focusable="true" data-cc-focus-key="sp-search-bar" data-cc-action="sp-search-osk">
+                  <span class="cc-chat-composer-placeholder">${sp.searchQuery ? escapeHtml(sp.searchQuery) : 'What do you want to listen to?'}</span>
+                  <span class="cc-join-pill cc-sp-kbd-pill">✕ Keyboard</span>
+                </button>
+                ${
+                  this.spotifyRecentSearches.length > 0
+                    ? `
+                  <div class="cc-sp-filter-row cc-sp-recent-row">
+                    ${this.spotifyRecentSearches
+                      .map(
+                        (q, idx) => `
+                      <button type="button" class="cc-channel-pill cc-sp-chip" data-cc-focusable="true" data-cc-focus-key="sp-rec-${idx}" data-cc-sp-recent="${escapeAttr(q)}">
+                        🕒 ${escapeHtml(q)}
+                      </button>
+                    `
+                      )
+                      .join('')}
+                  </div>
+                `
+                    : ''
+                }
+              </div>
+            `
+                : ''
+            }
+
+            ${
+              view === 'lyrics'
+                ? `
+              <div class="cc-sp-section-heading cc-sp-mt-md">Lyrics ${sp.trackTitle ? `• ${escapeHtml(sp.trackTitle)}` : ''}</div>
+              <div class="cc-sys-list cc-sp-lyrics" data-cc-scroll-key="sp-lyrics">
+                ${
+                  lyricsLines.length > 0
+                    ? lyricsLines
+                        .map((line, idx) => {
+                          const activeIdx = sp.activeLyricIndex ?? null;
+                          const cls =
+                            activeIdx !== null && idx === activeIdx
+                              ? 'is-active'
+                              : activeIdx !== null && idx < activeIdx
+                              ? 'is-passed'
+                              : '';
+                          return `<div class="cc-sp-lyric-line ${cls}" data-cc-lyric-idx="${idx}">${escapeHtml(line)}</div>`;
+                        })
+                        .join('')
+                    : '<div class="cc-empty-inline">No lyrics available for the current track, or start playing a song to load lyrics.</div>'
+                }
+              </div>
+            `
+                : `
+              ${
+                sp.tracks.length > 0
+                  ? `
+                <div class="cc-sp-subhead cc-sp-mt-sm">
+                  <div class="cc-sp-section-heading">
+                    ${
+                      view === 'queue'
+                        ? `Up Next (${sp.tracks.length})`
+                        : sp.activeCollectionTitle
+                        ? `${escapeHtml(sp.activeCollectionTitle)}`
+                        : `Tracks (${sp.tracks.length})`
+                    }
+                  </div>
+                  ${
+                    view !== 'queue'
+                      ? '<button type="button" class="cc-btn cc-btn-sm cc-sp-green-pill" data-cc-focusable="true" data-cc-focus-key="sp-play-context" data-cc-sp-cmd="play-context">▶ Play All</button>'
+                      : ''
+                  }
+                </div>
+                <div class="cc-sys-list cc-sp-track-table ${sp.collections.length === 0 ? 'is-expanded' : 'cc-sp-tracks'}" data-cc-scroll-key="sp-tracks">
+                  ${sp.tracks
+                    .map(
+                      (tr, idx) => `
+                    <button type="button"
+                            class="cc-sp-track-row ${tr.isPlaying ? 'is-active' : ''}"
+                            data-cc-focusable="true"
+                            data-cc-focus-key="sp-tr-${idx}"
+                            data-cc-sp-track="${idx}">
+                      <span class="cc-sp-tr-num">${tr.isPlaying ? '<span class="cc-sp-eq" aria-hidden="true"><i></i><i></i><i></i></span>' : idx + 1}</span>
+                      <div class="cc-sp-row-thumb"><span class="cc-sp-tile-fallback">♪</span>${tr.coverUrl ? `<img src="${escapeAttr(tr.coverUrl)}" alt="" />` : ''}</div>
+                      <div class="cc-sys-meta cc-text-left">
+                        <div class="cc-sys-title">${escapeHtml(tr.title)}</div>
+                        <div class="cc-sys-sub">${escapeHtml(tr.artist || tr.album || 'Spotify')}</div>
+                      </div>
+                      <span class="cc-sp-tr-dur">${escapeHtml(tr.duration || (tr.isPlaying ? 'Now' : ''))}</span>
+                    </button>
+                  `
+                    )
+                    .join('')}
+                </div>
+              `
+                  : ''
+              }
+
+              ${
+                hasCollectionFilters
+                  ? `
+                <div class="cc-sp-subhead cc-sp-mt-sm">
+                  <div class="cc-sp-section-heading">
+                    ${view === 'home' ? 'Jump Back In' : view === 'search' ? 'Browse Results' : 'Your Library'}
+                  </div>
+                  <div class="cc-sp-filter-row cc-sp-mb-0">
+                    ${(
+                      [
+                        ['all', 'All'],
+                        ['playlist', 'Playlists'],
+                        ['album', 'Albums'],
+                        ['station', 'Stations'],
+                        ['artist', 'Artists']
+                      ] as const
+                    )
+                      .map(
+                        ([fKey, fLabel]) => `
+                      <button type="button"
+                              class="cc-channel-pill cc-sp-chip ${this.spotifyFilter === fKey ? 'is-active' : ''}"
+                              data-cc-focusable="true"
+                              data-cc-focus-key="sp-filt-${fKey}"
+                              data-cc-sp-filter="${fKey}">
+                        ${fLabel}
+                      </button>
+                    `
+                      )
+                      .join('')}
+                  </div>
+                </div>
+                <div class="cc-sp-card-grid ${sp.tracks.length === 0 ? 'is-expanded' : 'cc-sp-collections'}" data-cc-scroll-key="sp-collections">
+                  ${
+                    filteredCollections.length > 0
+                      ? filteredCollections
+                          .map(
+                            (col, idx) => `
+                        <button type="button"
+                                class="cc-sp-card-tile ${col.isActive ? 'is-active' : ''}"
+                                data-cc-focusable="true"
+                                data-cc-focus-key="sp-col-${idx}"
+                                data-cc-sp-collection="${escapeAttr(col.href)}">
+                          <div class="cc-sp-tile-art">
+                            <span class="cc-sp-tile-fallback">♪</span>
+                            ${col.coverUrl ? `<img src="${escapeAttr(col.coverUrl)}" alt="" />` : ''}
+                            <span class="cc-sp-tile-play" aria-hidden="true">▶</span>
+                          </div>
+                          <div class="cc-sp-tile-title">${escapeHtml(col.title)}</div>
+                          <div class="cc-sp-tile-sub">${escapeHtml(col.subtitle)}</div>
+                        </button>
+                      `
+                          )
+                          .join('')
+                      : '<div class="cc-empty-inline">No items match this filter. Select All or switch views with L2 / R2.</div>'
+                  }
+                </div>
+              `
+                  : sp.tracks.length === 0
+                  ? '<div class="cc-empty-inline cc-sp-mt-lg">Use L2 / R2 to switch between Home, Library, Liked Songs, Up Next, and Search — or press ↻ Sync.</div>'
+                  : ''
+              }
+            `
+            }
+          </section>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderSystemTab(): string {
+    const sys = this.systemSnap;
+    const activeGame = this.getActiveGame();
+    const fgApp = activeGame || sys?.apps[0] || null;
+    const prefOutId = sys?.preferredAudioOutputId ?? this.preferredAudioOutputId;
+    const prefInId = sys?.preferredAudioInputId ?? this.preferredAudioInputId;
+    const audioDisplaced = this.isPreferredAudioDisplaced();
+    const prefOutName = this.getPreferredAudioOutputName();
+
+    const netLabel = sys?.ethernetConnected
+      ? 'Wired Ethernet Connected'
+      : sys?.wifiConnectedSsid
+      ? `Wi-Fi Connected (${sys.wifiConnectedSsid})`
+      : sys?.wifiEnabled
+      ? 'Wi-Fi Enabled (Disconnected)'
+      : 'Offline (Wi-Fi Off)';
+
+    const cpuPct = Math.max(0, Math.min(100, sys?.cpuPercent ?? 0));
+    const ramPct = Math.max(0, Math.min(100, sys?.ramPercent ?? 0));
+    const ramUsedGb = ((sys?.ramUsedMb ?? 0) / 1024).toFixed(1);
+    const ramTotalGb = ((sys?.ramTotalMb ?? 0) / 1024).toFixed(1);
+    const hasGpu = typeof sys?.gpuPercent === 'number';
+    const gpuPct = hasGpu ? Math.max(0, Math.min(100, sys?.gpuPercent ?? 0)) : 0;
+    const gpuName = sys?.gpuName || 'Graphics Adapter';
+    const gpuVram =
+      typeof sys?.gpuVramUsedMb === 'number' && typeof sys?.gpuVramTotalMb === 'number' && sys.gpuVramTotalMb > 0
+        ? `${(sys.gpuVramUsedMb / 1024).toFixed(1)} / ${(sys.gpuVramTotalMb / 1024).toFixed(1)} GB VRAM`
+        : sys
+        ? gpuName
+        : 'Sampling...';
+    const toneClass = (pct: number) => (pct >= 85 ? 'is-hot' : pct >= 65 ? 'is-warn' : '');
+
+    const disp = sys?.display ?? null;
+    const hdrOn = Boolean(disp?.hdrEnabled ?? disp?.hdr);
+    const hdrSupported = disp?.hdrSupported !== false;
+    const rates = disp?.availableRates ?? disp?.availableRefreshRates;
+    let nextHz = (disp?.refreshHz ?? 60) >= 120 ? 60 : 120;
+    if (rates && rates.length > 1) {
+      const sorted = [...rates].sort((a, b) => a - b);
+      const idx = sorted.indexOf(disp!.refreshHz);
+      nextHz = sorted[(idx + 1) % sorted.length];
+    } else if (disp?.maxRefreshHz && disp.maxRefreshHz > disp.refreshHz) {
+      nextHz = disp.maxRefreshHz;
+    }
+
+    const detectedLaunchers = (sys?.launchers || []).filter((l) => l.installed !== false);
+    const controllers = this.getControllers();
+
+    return `
+      <div class="cc-system-grid">
+        <section class="cc-card cc-telemetry-card">
+          <div class="cc-dock-head">
+            <div>
+              <div class="cc-section-title">PC Performance Monitor</div>
+              <h2 class="cc-h2">${escapeHtml(gpuName)}</h2>
+            </div>
+            <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="sys-refresh" data-cc-action="sys-refresh">
+              Refresh Stats
+            </button>
+          </div>
+          <div class="cc-telemetry-grid">
+            <div class="cc-telemetry-tile" data-cc-telemetry-tile="cpu">
+              <div class="cc-telemetry-head">
+                <span class="cc-telemetry-label">CPU Usage</span>
+                <span class="cc-telemetry-val">${sys ? `${cpuPct}%` : '--'}</span>
+              </div>
+              <div class="cc-telemetry-bar"><div class="cc-telemetry-fill ${toneClass(cpuPct)}" style="width:${cpuPct}%"></div></div>
+              <div class="cc-sys-sub">System processor load</div>
+            </div>
+            <div class="cc-telemetry-tile" data-cc-telemetry-tile="ram">
+              <div class="cc-telemetry-head">
+                <span class="cc-telemetry-label">RAM Usage</span>
+                <span class="cc-telemetry-val">${sys ? `${ramPct}%` : '--'}</span>
+              </div>
+              <div class="cc-telemetry-bar"><div class="cc-telemetry-fill ${toneClass(ramPct)}" style="width:${ramPct}%"></div></div>
+              <div class="cc-sys-sub">${sys?.ramTotalMb ? `${ramUsedGb} / ${ramTotalGb} GB • CouchCord ${sys.ramMb} MB` : `CouchCord ${sys?.ramMb ?? 0} MB`}</div>
+            </div>
+            <div class="cc-telemetry-tile" data-cc-telemetry-tile="gpu">
+              <div class="cc-telemetry-head">
+                <span class="cc-telemetry-label">GPU Usage</span>
+                <span class="cc-telemetry-val">${this.formatGpuTelemetryValue(hasGpu, gpuPct, sys?.gpuTempC)}</span>
+              </div>
+              <div class="cc-telemetry-bar"><div class="cc-telemetry-fill ${toneClass(gpuPct)}" style="width:${gpuPct}%"></div></div>
+              <div class="cc-sys-sub">${escapeHtml(gpuVram)}</div>
+            </div>
+          </div>
+        </section>
+
+        <section class="cc-card cc-games-library-card">
+          <div class="cc-dock-head">
+            <div>
+              <div class="cc-section-title">Installed Games &amp; Switcher (${this.gameLibrary.length})</div>
+              <h2 class="cc-h2">Console Game Library</h2>
+              <div class="cc-sys-sub">Press ✕ to Launch or Resume • Press □ on active games to Close</div>
+            </div>
+            <button type="button"
+                    class="cc-btn cc-btn-sm"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="sys-games-refresh"
+                    data-cc-action="refresh-games">
+              ↻ Scan
+            </button>
+          </div>
+          ${
+            this.gameLibrary.length > 0
+              ? `
+            <div class="cc-games-grid" data-cc-scroll-key="sys-games">
+              ${[...this.gameLibrary]
+                .sort((a, b) => Number(b.isRunning) - Number(a.isRunning))
+                .map((g) => this.renderGameCard(g, 'sys-game', false))
+                .join('')}
+            </div>
+          `
+              : '<div class="cc-empty-inline" style="margin-top:12px;">No installed Steam or Epic games found yet. Press ↻ Scan to check again.</div>'
+          }
+        </section>
+
+        <section class="cc-card">
+          <div class="cc-dock-head">
+            <div>
+              <div class="cc-section-title">Launchers &amp; Running Apps</div>
+              <h2 class="cc-h2">${fgApp ? escapeHtml(fgApp.title) : 'Desktop &amp; Games'}</h2>
+            </div>
+          </div>
+
+          <div class="cc-action-grid" style="margin-top:14px;">
+            <button type="button"
+                    class="cc-btn cc-btn-primary"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="sys-return-game"
+                    data-cc-action="refocus-game"
+                    ${activeGame ? '' : 'disabled'}>
+              ${activeGame ? `🎮 Return to ${escapeHtml(activeGame.title.slice(0, 18))}` : '🎮 Return to Game'}
+            </button>
+            <button type="button" class="cc-btn ${fgApp ? 'cc-btn-danger' : ''}" data-cc-focusable="true" data-cc-focus-key="sys-close-fg" data-cc-action="sys-close-fg" ${fgApp ? `data-cc-close-hwnd="${fgApp.hwnd}" data-cc-close-title="${escapeAttr(fgApp.title)}"` : 'disabled'}>
+              ${fgApp ? `Close ${escapeHtml(fgApp.title.slice(0, 18))}` : 'No App Detected'}
+            </button>
+            <button type="button"
+                    class="cc-btn"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="sys-air-mouse"
+                    data-cc-action="toggle-air-mouse">
+              🖱️ Air Mouse
+            </button>
+            <button type="button"
+                    class="cc-btn cc-btn-danger"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="sys-force-kill"
+                    data-cc-action="force-kill-game">
+              ⚡ Force Kill Frozen Game
+            </button>
+          </div>
+
+          ${
+            detectedLaunchers.length > 0
+              ? `
+            <div class="cc-section-title" style="margin-top:16px;">Game Launchers</div>
+            <div class="cc-launcher-grid">
+              ${detectedLaunchers
+                .map(
+                  (launcher) => `
+                <button type="button"
+                        class="cc-btn cc-btn-sm ${launcher.running ? 'cc-btn-active-green' : ''}"
+                        data-cc-focusable="true"
+                        data-cc-focus-key="sys-launcher-${escapeAttr(launcher.id)}"
+                        data-cc-launcher-id="${escapeAttr(launcher.id)}"
+                        data-cc-launcher-name="${escapeAttr(launcher.name)}">
+                  ${launcher.running ? `↩ ${escapeHtml(launcher.name)}` : `🚀 ${escapeHtml(launcher.name)}`}
+                </button>
+              `
+                )
+                .join('')}
+            </div>
+          `
+              : `
+            <div class="cc-action-grid" style="margin-top:10px;">
+              <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="sys-playnite" data-cc-action="sys-playnite">
+                ${sys?.playniteRunning ? 'Return to Playnite' : 'Launch Playnite Fullscreen'}
+              </button>
+            </div>
+          `
+          }
+
+          <div class="cc-section-title" style="margin-top:18px;">Open Applications (${sys?.apps.length ?? 0})</div>
+          <div class="cc-sys-list" data-cc-scroll-key="sys-apps">
+            ${
+              sys && sys.apps.length > 0
+                ? sys.apps
+                    .map(
+                      (app, idx) => `
+                  <div class="cc-sys-row ${app.isGame ? 'is-active' : ''}">
+                    <div class="cc-sys-meta">
+                      <div class="cc-sys-title">${app.isGame ? '🎮 ' : ''}${escapeHtml(app.title)}</div>
+                      <div class="cc-sys-sub">${escapeHtml(app.exeName)} • PID ${app.pid}</div>
+                    </div>
+                    <div class="cc-sys-row-actions">
+                      <button type="button" class="cc-btn cc-btn-sm cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="sys-app-focus-${idx}" data-cc-focus-hwnd="${app.hwnd}">
+                        Switch
+                      </button>
+                      <button type="button" class="cc-btn cc-btn-sm cc-btn-danger" data-cc-focusable="true" data-cc-focus-key="sys-app-close-${idx}" data-cc-close-hwnd="${app.hwnd}" data-cc-close-title="${escapeAttr(app.title)}">
+                        Close
+                      </button>
+                    </div>
+                  </div>
+                `
+                    )
+                    .join('')
+                : '<div class="cc-empty-inline">Scanning open windows...</div>'
+            }
+          </div>
+        </section>
+
+        <section class="cc-card">
+          <div class="cc-section-title">PC Power Controls</div>
+          <div class="cc-action-grid is-three" style="margin-bottom:18px;">
+            <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="sys-pwr-sleep" data-cc-power="sleep">
+              Sleep PC
+            </button>
+            <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="sys-pwr-restart" data-cc-power="restart">
+              Restart
+            </button>
+            <button type="button" class="cc-btn cc-btn-danger" data-cc-focusable="true" data-cc-focus-key="sys-pwr-shutdown" data-cc-power="shutdown">
+              Shut Down
+            </button>
+          </div>
+
+          <div class="cc-section-title">Audio Output &amp; Microphone</div>
+          ${
+            audioDisplaced
+              ? `
+            <button type="button"
+                    class="cc-btn cc-btn-primary cc-restore-tv-banner"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="sys-restore-tv"
+                    data-cc-action="restore-tv-audio">
+              🔊 Restore TV Audio (${escapeHtml(prefOutName)})
+            </button>
+          `
+              : ''
+          }
+          ${this.renderSystemEndpointSlider('output', 'Master Volume', sys?.defaultOutputVolume ?? 100, Boolean(sys?.defaultOutputMuted))}
+          <div class="cc-sys-list" data-cc-scroll-key="sys-out">
+            ${
+              sys && sys.audioOutputs.length > 0
+                ? sys.audioOutputs
+                    .map((dev, idx) => {
+                      const isPinned = Boolean(prefOutId && prefOutId === dev.id);
+                      return `
+                  <div class="cc-audio-row-wrap">
+                    <button type="button"
+                            class="cc-sys-row ${dev.isDefault ? 'is-active' : ''}"
+                            data-cc-focusable="true"
+                            data-cc-focus-key="sys-out-${idx}"
+                            data-cc-audio-id="${escapeAttr(dev.id)}"
+                            data-cc-audio-name="${escapeAttr(dev.name)}">
+                      <div class="cc-sys-meta cc-text-left">
+                        <div class="cc-sys-title">🔊 ${escapeHtml(dev.name)}</div>
+                        <div class="cc-sys-sub">${isPinned ? '★ Pinned TV Audio' : 'Output Speaker / TV'}</div>
+                      </div>
+                      <span class="cc-badge-pill ${dev.isDefault ? 'is-good' : ''}">${dev.isDefault ? 'Default' : 'Set Output'}</span>
+                    </button>
+                    <button type="button"
+                            class="cc-btn cc-btn-sm cc-pin-audio-btn ${isPinned ? 'cc-btn-active-green' : ''}"
+                            data-cc-focusable="true"
+                            data-cc-focus-key="sys-out-pin-${idx}"
+                            data-cc-pin-audio="output"
+                            data-cc-pin-audio-id="${escapeAttr(dev.id)}"
+                            data-cc-pin-audio-name="${escapeAttr(dev.name)}"
+                            data-cc-pin-active="${isPinned ? 'true' : 'false'}"
+                            title="${isPinned ? 'Unpin TV Audio' : 'Pin as Preferred TV Audio'}">
+                      ${isPinned ? '★ Pinned' : '★ Pin TV'}
+                    </button>
+                  </div>
+                `;
+                    })
+                    .join('')
+                : '<div class="cc-empty-inline">No playback devices detected.</div>'
+            }
+          </div>
+
+          <div class="cc-section-title" style="margin-top:16px;">Microphone Input</div>
+          ${this.renderSystemEndpointSlider('input', 'Mic Gain', sys?.defaultInputVolume ?? 100, Boolean(sys?.defaultInputMuted))}
+          <div class="cc-sys-list" data-cc-scroll-key="sys-in">
+            ${
+              sys && sys.audioInputs.length > 0
+                ? sys.audioInputs
+                    .map((dev, idx) => {
+                      const isPinned = Boolean(prefInId && prefInId === dev.id);
+                      return `
+                  <div class="cc-audio-row-wrap">
+                    <button type="button"
+                            class="cc-sys-row ${dev.isDefault ? 'is-active' : ''}"
+                            data-cc-focusable="true"
+                            data-cc-focus-key="sys-in-${idx}"
+                            data-cc-audio-id="${escapeAttr(dev.id)}"
+                            data-cc-audio-name="${escapeAttr(dev.name)}">
+                      <div class="cc-sys-meta cc-text-left">
+                        <div class="cc-sys-title">🎙️ ${escapeHtml(dev.name)}</div>
+                        <div class="cc-sys-sub">${isPinned ? '★ Pinned Microphone' : 'Recording Microphone'}</div>
+                      </div>
+                      <span class="cc-badge-pill ${dev.isDefault ? 'is-good' : ''}">${dev.isDefault ? 'Default' : 'Set Mic'}</span>
+                    </button>
+                    <button type="button"
+                            class="cc-btn cc-btn-sm cc-pin-audio-btn ${isPinned ? 'cc-btn-active-green' : ''}"
+                            data-cc-focusable="true"
+                            data-cc-focus-key="sys-in-pin-${idx}"
+                            data-cc-pin-audio="input"
+                            data-cc-pin-audio-id="${escapeAttr(dev.id)}"
+                            data-cc-pin-audio-name="${escapeAttr(dev.name)}"
+                            data-cc-pin-active="${isPinned ? 'true' : 'false'}"
+                            title="${isPinned ? 'Unpin Microphone' : 'Pin as Preferred Microphone'}">
+                      ${isPinned ? '★ Pinned' : '★ Pin Mic'}
+                    </button>
+                  </div>
+                `;
+                    })
+                    .join('')
+                : '<div class="cc-empty-inline">No microphones detected.</div>'
+            }
+          </div>
+        </section>
+
+        <section class="cc-card">
+          <div class="cc-section-title">Per-App Audio Mixer &amp; Game/Chat Balance</div>
+          ${this.renderGameChatBalanceSlider('sys-game-chat-mix', false)}
+          ${this.renderAppAudioMixer(sys?.appAudioSessions)}
+        </section>
+
+        <section class="cc-card">
+          <div class="cc-dock-head">
+            <div>
+              <div class="cc-section-title">Bluetooth &amp; Controllers</div>
+              <div class="cc-badge-pill ${sys?.bluetoothEnabled ? 'is-good' : 'is-warn'}">
+                ${sys?.bluetoothEnabled ? 'Bluetooth Radio On' : 'Bluetooth Radio Off'}
+              </div>
+            </div>
+            <div class="cc-sys-row-actions">
+              <button type="button" class="cc-btn cc-btn-sm ${sys?.bluetoothEnabled ? 'cc-btn-active-green' : ''}" data-cc-focusable="true" data-cc-focus-key="sys-bt-radio" data-cc-action="sys-bt-radio" data-cc-bt-next="${sys?.bluetoothEnabled ? 'false' : 'true'}">
+                ${sys?.bluetoothEnabled ? 'Turn Off' : 'Turn On'}
+              </button>
+              <button type="button" class="cc-btn cc-btn-sm cc-btn-danger" data-cc-focusable="true" data-cc-focus-key="sys-bt-disc-pad" data-cc-action="sys-bt-disc-pad">
+                Disconnect Pad
+              </button>
+            </div>
+          </div>
+
+          ${
+            controllers.length > 0
+              ? `
+            <div class="cc-ctrl-battery-strip">
+              ${controllers
+                .map((ctrl) => {
+                  const hasPct = typeof ctrl.percent === 'number';
+                  const isLow = hasPct && (ctrl.percent as number) <= 15 && !ctrl.charging;
+                  const pctText = hasPct
+                    ? `${Math.round(ctrl.percent as number)}%`
+                    : escapeHtml(ctrl.levelLabel || (ctrl.wired ? 'Wired' : 'Connected'));
+                  return `
+                <span class="cc-badge-pill ${isLow ? 'is-warn' : 'is-good'}">
+                  🎮 ${escapeHtml(ctrl.name || 'Controller')} • ${ctrl.charging ? '⚡' : '🔋'} ${pctText}${ctrl.charging ? ' (Charging)' : ''}
+                </span>
+              `;
+                })
+                .join('')}
+            </div>
+          `
+              : ''
+          }
+
+          <div class="cc-sys-list" style="margin-top:14px;" data-cc-scroll-key="sys-bt">
+            ${
+              sys && sys.bluetoothDevices.length > 0
+                ? sys.bluetoothDevices
+                    .map(
+                      (bt, idx) => `
+                  <div class="cc-sys-row ${bt.connected ? 'is-active' : ''}">
+                    <div class="cc-sys-meta">
+                      <div class="cc-sys-title">${escapeHtml(bt.name)}</div>
+                      <div class="cc-sys-sub">${escapeHtml(bt.category)} • ${bt.connected ? 'Connected' : 'Paired'}</div>
+                    </div>
+                    <button type="button"
+                            class="cc-btn cc-btn-sm ${bt.connected ? 'cc-btn-danger' : 'cc-btn-primary'}"
+                            data-cc-focusable="true"
+                            data-cc-focus-key="sys-bt-dev-${idx}"
+                            data-cc-bt-id="${escapeAttr(bt.id)}"
+                            data-cc-bt-connect="${bt.connected ? 'false' : 'true'}"
+                            data-cc-bt-name="${escapeAttr(bt.name)}">
+                      ${bt.connected ? 'Disconnect' : 'Connect'}
+                    </button>
+                  </div>
+                `
+                    )
+                    .join('')
+                : '<div class="cc-empty-inline">No paired Bluetooth devices found.</div>'
+            }
+          </div>
+        </section>
+
+        <section class="cc-card cc-display-card">
+          <div class="cc-dock-head">
+            <div>
+              <div class="cc-section-title">TV &amp; Display</div>
+              <h2 class="cc-h2">${disp ? `${disp.width}×${disp.height} @ ${disp.refreshHz} Hz` : 'Primary Display'}</h2>
+            </div>
+            ${
+              disp
+                ? `
+              <span class="cc-badge-pill ${hdrOn ? 'is-good' : ''}">
+                HDR ${hdrOn ? 'On' : 'Off'}
+              </span>
+            `
+                : ''
+            }
+          </div>
+          ${
+            disp
+              ? `
+            <div class="cc-display-summary">
+              <span class="cc-badge-pill">${disp.width}×${disp.height} @ ${disp.refreshHz} Hz</span>
+              <span class="cc-badge-pill">Scale ${disp.scalePercent}%</span>
+              <span class="cc-badge-pill ${hdrOn ? 'is-good' : ''}">HDR ${hdrOn ? 'Enabled' : 'Disabled'}</span>
+            </div>
+            <div class="cc-action-grid" style="margin-top:14px;">
+              <button type="button"
+                      class="cc-btn ${hdrOn ? 'cc-btn-active-green' : ''}"
+                      data-cc-focusable="true"
+                      data-cc-focus-key="sys-disp-hdr"
+                      data-cc-action="sys-disp-hdr"
+                      data-cc-hdr-next="${hdrOn ? 'false' : 'true'}"
+                      ${hdrSupported ? '' : 'disabled'}>
+                ${hdrSupported ? `HDR: ${hdrOn ? 'On' : 'Off'}` : 'HDR: Not Supported'}
+              </button>
+              <button type="button"
+                      class="cc-btn"
+                      data-cc-focusable="true"
+                      data-cc-focus-key="sys-disp-hz"
+                      data-cc-disp-mode="${disp.width}:${disp.height}:${nextHz}">
+                Switch to ${nextHz} Hz
+              </button>
+            </div>
+            <div class="cc-section-title" style="margin-top:14px;">Safe Resolution Presets</div>
+            <div class="cc-display-presets">
+              ${(
+                [
+                  ['1080p', 1920, 1080],
+                  ['1440p', 2560, 1440],
+                  ['4K', 3840, 2160]
+                ] as const
+              )
+                .map(([label, w, h]) => {
+                  const isCurrent = disp.width === w && disp.height === h;
+                  return `
+                <button type="button"
+                        class="cc-btn cc-btn-sm ${isCurrent ? 'cc-btn-active-green' : ''}"
+                        data-cc-focusable="true"
+                        data-cc-focus-key="sys-disp-${label}"
+                        data-cc-disp-mode="${w}:${h}:${disp.refreshHz || 60}">
+                  ${label}
+                </button>
+              `;
+                })
+                .join('')}
+            </div>
+          `
+              : '<div class="cc-empty-inline">Reading active TV / monitor display mode...</div>'
+          }
+        </section>
+
+        <section class="cc-card">
+          <div class="cc-dock-head">
+            <div>
+              <div class="cc-section-title">Internet &amp; Wi-Fi</div>
+              <div class="cc-badge-pill ${sys?.ethernetConnected || sys?.wifiConnectedSsid ? 'is-good' : 'is-warn'}">
+                ${escapeHtml(netLabel)}
+              </div>
+            </div>
+            <button type="button" class="cc-btn cc-btn-sm ${sys?.wifiEnabled ? 'cc-btn-active-green' : ''}" data-cc-focusable="true" data-cc-focus-key="sys-wifi-toggle" data-cc-action="sys-wifi-toggle" data-cc-wifi-next="${sys?.wifiEnabled ? 'false' : 'true'}">
+              ${sys?.wifiEnabled ? 'Wi-Fi On' : 'Wi-Fi Off'}
+            </button>
+          </div>
+
+          <div class="cc-sys-list" style="margin-top:14px; max-height:220px;" data-cc-scroll-key="sys-wifi">
+            ${
+              sys && sys.wifiNetworks.length > 0
+                ? sys.wifiNetworks
+                    .map(
+                      (net, idx) => `
+                  <button type="button"
+                          class="cc-sys-row ${net.connected ? 'is-active' : ''}"
+                          data-cc-focusable="true"
+                          data-cc-focus-key="sys-wifi-${idx}"
+                          data-cc-wifi-ssid="${escapeAttr(net.ssid)}">
+                    <div class="cc-sys-meta cc-text-left">
+                      <div class="cc-sys-title">${escapeHtml(net.ssid)}</div>
+                      <div class="cc-sys-sub">Signal: ${escapeHtml(net.signal)}</div>
+                    </div>
+                    <span class="cc-badge-pill ${net.connected ? 'is-good' : ''}">${net.connected ? 'Connected' : 'Connect'}</span>
+                  </button>
+                `
+                    )
+                    .join('')
+                : '<div class="cc-empty-inline">No visible Wi-Fi networks.</div>'
+            }
+          </div>
+        </section>
+      </div>
+    `;
+  }
+
+  private renderConsoleToggle(opts: {
+    isOn: boolean;
+    focusKey: string;
+    action: string;
+    extraAttrs?: string;
+  }): string {
+    return `
+      <button type="button"
+              class="cc-setting-toggle ${opts.isOn ? 'is-on' : ''}"
+              role="switch"
+              aria-checked="${opts.isOn ? 'true' : 'false'}"
+              data-cc-focusable="true"
+              data-cc-focus-key="${escapeAttr(opts.focusKey)}"
+              data-cc-action="${escapeAttr(opts.action)}"
+              ${opts.extraAttrs || ''}>
+        <span class="cc-toggle-state">${opts.isOn ? 'ON' : 'OFF'}</span>
+        <span class="cc-toggle-track"><span class="cc-toggle-thumb"></span></span>
+      </button>
+    `;
+  }
+
+  private renderSettingsTab(snap: DomBridgeSnapshot): string {
+    const sys = this.systemSnap;
+    const opacityPct = Math.round(this.bgOpacity * 100);
+    const ecoLabel =
+      this.ecoSuspendMinutes === 0 ? 'OFF' : `${this.ecoSuspendMinutes} MIN`;
+    const spUnloadLabel =
+      this.spotifyAutoUnloadMinutes === 0 ? 'OFF' : `${this.spotifyAutoUnloadMinutes} MIN`;
+
+    const controllers = this.getControllers();
+    const primaryCtrl = controllers[0] ?? null;
+    const ctrlConnected = this.gamepadStatus.connected || Boolean(primaryCtrl);
+    const ctrlName =
+      primaryCtrl?.name || this.gamepadStatus.name || 'DualSense / XInput';
+    const ctrlBatText =
+      primaryCtrl && typeof primaryCtrl.percent === 'number'
+        ? `${primaryCtrl.charging ? '⚡ ' : ''}${Math.round(primaryCtrl.percent)}%`
+        : primaryCtrl?.wired
+        ? 'USB Wired'
+        : ctrlConnected
+        ? 'Connected'
+        : 'Standby';
+
+    const disp = sys?.display ?? null;
+    const resTier = disp
+      ? disp.width >= 3840
+        ? '4K UHD'
+        : disp.height >= 1440
+        ? '1440p QHD'
+        : disp.height >= 1080
+        ? '1080p FHD'
+        : `${disp.width}×${disp.height}`
+      : 'Auto Display';
+    const hdrActive = Boolean(disp?.hdrEnabled ?? disp?.hdr);
+    const displayText = disp
+      ? `${resTier} • ${disp.refreshHz} Hz • ${hdrActive ? 'HDR' : 'SDR'}`
+      : '4K / 1080p • Auto Hz • SDR';
+
+    const memText = sys
+      ? `${sys.ramMb} MB • ${this.ramSaver ? 'Eco Guard' : 'Standard'}`
+      : `Measuring... • ${this.ramSaver ? 'Eco Guard' : 'Standard'}`;
+
+    const statusLabels: Record<DomBridgeSnapshot['selfStatus'], string> = {
+      online: 'ONLINE',
+      idle: 'IDLE',
+      dnd: 'DO NOT DISTURB',
+      invisible: 'INVISIBLE'
+    };
+
+    return `
+      <div class="cc-settings-grid">
+        <section class="cc-card cc-console-hero">
+          <div class="cc-hero-profile">
+            <div class="cc-hero-avatar-wrap">
+              <div class="cc-hero-avatar">
+                ${
+                  snap.selfAvatarUrl
+                    ? `<img src="${escapeAttr(snap.selfAvatarUrl)}" alt="" />`
+                    : escapeHtml(snap.selfInitials || 'CC')
+                }
+              </div>
+              <span class="cc-status-dot status-${snap.selfStatus}"></span>
+            </div>
+            <div class="cc-hero-profile-text">
+              <span class="cc-hero-kicker">CONSOLE PLAYER • ${statusLabels[snap.selfStatus]}</span>
+              <div class="cc-hero-name">${escapeHtml(snap.selfName || 'Discord Player')}</div>
+            </div>
+          </div>
+
+          <div class="cc-hero-metrics">
+            <div class="cc-hero-pill ${ctrlConnected ? 'is-active' : ''}">
+              <span class="cc-hero-pill-icon">${ICONS.gamepad}</span>
+              <div class="cc-hero-pill-body">
+                <span class="cc-hero-pill-label">CONTROLLER</span>
+                <span class="cc-hero-pill-val">${escapeHtml(ctrlName)} • ${escapeHtml(ctrlBatText)}</span>
+              </div>
+            </div>
+
+            <div class="cc-hero-pill ${hdrActive ? 'is-cyan' : ''}">
+              <span class="cc-hero-pill-icon">${ICONS.monitor}</span>
+              <div class="cc-hero-pill-body">
+                <span class="cc-hero-pill-label">LIVE DISPLAY</span>
+                <span class="cc-hero-pill-val">${escapeHtml(displayText)}</span>
+              </div>
+            </div>
+
+            <div class="cc-hero-pill is-active">
+              <span class="cc-hero-pill-icon">${ICONS.cpu}</span>
+              <div class="cc-hero-pill-body">
+                <span class="cc-hero-pill-label">COUCHCORD MEMORY</span>
+                <span class="cc-hero-pill-val" data-cc-hero-ram="true">${escapeHtml(memText)}</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="cc-card cc-settings-module">
+          <div class="cc-module-head">
+            <div class="cc-module-icon">${ICONS.monitor}</div>
+            <div class="cc-module-titles">
+              <div class="cc-module-kicker">DISPLAY &amp; SHELL</div>
+              <h3 class="cc-module-title">Startup &amp; Overlay Appearance</h3>
+            </div>
+          </div>
+
+          <div class="cc-setting-row">
+            <div>
+              <div class="cc-sys-title">Start on Windows Boot</div>
+              <div class="cc-sys-sub">Registers silent logon task (\\CouchCordLogon)</div>
+            </div>
+            ${this.renderConsoleToggle({
+              isOn: Boolean(sys?.autostartEnabled),
+              focusKey: 'set-autostart',
+              action: 'set-toggle-autostart',
+              extraAttrs: `data-cc-autostart-next="${sys?.autostartEnabled ? 'false' : 'true'}"`
+            })}
+          </div>
+
+          <div class="cc-setting-row cc-setting-row-meter"
+               data-cc-focusable="true"
+               data-cc-focus-key="set-opacity-slider"
+               data-cc-setting-slider="bg-opacity"
+               title="D-Pad Left / Right adjusts transparency">
+            <div class="cc-meter-header">
+              <div>
+                <div class="cc-sys-title">Background Transparency</div>
+                <div class="cc-sys-sub">Lower % reveals more of your game behind CouchCord</div>
+              </div>
+              <span class="cc-dpad-hint">◄ D-Pad ►</span>
+            </div>
+            <div class="cc-meter-bar-row">
+              <button type="button" class="cc-mini-btn" data-cc-action="opacity-down" aria-label="Decrease transparency">−</button>
+              <div class="cc-console-meter" aria-hidden="true">
+                <div class="cc-console-meter-fill" style="width:${opacityPct}%"></div>
+                <div class="cc-console-meter-ticks"></div>
+              </div>
+              <span class="cc-slider-pill">${opacityPct}%</span>
+              <button type="button" class="cc-mini-btn" data-cc-action="opacity-up" aria-label="Increase transparency">+</button>
+            </div>
+          </div>
+
+          <div class="cc-setting-row">
+            <div>
+              <div class="cc-sys-title">Controller Navigation SFX</div>
+              <div class="cc-sys-sub">Play subtle console UI sounds on D-pad and actions</div>
+            </div>
+            ${this.renderConsoleToggle({
+              isOn: sfx.enabled,
+              focusKey: 'set-sfx',
+              action: 'toggle-sfx'
+            })}
+          </div>
+        </section>
+
+        <section class="cc-card cc-settings-module">
+          <div class="cc-module-head">
+            <div class="cc-module-icon">${ICONS.cpu}</div>
+            <div class="cc-module-titles">
+              <div class="cc-module-kicker">MEMORY &amp; ECO ENGINE</div>
+              <h3 class="cc-module-title">RAM &amp; Performance Optimization</h3>
+            </div>
+          </div>
+
+          <div class="cc-setting-row">
+            <div>
+              <div class="cc-sys-title">Live Memory Footprint</div>
+              <div class="cc-sys-sub">CouchCord + WebView2 total working set</div>
+            </div>
+            <div class="cc-sys-row-actions">
+              <span class="cc-badge-pill is-good" data-cc-ram-pill="true">${sys ? `${sys.ramMb} MB` : 'Measuring...'}</span>
+              <button type="button" class="cc-btn cc-btn-sm cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="set-trim-now" data-cc-action="set-trim-ram">
+                Trim Now
+              </button>
+            </div>
+          </div>
+
+          <div class="cc-setting-row">
+            <div>
+              <div class="cc-sys-title">Auto RAM Saver</div>
+              <div class="cc-sys-sub">Trim working set automatically when hidden or in Voice PiP</div>
+            </div>
+            ${this.renderConsoleToggle({
+              isOn: this.ramSaver,
+              focusKey: 'set-ram-saver',
+              action: 'set-toggle-ramsaver'
+            })}
+          </div>
+
+          <div class="cc-setting-row">
+            <div>
+              <div class="cc-sys-title">Idle WebView2 Eco-Suspend</div>
+              <div class="cc-sys-sub">Deep-sleep renderer after idle hide (when not in voice)</div>
+            </div>
+            <button type="button"
+                    class="cc-btn cc-console-cycle-btn ${this.ecoSuspendMinutes > 0 ? 'is-active' : ''}"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="set-eco-suspend"
+                    data-cc-action="set-cycle-ecosuspend">
+              <span class="cc-cycle-dot"></span>
+              <span>${ecoLabel}</span>
+            </button>
+          </div>
+        </section>
+
+        <section class="cc-card cc-settings-module">
+          <div class="cc-module-head">
+            <div class="cc-module-icon">${ICONS.gamepad}</div>
+            <div class="cc-module-titles">
+              <div class="cc-module-kicker">DUALSENSE &amp; INPUT</div>
+              <h3 class="cc-module-title">Controller &amp; DS4Windows Integration</h3>
+            </div>
+          </div>
+
+          <div class="cc-setting-row">
+            <div>
+              <div class="cc-sys-title">DS4Windows Game Isolation</div>
+              <div class="cc-sys-sub">Cuts analog sticks/triggers from game when HUD opens</div>
+            </div>
+            <span class="cc-badge-pill ${sys?.ds4Synced ? 'is-good' : ''}">
+              ${sys?.ds4Synced ? 'Active & Synced' : 'Standby'}
+            </span>
+          </div>
+
+          <div class="cc-setting-row">
+            <div>
+              <div class="cc-sys-title">Re-sync DS4Windows Profiles</div>
+              <div class="cc-sys-sub">Rebuilds CouchCord.xml and Auto Profiles.xml bindings</div>
+            </div>
+            <button type="button" class="cc-btn cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="set-resync-ds4" data-cc-action="set-resync-ds4">
+              Re-sync
+            </button>
+          </div>
+
+          <div class="cc-setting-row">
+            <div>
+              <div class="cc-sys-title">Auto-Open Controller Keyboard</div>
+              <div class="cc-sys-sub">Show transparent OSK on text inputs when using controller</div>
+            </div>
+            ${this.renderConsoleToggle({
+              isOn: this.autoOsk,
+              focusKey: 'set-auto-osk',
+              action: 'set-toggle-auto-osk'
+            })}
+          </div>
+
+          <div class="cc-setting-row">
+            <div>
+              <div class="cc-sys-title">Console Quick Guide</div>
+              <div class="cc-sys-sub">Controller shortcuts (PS+△, L3+R3, PS+□) and setup readiness</div>
+            </div>
+            <button type="button"
+                    class="cc-btn cc-btn-primary"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="set-open-guide"
+                    data-cc-action="open-guide">
+              Controller Guide (ⓘ)
+            </button>
+          </div>
+        </section>
+
+        <section class="cc-card cc-settings-module">
+          <div class="cc-module-head">
+            <div class="cc-module-icon">${ICONS.headphones}</div>
+            <div class="cc-module-titles">
+              <div class="cc-module-kicker">PARTY &amp; AUDIO SHIELD</div>
+              <h3 class="cc-module-title">Discord Audio &amp; App Shortcuts</h3>
+            </div>
+          </div>
+
+          <div class="cc-setting-row">
+            <div>
+              <div class="cc-sys-title">Prevent Controller Audio Hijack</div>
+              <div class="cc-sys-sub">Restore pinned TV audio if a controller headphone jack steals output</div>
+            </div>
+            ${this.renderConsoleToggle({
+              isOn: this.audioHijackGuard,
+              focusKey: 'set-audio-hijack-guard',
+              action: 'set-audio-hijack-guard'
+            })}
+          </div>
+
+          <div class="cc-setting-row">
+            <div>
+              <div class="cc-sys-title">Voice PiP Perf Strip</div>
+              <div class="cc-sys-sub">Show compact CPU, GPU, temp, RAM &amp; battery footer inside Voice PiP</div>
+            </div>
+            ${this.renderConsoleToggle({
+              isOn: this.pipPerfOverlay,
+              focusKey: 'set-pip-perf',
+              action: 'set-toggle-pip-perf'
+            })}
+          </div>
+
+          <div class="cc-setting-row">
+            <div>
+              <div class="cc-sys-title">Smart Voice Auto-Ducking (-28%)</div>
+              <div class="cc-sys-sub">Gently lowers other apps when teammates speak in voice chat</div>
+            </div>
+            ${this.renderConsoleToggle({
+              isOn: this.voiceDucking,
+              focusKey: 'set-voice-ducking',
+              action: 'set-toggle-voice-ducking'
+            })}
+          </div>
+
+          <div class="cc-setting-row">
+            <div>
+              <div class="cc-sys-title">Voice Mic &amp; Output Quick State</div>
+              <div class="cc-sys-sub">Signed in as ${escapeHtml(snap.selfName || 'Discord User')}</div>
+            </div>
+            <div class="cc-sys-row-actions">
+              <button type="button" class="cc-btn cc-btn-sm ${snap.selfMuted ? 'cc-btn-danger' : ''}" data-cc-focusable="true" data-cc-focus-key="set-mic-mute" data-cc-action="toggle-mute">
+                ${snap.selfMuted ? 'Unmute Mic' : 'Mute Mic'}
+              </button>
+              <button type="button" class="cc-btn cc-btn-sm ${snap.selfDeafened ? 'cc-btn-danger' : ''}" data-cc-focusable="true" data-cc-focus-key="set-deafen" data-cc-action="toggle-deafen">
+                ${snap.selfDeafened ? 'Undeafen' : 'Deafen'}
+              </button>
+            </div>
+          </div>
+
+          <div class="cc-setting-row">
+            <div>
+              <div class="cc-sys-title">Discord User Settings</div>
+              <div class="cc-sys-sub">Opens full Discord settings (Audio, Keybinds, Appearance)</div>
+            </div>
+            <button type="button" class="cc-btn cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="set-discord-settings" data-cc-action="open-discord-settings">
+              Open Discord Settings
+            </button>
+          </div>
+
+          <div class="cc-setting-row">
+            <div>
+              <div class="cc-sys-title">Top-Right Song Change Overlay</div>
+              <div class="cc-sys-sub">Shows album cover &amp; title in top-right when Spotify changes songs</div>
+            </div>
+            ${this.renderConsoleToggle({
+              isOn: this.spotifyNowPlayingToast,
+              focusKey: 'set-sp-toast',
+              action: 'set-sp-toast'
+            })}
+          </div>
+
+          <div class="cc-setting-row">
+            <div>
+              <div class="cc-sys-title">Auto-Unload Paused Spotify</div>
+              <div class="cc-sys-sub">Automatically closes Spotify WebView after idle pause to free RAM</div>
+            </div>
+            <div class="cc-sys-row-actions">
+              <button type="button"
+                      class="cc-btn cc-console-cycle-btn ${this.spotifyAutoUnloadMinutes > 0 ? 'is-active' : ''}"
+                      data-cc-focusable="true"
+                      data-cc-focus-key="set-sp-autounload"
+                      data-cc-action="set-sp-autounload">
+                <span class="cc-cycle-dot"></span>
+                <span>${spUnloadLabel}</span>
+              </button>
+              ${
+                this.spotifySnap?.active
+                  ? '<button type="button" class="cc-btn cc-btn-sm cc-btn-danger" data-cc-focusable="true" data-cc-focus-key="set-sp-unload" data-cc-action="sp-unload">Unload Now</button>'
+                  : ''
+              }
+            </div>
+          </div>
+        </section>
+      </div>
+    `;
+  }
+
+  private renderDiscordAudioBar(snap: DomBridgeSnapshot): string {
+    const statusLabels: Record<DomBridgeSnapshot['selfStatus'], string> = {
+      online: 'Online',
+      idle: 'Idle',
+      dnd: 'DND',
+      invisible: 'Invisible'
+    };
+    const krispActive = snap.noiseSuppression === true;
+    const audioDisplaced = this.isPreferredAudioDisplaced();
+    const prefName = this.getPreferredAudioOutputName();
+    return `
+      <div class="cc-own-audio-bar">
+        ${
+          audioDisplaced
+            ? `
+          <button type="button"
+                  class="cc-btn cc-btn-sm cc-btn-primary cc-restore-tv-btn"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="dock-restore-tv"
+                  data-cc-action="restore-tv-audio">
+            🔊 Restore TV Audio (${escapeHtml(prefName)})
+          </button>
+        `
+            : ''
+        }
+        <div class="cc-own-audio-chip ${snap.selfMuted ? 'is-muted' : ''}"
+             data-cc-focusable="true"
+             data-cc-focus-key="dock-own-mic"
+             data-cc-own-vol="input"
+             data-cc-own-vol-val="${snap.selfInputVolume}"
+             title="D-Pad Left/Right adjusts Discord mic volume • ✕ Mutes Mic">
+          <div class="cc-own-audio-top">
+            <span class="cc-own-audio-label">🎙️ Mic Vol</span>
+            <div class="cc-slider-controls">
+              <button type="button" class="cc-mini-btn" data-cc-own-vol-step="input:-10" aria-label="Decrease Discord mic volume">−</button>
+              <span class="cc-vol-val">${snap.selfInputVolume}%</span>
+              <button type="button" class="cc-mini-btn" data-cc-own-vol-step="input:10" aria-label="Increase Discord mic volume">+</button>
+              <button type="button" class="cc-btn cc-btn-sm cc-mute-pill-btn ${snap.selfMuted ? 'is-active-danger' : ''}" data-cc-action="toggle-mute" title="Mute / Unmute Mic (✕)">
+                ${snap.selfMuted ? 'Muted' : 'Mute'}
+              </button>
+            </div>
+          </div>
+          <div class="cc-vol-track"><div class="cc-vol-track-fill ${snap.selfMuted ? 'is-muted' : ''}" style="width:${Math.max(0, Math.min(100, snap.selfInputVolume))}%"></div></div>
+        </div>
+        <div class="cc-own-audio-chip ${snap.selfDeafened ? 'is-muted' : ''}"
+             data-cc-focusable="true"
+             data-cc-focus-key="dock-own-out"
+             data-cc-own-vol="output"
+             data-cc-own-vol-val="${snap.selfOutputVolume}"
+             title="D-Pad Left/Right adjusts Discord output volume • ✕ Deafens">
+          <div class="cc-own-audio-top">
+            <span class="cc-own-audio-label">🔊 Discord Out</span>
+            <div class="cc-slider-controls">
+              <button type="button" class="cc-mini-btn" data-cc-own-vol-step="output:-10" aria-label="Decrease Discord output volume">−</button>
+              <span class="cc-vol-val">${snap.selfOutputVolume}%</span>
+              <button type="button" class="cc-mini-btn" data-cc-own-vol-step="output:10" aria-label="Increase Discord output volume">+</button>
+              <button type="button" class="cc-btn cc-btn-sm cc-mute-pill-btn ${snap.selfDeafened ? 'is-active-danger' : ''}" data-cc-action="toggle-deafen" title="Deafen / Undeafen Audio (✕)">
+                ${snap.selfDeafened ? 'Deaf' : 'Audio'}
+              </button>
+            </div>
+          </div>
+          <div class="cc-vol-track"><div class="cc-vol-track-fill ${snap.selfDeafened ? 'is-muted' : ''}" style="width:${Math.max(0, Math.min(100, Math.round(snap.selfOutputVolume / 2)))}%"></div></div>
+        </div>
+        <button type="button"
+                class="cc-btn cc-btn-sm ${krispActive ? 'cc-btn-active-green' : ''}"
+                data-cc-focusable="true"
+                data-cc-focus-key="dock-krisp"
+                data-cc-action="toggle-krisp">
+          Krisp: ${snap.noiseSuppression === null ? 'Auto' : krispActive ? 'On' : 'Off'}
+        </button>
+        <button type="button"
+                class="cc-btn cc-btn-sm"
+                data-cc-focusable="true"
+                data-cc-focus-key="dock-status"
+                data-cc-action="cycle-status">
+          <span class="cc-status-dot status-${snap.selfStatus}"></span>
+          <span>${statusLabels[snap.selfStatus]}</span>
+        </button>
+      </div>
+    `;
+  }
+
+  private renderSystemEndpointSlider(
+    kind: 'output' | 'input',
+    label: string,
+    volume: number,
+    muted: boolean
+  ): string {
+    return `
+      <div class="cc-sys-vol-row ${muted ? 'is-muted' : ''}"
+           data-cc-focusable="true"
+           data-cc-focus-key="sys-vol-${kind}"
+           data-cc-sys-vol="${kind}"
+           data-cc-sys-vol-val="${volume}"
+           title="D-Pad Left/Right adjusts Windows ${escapeAttr(label)} • Press ✕ to Mute">
+        <div class="cc-sys-vol-main">
+          <div class="cc-sys-meta" style="text-align:left;">
+            <div class="cc-sys-title">${kind === 'output' ? '🔊' : '🎙️'} ${escapeHtml(label)}: ${volume}%</div>
+            <div class="cc-sys-sub">${muted ? '🔇 Muted in Windows • ◀ ▶ Vol • ✕ Unmute' : '◀ ▶ Adjust Level • ✕ Mute'}</div>
+          </div>
+          <div class="cc-slider-controls">
+            <button type="button" class="cc-mini-btn" data-cc-sys-vol-step="${kind}:-5" aria-label="Decrease ${escapeAttr(label)}">−</button>
+            <span class="cc-vol-val">${volume}%</span>
+            <button type="button" class="cc-mini-btn" data-cc-sys-vol-step="${kind}:5" aria-label="Increase ${escapeAttr(label)}">+</button>
+            <button type="button"
+                    class="cc-btn cc-btn-sm cc-mute-pill-btn ${muted ? 'is-active-danger' : ''}"
+                    data-cc-sys-mute="${kind}"
+                    data-cc-sys-muted="${muted ? 'true' : 'false'}">
+              ${muted ? ICONS.micOff : ICONS.mic}
+              <span>${muted ? 'Muted • ✕' : 'Mute • ✕'}</span>
+            </button>
+          </div>
+        </div>
+      <div class="cc-vol-track"><div class="cc-vol-track-fill ${muted ? 'is-muted' : ''}" style="width:${Math.max(0, Math.min(100, volume))}%"></div></div>
+      </div>
+    `;
+  }
+
+  private renderGameChatBalanceSlider(focusKey: string, compact = false): string {
+    const bal = this.gameChatBalance;
+    const thumbPct = Math.max(0, Math.min(100, Math.round((bal + 100) / 2)));
+    const mixLabel =
+      bal === 0
+        ? 'Balanced (50/50)'
+        : bal < 0
+        ? `Game +${Math.abs(bal)}%`
+        : `Chat +${bal}%`;
+    return `
+      <div class="cc-sys-vol-row cc-mix-row ${compact ? 'is-compact' : ''}"
+           data-cc-focusable="true"
+           data-cc-focus-key="${escapeAttr(focusKey)}"
+           data-cc-game-chat-mix="${bal}"
+           title="D-Pad Left/Right shifts balance between Game audio and Voice Chat">
+        <div class="cc-sys-vol-main">
+          <div class="cc-sys-meta" style="text-align:left;">
+            <div class="cc-sys-title">🎮 Game ◄──●──► Chat Balance</div>
+            <div class="cc-sys-sub">${escapeHtml(mixLabel)} • ◀ Game / Chat ▶</div>
+          </div>
+          <div class="cc-slider-controls">
+            <button type="button" class="cc-mini-btn" data-cc-mix-step="-10" aria-label="Favor Game audio">−</button>
+            <span class="cc-vol-val">${escapeHtml(mixLabel)}</span>
+            <button type="button" class="cc-mini-btn" data-cc-mix-step="10" aria-label="Favor Chat audio">+</button>
+          </div>
+        </div>
+        <div class="cc-mix-track">
+          <div class="cc-mix-center-mark"></div>
+          <div class="cc-mix-thumb" style="left:${thumbPct}%"></div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderAppAudioMixer(sessions: AppAudioSessionInfo[] | undefined): string {
+    if (!sessions || sessions.length === 0) {
+      return '<div class="cc-empty-inline">No active per-app WASAPI audio streams detected yet.</div>';
+    }
+    return `
+      <div class="cc-sys-list cc-app-mixer-list" data-cc-scroll-key="sys-app-mixer">
+        ${sessions
+          .map(
+            (s) => `
+          <div class="cc-sys-vol-row cc-app-vol-row ${s.muted ? 'is-muted' : ''}"
+               data-cc-focusable="true"
+               data-cc-focus-key="sys-app-vol-${s.pid}"
+               data-cc-app-vol="${s.pid}"
+               data-cc-app-vol-val="${s.volume}"
+               data-cc-app-muted="${s.muted ? 'true' : 'false'}"
+               title="D-Pad Left/Right adjusts app volume • Press ✕ to Mute">
+            <div class="cc-sys-vol-main">
+              <div class="cc-sys-meta" style="text-align:left;">
+                <div class="cc-sys-title">${s.isGame ? '🎮' : s.isComms ? '🎙️' : '🔊'} ${escapeHtml(s.displayName || s.exeName)}</div>
+                <div class="cc-sys-sub">${escapeHtml(s.exeName)} • PID ${s.pid} • ${s.muted ? 'Muted • ✕ Unmute' : '◀ ▶ Vol • ✕ Mute'}</div>
+              </div>
+              <div class="cc-slider-controls">
+                <button type="button" class="cc-mini-btn" data-cc-app-vol-step="${s.pid}:-5" aria-label="Decrease ${escapeAttr(s.displayName || s.exeName)} volume">−</button>
+                <span class="cc-vol-val">${s.volume}%</span>
+                <button type="button" class="cc-mini-btn" data-cc-app-vol-step="${s.pid}:5" aria-label="Increase ${escapeAttr(s.displayName || s.exeName)} volume">+</button>
+                <button type="button"
+                        class="cc-btn cc-btn-sm cc-mute-pill-btn ${s.muted ? 'is-active-danger' : ''}"
+                        data-cc-app-mute="${s.pid}"
+                        data-cc-app-muted="${s.muted ? 'true' : 'false'}">
+                  ${s.muted ? ICONS.volumeX : ICONS.headphones}
+                  <span>${s.muted ? 'Muted • ✕' : 'Mute • ✕'}</span>
+                </button>
+              </div>
+            </div>
+            <div class="cc-vol-track"><div class="cc-vol-track-fill ${s.muted ? 'is-muted' : ''}" style="width:${Math.max(0, Math.min(100, s.volume))}%"></div></div>
+          </div>
+        `
+          )
+          .join('')}
+      </div>
+    `;
+  }
+
+  private openOskWithRestore(triggerKey: string | null): void {
+    this.osk.open(this.bridge.findActiveTextbox(), {
+      onFocusReset: (key) => this.onFocusRestore?.(key ?? 'osk-start'),
+      onClose: () => this.onFocusRestore?.(triggerKey)
+    });
+  }
+
+  private renderConfirmModal(modal: ConfirmActionState): string {
+    const primaryClass = modal.kind === 'confirm-display' ? 'cc-btn-primary' : 'cc-btn-danger';
+    return `
+      <div id="couchcord-confirm-modal" class="cc-modal-backdrop" role="dialog" aria-label="${escapeAttr(modal.title)}">
+        <div class="cc-modal">
+          <div class="cc-modal-title">${escapeHtml(modal.title)}</div>
+          <div class="cc-modal-sub">${escapeHtml(modal.subtitle)}</div>
+          ${
+            modal.kind === 'confirm-display'
+              ? `<div class="cc-display-countdown" id="cc-display-countdown">Reverting automatically in ${this.displayCountdown}s</div>`
+              : ''
+          }
+          <div class="cc-modal-actions">
+            <button type="button" class="cc-btn ${primaryClass}" data-cc-focusable="true" data-cc-focus-key="confirm-primary" data-cc-confirm-exec="primary">
+              ${escapeHtml(modal.confirmLabel)}
+            </button>
+            ${
+              modal.altLabel
+                ? `
+              <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="confirm-alt" data-cc-confirm-exec="alt">
+                ${escapeHtml(modal.altLabel)}
+              </button>
+            `
+                : ''
+            }
+            <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="confirm-cancel" data-cc-confirm-cancel="true">
+              Cancel (○)
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderGuideModal(): string {
+    const ctrlReady = this.gamepadStatus.connected || this.getControllers().length > 0;
+    const ds4Ready = Boolean(this.systemSnap?.ds4Synced);
+    const tvAudioReady = Boolean(this.systemSnap?.preferredAudioOutputId ?? this.preferredAudioOutputId);
+    const autoBootReady = Boolean(this.systemSnap?.autostartEnabled);
+
+    return `
+      <div id="couchcord-guide-modal" class="cc-modal-backdrop" role="dialog" aria-label="CouchCord Console Quick Guide">
+        <div class="cc-modal cc-guide-modal">
+          <div class="cc-modal-title">CouchCord Console Quick Guide</div>
+          <div class="cc-modal-sub">Zero-keyboard living-room controls and setup readiness</div>
+
+          <div class="cc-guide-grid">
+            <div class="cc-guide-tile">
+              <div class="cc-guide-tile-head"><span class="cc-bumper">PS + △</span> Toggle Console HUD</div>
+              <div class="cc-guide-tile-sub">Summon or hide CouchCord anytime over fullscreen games and launchers.</div>
+            </div>
+            <div class="cc-guide-tile">
+              <div class="cc-guide-tile-head"><span class="cc-bumper">L3 + R3</span> Compact Voice PiP</div>
+              <div class="cc-guide-tile-sub">Collapse to the minimal top-left speaking roster while in voice, or hide to tray.</div>
+            </div>
+            <div class="cc-guide-tile">
+              <div class="cc-guide-tile-head"><span class="cc-bumper">PS + □</span> System Keyboard (OSK)</div>
+              <div class="cc-guide-tile-sub">Open the transparent controller keyboard in Discord or any Windows game/app.</div>
+            </div>
+            <div class="cc-guide-tile">
+              <div class="cc-guide-tile-head"><span class="cc-bumper">L1 / R1</span> Tabs • <span class="cc-bumper">OPTIONS</span> Classic</div>
+              <div class="cc-guide-tile-sub">Switch HUD tabs with bumpers or jump to full controller-navigable Discord UI.</div>
+            </div>
+          </div>
+
+          <div class="cc-guide-readiness">
+            <span class="cc-badge-pill ${ctrlReady ? 'is-good' : ''}">${ctrlReady ? '✓ Controller Ready' : '○ Controller Standby'}</span>
+            <span class="cc-badge-pill ${ds4Ready ? 'is-good' : ''}">${ds4Ready ? '✓ DS4Windows Synced' : '○ DS4Windows Standby'}</span>
+            <span class="cc-badge-pill ${tvAudioReady ? 'is-good' : ''}">${tvAudioReady ? '✓ TV Audio Pinned' : '○ Pin TV in System'}</span>
+            <span class="cc-badge-pill ${autoBootReady ? 'is-good' : ''}">${autoBootReady ? '✓ Auto-Boot On' : '○ Auto-Boot Off'}</span>
+          </div>
+
+          <div class="cc-modal-actions">
+            <button type="button" class="cc-btn cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="guide-close" data-cc-guide-close="true">
+              Got It (✕)
+            </button>
+            <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="guide-go-system" data-cc-guide-system="true">
+              Open System Setup
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderQuickModal(friend: FriendItem): string {
+    return `
+      <div id="couchcord-quick-modal" class="cc-modal-backdrop" role="dialog" aria-label="Quick Message">
+        <div class="cc-modal">
+          <div class="cc-modal-title">Quick-Ping ${escapeHtml(friend.name)}</div>
+          <div class="cc-modal-sub">Select a preset with Cross (✕) or close with Circle (○)</div>
+          <div class="cc-preset-list">
+            ${QUICK_PRESETS.map(
+              (text, idx) => `
+              <button type="button"
+                      class="cc-preset-btn"
+                      data-cc-focusable="true"
+                      data-cc-focus-key="quick-preset-${idx}"
+                      data-cc-send-preset="${escapeAttr(text)}">
+                ${escapeHtml(text)}
+              </button>
+            `
+            ).join('')}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderDmActionModal(friend: FriendItem): string {
+    const membersHtml = friend.isGroup
+      ? `
+        <div class="cc-group-members-list">
+          ${
+            friend.groupMembers.length > 0
+              ? friend.groupMembers
+                  .map(
+                    (m) => `<div class="cc-group-member-pill"><span class="cc-group-member-dot"></span><span>${escapeHtml(m)}</span></div>`
+                  )
+                  .join('')
+              : '<div class="cc-empty-inline">Fetching member list from Discord...</div>'
+          }
+        </div>
+      `
+      : '';
+
+    return `
+      <div id="couchcord-dm-modal" class="cc-modal-backdrop" role="dialog" aria-label="DM Options">
+        <div class="cc-modal">
+          <div class="cc-modal-title">${escapeHtml(friend.name)}</div>
+          <div class="cc-modal-sub">${escapeHtml(friend.statusText)}</div>
+          ${membersHtml}
+          <div class="cc-modal-actions">
+            <button type="button" class="cc-btn ${friend.activeCall ? 'cc-btn-answer' : 'cc-btn-primary'}" data-cc-focusable="true" data-cc-focus-key="dm-call-btn" data-cc-dm-call="${escapeAttr(friend.id)}">
+              ${friend.activeCall ? 'Join Call' : 'Call'}
+            </button>
+            <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="dm-chat-btn" data-cc-dm-chat="${escapeAttr(friend.id)}">
+              Open Chat
+            </button>
+            ${
+              friend.isGroup
+                ? `<button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="dm-sync-btn" data-cc-group-sync="${escapeAttr(friend.id)}">Sync Members</button>`
+                : `<button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="dm-ping-btn" data-cc-dm-ping="${escapeAttr(friend.id)}">Quick Ping</button>`
+            }
+            <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="dm-close-btn" data-cc-dm-close="true">
+              Close (○)
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderGroupModal(group: FriendItem): string {
+    const members = group.groupMembers;
+    const countLabel = group.memberCount || members.length;
+
+    return `
+      <div id="couchcord-group-modal" class="cc-modal-backdrop" role="dialog" aria-label="Group DM Members">
+        <div class="cc-modal">
+          <div class="cc-modal-title">${escapeHtml(group.name)}</div>
+          <div class="cc-modal-sub">${countLabel ? `${countLabel} Members in Group DM` : 'Group DM Members'}</div>
+          <div class="cc-group-members-list">
+            ${
+              members.length > 0
+                ? members
+                    .map(
+                      (memberName) => `
+                  <div class="cc-group-member-pill">
+                    <span class="cc-group-member-dot"></span>
+                    <span>${escapeHtml(memberName)}</span>
+                  </div>
+                `
+                    )
+                    .join('')
+                : '<div class="cc-empty-inline">Fetching member list from Discord... Press Sync Members if this stays empty.</div>'
+            }
+          </div>
+          <div class="cc-modal-actions">
+            <button type="button" class="cc-btn cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="group-sync-btn" data-cc-group-sync="${escapeAttr(group.id)}">
+              Sync Members
+            </button>
+            <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="group-invite-btn" data-cc-group-invite="${escapeAttr(group.id)}">
+              ➕ Invite
+            </button>
+            <button type="button" class="cc-btn ${group.activeCall ? 'cc-btn-answer' : ''}" data-cc-focusable="true" data-cc-focus-key="group-call-btn" data-cc-group-call="${escapeAttr(group.id)}">
+              ${group.activeCall ? 'Join Call' : 'Call Group'}
+            </button>
+            <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="group-chat-btn" data-cc-group-chat="${escapeAttr(group.id)}">
+              Open Chat
+            </button>
+            <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="group-close-btn" data-cc-group-close="true">
+              Close (○)
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private getDedupedPickerFriends(snap: DomBridgeSnapshot): Array<{
+    pickKey: string;
+    name: string;
+    subtitle: string;
+    initials: string;
+    avatarUrl: string | null;
+    color: string;
+    status: 'ingame' | 'online' | 'idle' | 'dnd' | 'offline';
+  }> {
+    const seen = new Set<string>();
+    const out: Array<{
+      pickKey: string;
+      name: string;
+      subtitle: string;
+      initials: string;
+      avatarUrl: string | null;
+      color: string;
+      status: 'ingame' | 'online' | 'idle' | 'dnd' | 'offline';
+    }> = [];
+
+    for (const d of snap.friendsDirectory || []) {
+      if (d.relation.startsWith('pending')) continue;
+      const pickKey = d.username || d.name;
+      const dedupe = `${d.name.trim().toLowerCase()}|${(d.username || '').trim().toLowerCase()}`;
+      const nameKey = d.name.trim().toLowerCase();
+      if (!pickKey || seen.has(dedupe) || seen.has(nameKey)) continue;
+      seen.add(dedupe);
+      seen.add(nameKey);
+      if (d.username) seen.add(d.username.trim().toLowerCase());
+      out.push({
+        pickKey,
+        name: d.name,
+        subtitle: d.username && d.username !== d.name ? `@${d.username}` : d.statusText || d.status,
+        initials: d.initials,
+        avatarUrl: d.avatarUrl,
+        color: d.color,
+        status: d.status
+      });
+    }
+
+    for (const f of snap.friends || []) {
+      if (f.isGroup) continue;
+      const nameKey = f.name.trim().toLowerCase();
+      if (!f.name || seen.has(nameKey)) continue;
+      seen.add(nameKey);
+      out.push({
+        pickKey: f.name,
+        name: f.name,
+        subtitle: f.statusText || f.status,
+        initials: f.initials,
+        avatarUrl: f.avatarUrl,
+        color: f.color,
+        status: f.status
+      });
+    }
+
+    return out;
+  }
+
+  private renderGroupPickerModal(snap: DomBridgeSnapshot): string {
+    const friends = this.getDedupedPickerFriends(snap);
+    const isCreate = this.groupPickerMode === 'create';
+    const selectedCount = this.groupPickerSelected.size;
+    return `
+      <div id="couchcord-group-picker-modal" class="cc-modal-backdrop" role="dialog" aria-label="${isCreate ? 'Create Group DM' : 'Invite Friends'}">
+        <div class="cc-modal cc-group-picker-modal">
+          <div class="cc-modal-title">${isCreate ? 'Create Group DM' : 'Invite Friends to DM'}</div>
+          <div class="cc-modal-sub">
+            Press ✕ to toggle friends (${selectedCount} selected) • Confirm when ready
+          </div>
+          <div class="cc-gp-list" data-cc-scroll-key="gp-picker-list">
+            ${
+              friends.length > 0
+                ? friends
+                    .map((fr, idx) => {
+                      const checked = this.groupPickerSelected.has(fr.pickKey);
+                      return `
+                  <button type="button"
+                          class="cc-gp-row ${checked ? 'is-checked' : ''}"
+                          data-cc-focusable="true"
+                          data-cc-focus-key="gp-pick-${idx}"
+                          data-cc-gp-toggle="${escapeAttr(fr.pickKey)}">
+                    <div class="cc-member-info">
+                      <div class="cc-avatar-wrap">
+                        <div class="cc-avatar" style="background:${escapeAttr(fr.color)}">
+                          ${fr.avatarUrl ? `<img src="${escapeAttr(fr.avatarUrl)}" alt="" />` : escapeHtml(fr.initials)}
+                        </div>
+                        <span class="cc-status-dot status-${fr.status}"></span>
+                      </div>
+                      <div class="cc-member-text" style="text-align:left;">
+                        <div class="cc-member-name">${escapeHtml(fr.name)}</div>
+                        <div class="cc-member-state">${escapeHtml(fr.subtitle)}</div>
+                      </div>
+                    </div>
+                    <span class="cc-gp-check ${checked ? 'is-checked' : ''}">${checked ? '☑' : '☐'}</span>
+                  </button>
+                `;
+                    })
+                    .join('')
+                : '<div class="cc-empty-inline">No friends available yet. Open All Friends and press ↻ Sync first.</div>'
+            }
+          </div>
+          <div class="cc-modal-actions">
+            <button type="button"
+                    class="cc-btn cc-btn-primary"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="gp-confirm"
+                    data-cc-action="gp-confirm">
+              ${isCreate ? 'Create Group DM' : 'Send Invite'}${selectedCount > 0 ? ` (${selectedCount})` : ''}
+            </button>
+            <button type="button"
+                    class="cc-btn"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="gp-cancel"
+                    data-cc-action="gp-cancel">
+              Cancel (○)
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderSoundboardModal(snap: DomBridgeSnapshot): string {
+    const clips = snap.soundboardClips || [];
+    return `
+      <div id="couchcord-soundboard-modal" class="cc-modal-backdrop" role="dialog" aria-label="Discord Soundboard">
+        <div class="cc-modal cc-soundboard-modal">
+          <div class="cc-modal-title">🎵 Soundboard</div>
+          <div class="cc-modal-sub">Press ✕ on a sound to play it in voice • ○ to close</div>
+          ${
+            clips.length > 0
+              ? `
+            <div class="cc-soundboard-grid" data-cc-scroll-key="sb-grid">
+              ${clips
+                .map(
+                  (clip, idx) => `
+                <button type="button"
+                        class="cc-soundboard-tile"
+                        data-cc-focusable="true"
+                        data-cc-focus-key="sb-clip-${idx}"
+                        data-cc-sb-clip="${escapeAttr(clip.id || clip.name)}"
+                        data-cc-sb-name="${escapeAttr(clip.name)}">
+                  <span class="cc-soundboard-emoji">${escapeHtml(clip.emoji || '🎵')}</span>
+                  <span class="cc-soundboard-name">${escapeHtml(clip.name)}</span>
+                </button>
+              `
+                )
+                .join('')}
+            </div>
+          `
+              : '<div class="cc-empty-inline" style="margin:16px 0;">No soundboard clips detected yet. Join a server voice channel or press Refresh.</div>'
+          }
+          <div class="cc-modal-actions">
+            <button type="button" class="cc-btn cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="sb-refresh" data-cc-action="sb-refresh">
+              ↻ Refresh Clips
+            </button>
+            <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="sb-close" data-cc-action="sb-close">
+              Close (○)
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderMessageModal(msg: ChatMessage): string {
+    const quickEmojis = ['👍', '❤️', '😂', '🔥'];
+    const images = msg.imageUrls || [];
+    return `
+      <div id="couchcord-msg-modal" class="cc-modal-backdrop" role="dialog" aria-label="Message Actions">
+        <div class="cc-modal cc-msg-modal">
+          <div class="cc-modal-title">${escapeHtml(msg.author)}</div>
+          <div class="cc-modal-sub">${escapeHtml(msg.time || 'Message Actions')}</div>
+          ${
+            msg.replyToAuthor || msg.replyToText
+              ? `
+            <div class="cc-msg-reply-quote" style="margin-bottom:10px;">
+              <span class="cc-msg-reply-author">↩ ${escapeHtml(msg.replyToAuthor || 'Reply')}</span>
+              ${msg.replyToText ? `<span class="cc-msg-reply-snippet">${escapeHtml(msg.replyToText)}</span>` : ''}
+            </div>
+          `
+              : ''
+          }
+          ${msg.text ? `<div class="cc-msg-modal-body">${escapeHtml(msg.text)}</div>` : ''}
+          <div class="cc-msg-react-bar">
+            ${quickEmojis
+              .map(
+                (emoji, idx) => `
+              <button type="button"
+                      class="cc-btn cc-msg-react-btn"
+                      data-cc-focusable="true"
+                      data-cc-focus-key="msg-react-${idx}"
+                      data-cc-msg-react="${escapeAttr(emoji)}">
+                ${emoji}
+              </button>
+            `
+              )
+              .join('')}
+          </div>
+          <div class="cc-modal-actions">
+            <button type="button"
+                    class="cc-btn cc-btn-primary"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="msg-act-reply"
+                    data-cc-action="msg-reply-osk">
+              ↩ Reply (OSK)
+            </button>
+            ${images
+              .slice(0, 3)
+              .map(
+                (url, idx) => `
+              <button type="button"
+                      class="cc-btn"
+                      data-cc-focusable="true"
+                      data-cc-focus-key="${idx === 0 ? 'msg-act-image' : `msg-act-image-${idx}`}"
+                      data-cc-msg-view-img="${escapeAttr(url)}">
+                🖼 ${images.length > 1 ? `View Image ${idx + 1}` : 'View Image'}
+              </button>
+            `
+              )
+              .join('')}
+            <button type="button"
+                    class="cc-btn"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="msg-act-close"
+                    data-cc-action="msg-modal-close">
+              Close (○)
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderLightboxModal(url: string): string {
+    return `
+      <div id="couchcord-lightbox-modal" class="cc-modal-backdrop cc-lightbox" role="dialog" aria-label="Image Viewer">
+        <div class="cc-lightbox-inner">
+          <img class="cc-lightbox-img" src="${escapeAttr(url)}" alt="Attachment preview" />
+          <div class="cc-modal-actions" style="justify-content:center;">
+            <button type="button"
+                    class="cc-btn cc-btn-danger"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="lightbox-close"
+                    data-cc-action="lightbox-close">
+              Close Image (○)
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private openDisplayConfirmModal(width: number, height: number, refreshHz: number): void {
+    this.clearDisplayCountdown();
+    this.preModalFocusKey = this.lastFocusedKey;
+    this.displayCountdown = 10;
+    this.confirmModal = {
+      title: `Keep ${width}×${height} @ ${refreshHz} Hz?`,
+      subtitle: 'Confirm this display mode before the 10-second safety timer reverts it.',
+      confirmLabel: 'Keep Display Mode (✕)',
+      kind: 'confirm-display'
+    };
+    this.lastFocusedKey = 'confirm-primary';
+    this.render(this.lastSnapshot);
+    this.displayCountdownTimer = window.setInterval(() => {
+      if (!this.confirmModal || this.confirmModal.kind !== 'confirm-display') {
+        this.clearDisplayCountdown();
+        return;
+      }
+      this.displayCountdown = Math.max(0, this.displayCountdown - 1);
+      const el = this.modalSlotEl.querySelector<HTMLElement>('#cc-display-countdown');
+      if (el) {
+        el.textContent = `Reverting automatically in ${this.displayCountdown}s`;
+      }
+      if (this.displayCountdown <= 0) {
+        this.closeConfirmModal();
+        this.refreshSystemSnapshot();
+      }
+    }, 1000);
+  }
+
+  private adjustSpotifyVolume(delta: number): void {
+    const curr = this.spotifySnap?.volume ?? 100;
+    const next = Math.max(0, Math.min(100, curr + delta));
+    this.spVolHoldUntil = Date.now() + 1800;
+    if (this.spotifySnap) {
+      this.spotifySnap = { ...this.spotifySnap, volume: next };
+      const fill = this.mainEl.querySelector<HTMLElement>('.cc-sp-vol-bar .cc-telemetry-fill');
+      if (fill) fill.style.width = `${next}%`;
+      const pctEl = this.mainEl.querySelector<HTMLElement>('.cc-sp-vol-pct');
+      if (pctEl) pctEl.textContent = `${next}%`;
+    }
+    if (this.spVolDebounce !== null) {
+      window.clearTimeout(this.spVolDebounce);
+    }
+    this.spVolDebounce = window.setTimeout(() => {
+      this.spVolDebounce = null;
+      void ipc.spotifyControl('set-volume', null, next);
+    }, 110);
+  }
+
+  private handleRootClick(e: MouseEvent): void {
+    const target = e.target as HTMLElement | null;
+    if (!target) return;
+    const snap = this.lastSnapshot;
+
+    // 1. Modal backdrop clicks
+    if (target.id === 'couchcord-confirm-modal') {
+      this.closeConfirmModal();
+      return;
+    }
+    if (target.id === 'couchcord-guide-modal') {
+      this.closeGuideModal();
+      return;
+    }
+    if (target.id === 'couchcord-quick-modal') {
+      this.closeQuickModal();
+      return;
+    }
+    if (target.id === 'couchcord-group-modal') {
+      this.closeGroupModal();
+      return;
+    }
+    if (target.id === 'couchcord-dm-modal') {
+      this.closeDmModal();
+      return;
+    }
+    if (target.id === 'couchcord-group-picker-modal') {
+      this.closeGroupPicker();
+      return;
+    }
+    if (target.id === 'couchcord-soundboard-modal') {
+      this.closeSoundboardModal();
+      return;
+    }
+    if (target.id === 'couchcord-msg-modal' || target.id === 'couchcord-lightbox-modal') {
+      this.closeMessageModal();
+      return;
+    }
+
+    // 2. Guide modal buttons
+    if (target.closest('[data-cc-guide-close]')) {
+      sfx.select();
+      this.closeGuideModal();
+      return;
+    }
+    if (target.closest('[data-cc-guide-system]')) {
+      sfx.tab();
+      this.closeGuideModal();
+      this.setTab('system');
+      return;
+    }
+
+    // 3. Confirm modal buttons
+    if (target.closest('[data-cc-confirm-cancel]')) {
+      sfx.nav();
+      this.closeConfirmModal();
+      return;
+    }
+    const confirmExec = target.closest<HTMLElement>('[data-cc-confirm-exec]');
+    if (confirmExec) {
+      const modal = this.confirmModal;
+      if (!modal) return;
+      const mode = confirmExec.getAttribute('data-cc-confirm-exec');
+      this.closeConfirmModal();
+      sfx.select();
+      if (modal.kind === 'close-app' && modal.hwnd) {
+        const force = mode === 'alt';
+        void ipc.closeAppWindow(modal.hwnd, force).then((msg) => {
+          this.pushToast('Application', msg || 'Closed', 'rose');
+          window.setTimeout(() => this.refreshSystemSnapshot(), 450);
+        });
+      } else if (modal.kind === 'power' && modal.powerAction) {
+        void ipc.systemPowerAction(modal.powerAction).then((msg) => {
+          if (msg) this.pushToast('Power Control', msg, 'rose');
+        });
+      } else if (modal.kind === 'quit-couchcord') {
+        if (mode === 'alt') {
+          if (this.onRequestDismiss) {
+            this.onRequestDismiss();
+          } else {
+            void ipc.setHudMode('HIDDEN');
+          }
+        } else {
+          void ipc.quitApp();
+        }
+      } else if (modal.kind === 'confirm-display') {
+        void sysIpc.confirmDisplayMode?.().then(() => {
+          this.pushToast('Display Mode Confirmed', modal.title.replace('Keep ', '').replace('?', ''), 'green');
+          this.refreshSystemSnapshot();
+        });
+      } else if (modal.kind === 'force-kill-game') {
+        void ipc.forceKillActiveGame().then((msg) => {
+          this.pushToast('Force Kill', msg || 'Terminated active game', 'rose');
+          window.setTimeout(() => {
+            this.refreshSystemSnapshot();
+            this.loadGameLibrary(true);
+          }, 450);
+        });
+      }
+      return;
+    }
+
+    // 4. Quick / Group / DM modal buttons
+    const presetBtn = target.closest<HTMLElement>('[data-cc-send-preset]');
+    if (presetBtn) {
+      const text = presetBtn.getAttribute('data-cc-send-preset') || '';
+      const friend = this.quickPingTarget;
+      if (!friend || !text) return;
+      sfx.select();
+      this.bridge.openDm(friend.href || friend.id);
+      window.setTimeout(() => {
+        this.bridge.sendMessageToTextbox(null, text, true);
+      }, 320);
+      this.pushToast(`Sent to ${friend.name}`, text, 'blurple');
+      this.closeQuickModal();
+      return;
+    }
+    const grpSync = target.closest<HTMLElement>('[data-cc-group-sync]');
+    if (grpSync) {
+      const id = grpSync.getAttribute('data-cc-group-sync') || '';
+      const grp = snap.friends.find((f) => f.id === id);
+      if (grp) {
+        sfx.select();
+        this.bridge.inspectGroupMembers(grp.href || grp.id);
+        this.pushToast('Syncing Group Members', grp.name, 'blurple');
+      }
+      return;
+    }
+    const grpCall = target.closest<HTMLElement>('[data-cc-group-call]');
+    if (grpCall) {
+      const id = grpCall.getAttribute('data-cc-group-call') || '';
+      const grp = snap.friends.find((f) => f.id === id);
+      if (grp) {
+        sfx.joinVoice();
+        this.bridge.callFriend(grp.href || grp.id);
+        this.closeGroupModal();
+      }
+      return;
+    }
+    const grpChat = target.closest<HTMLElement>('[data-cc-group-chat]');
+    if (grpChat) {
+      const id = grpChat.getAttribute('data-cc-group-chat') || '';
+      const grp = snap.friends.find((f) => f.id === id);
+      if (grp) {
+        sfx.select();
+        this.bridge.openDm(grp.href || grp.id);
+        this.closeGroupModal();
+        if (this.onRequestClassicUi) {
+          this.onRequestClassicUi(true);
+        } else {
+          void ipc.toggleClassicUi(true);
+        }
+      }
+      return;
+    }
+    if (target.closest('[data-cc-group-close]')) {
+      sfx.nav();
+      this.closeGroupModal();
+      return;
+    }
+    const grpInvite = target.closest<HTMLElement>('[data-cc-group-invite]');
+    if (grpInvite) {
+      const id = grpInvite.getAttribute('data-cc-group-invite') || '';
+      const grp = snap.friends.find((f) => f.id === id);
+      if (grp) {
+        this.bridge.openDm(grp.href || grp.id);
+      }
+      this.openGroupPicker('invite');
+      return;
+    }
+    const gpToggle = target.closest<HTMLElement>('[data-cc-gp-toggle]');
+    if (gpToggle) {
+      const name = gpToggle.getAttribute('data-cc-gp-toggle') || '';
+      if (name) {
+        sfx.nav();
+        if (this.groupPickerSelected.has(name)) {
+          this.groupPickerSelected.delete(name);
+        } else {
+          this.groupPickerSelected.add(name);
+        }
+        this.render(this.lastSnapshot);
+      }
+      return;
+    }
+    const sbClip = target.closest<HTMLElement>('[data-cc-sb-clip]');
+    if (sbClip) {
+      const idOrName = sbClip.getAttribute('data-cc-sb-clip') || '';
+      const label = sbClip.getAttribute('data-cc-sb-name') || idOrName;
+      if (idOrName) {
+        sfx.select();
+        (this.bridge as Wave2Bridge).playSoundboardClip?.(idOrName);
+        this.pushToast('Soundboard', `Playing ${label}`, 'blurple');
+      }
+      return;
+    }
+    const msgReact = target.closest<HTMLElement>('[data-cc-msg-react]');
+    if (msgReact && this.activeMessageTarget) {
+      const emoji = msgReact.getAttribute('data-cc-msg-react') || '';
+      const msg = this.activeMessageTarget;
+      if (emoji) {
+        sfx.select();
+        (this.bridge as Wave2Bridge).reactToMessage?.(msg.id, emoji);
+        this.pushToast('Reaction Added', `${emoji} on ${msg.author}'s message`, 'blurple');
+        this.closeMessageModal();
+      }
+      return;
+    }
+    const msgViewImg = target.closest<HTMLElement>('[data-cc-msg-view-img]');
+    if (msgViewImg) {
+      const url = msgViewImg.getAttribute('data-cc-msg-view-img') || '';
+      if (url) {
+        sfx.select();
+        this.lightboxImageUrl = url;
+        this.lastFocusedKey = 'lightbox-close';
+        this.render(this.lastSnapshot);
+      }
+      return;
+    }
+    const dmCall = target.closest<HTMLElement>('[data-cc-dm-call]');
+    if (dmCall) {
+      const id = dmCall.getAttribute('data-cc-dm-call') || '';
+      const fr = snap.friends.find((f) => f.id === id);
+      if (fr) {
+        sfx.joinVoice();
+        this.bridge.callFriend(fr.href || fr.id);
+        this.closeDmModal();
+        this.pushToast(
+          fr.activeCall ? `Joining ${fr.name}'s Call...` : `Calling ${fr.name}...`,
+          'Direct Voice',
+          'green'
+        );
+      }
+      return;
+    }
+    const dmChat = target.closest<HTMLElement>('[data-cc-dm-chat]');
+    if (dmChat) {
+      const id = dmChat.getAttribute('data-cc-dm-chat') || '';
+      const fr = snap.friends.find((f) => f.id === id);
+      if (fr) {
+        sfx.select();
+        this.bridge.openDm(fr.href || fr.id);
+        this.closeDmModal();
+        this.preDmChatFocusKey = this.preModalFocusKey ?? this.lastFocusedKey;
+        this.dmChatTargetId = fr.id;
+        this.activeTab = 'friends';
+        this.lastFocusedKey = 'dm-reply-osk';
+        this.render(this.lastSnapshot);
+      }
+      return;
+    }
+    const dmPing = target.closest<HTMLElement>('[data-cc-dm-ping]');
+    if (dmPing) {
+      const id = dmPing.getAttribute('data-cc-dm-ping') || '';
+      const fr = snap.friends.find((f) => f.id === id);
+      if (fr) {
+        this.closeDmModal();
+        this.openQuickModal(fr);
+      }
+      return;
+    }
+    if (target.closest('[data-cc-dm-close]')) {
+      sfx.nav();
+      this.closeDmModal();
+      return;
+    }
+
+    // 5. Innermost nested controls (must precede outer card/row handlers)
+    const pinVc = target.closest<HTMLElement>('[data-cc-pin-vc]');
+    if (pinVc) {
+      const vcId = pinVc.getAttribute('data-cc-pin-vc') || '';
+      if (vcId) {
+        sfx.select();
+        this.bridge.togglePinChannel(vcId);
+      }
+      return;
+    }
+
+    const pinAudio = target.closest<HTMLElement>('[data-cc-pin-audio]');
+    if (pinAudio) {
+      const kind = pinAudio.getAttribute('data-cc-pin-audio');
+      const id = pinAudio.getAttribute('data-cc-pin-audio-id') || '';
+      const name = pinAudio.getAttribute('data-cc-pin-audio-name') || 'Audio Device';
+      const isActive = pinAudio.getAttribute('data-cc-pin-active') === 'true';
+      const isInput = kind === 'input';
+      const nextId = isActive ? null : id;
+      sfx.select();
+      if (isInput) {
+        this.preferredAudioInputId = nextId;
+      } else {
+        this.preferredAudioOutputId = nextId;
+      }
+      if (this.systemSnap) {
+        this.systemSnap = isInput
+          ? { ...this.systemSnap, preferredAudioInputId: nextId }
+          : { ...this.systemSnap, preferredAudioOutputId: nextId };
+        this.render(this.lastSnapshot);
+      }
+      void sysIpc.setPreferredAudioDevice?.(isInput, nextId)?.then(() => {
+        this.pushToast(
+          isInput ? 'Preferred Microphone' : 'Preferred TV Audio',
+          nextId ? `Pinned ${name}` : 'Unpinned',
+          nextId ? 'green' : 'blurple'
+        );
+        this.refreshSystemSnapshot();
+      });
+      return;
+    }
+
+    const ownVolStep = target.closest<HTMLElement>('[data-cc-own-vol-step]');
+    if (ownVolStep) {
+      const [kind, deltaRaw] = (ownVolStep.getAttribute('data-cc-own-vol-step') || '').split(':');
+      const delta = Number(deltaRaw || '0');
+      if ((kind === 'input' || kind === 'output') && delta) {
+        sfx.nav();
+        const cur = kind === 'input' ? snap.selfInputVolume : snap.selfOutputVolume;
+        this.bridge.setDiscordOwnVolume(kind, cur + delta);
+      }
+      return;
+    }
+
+    const volDelta = target.closest<HTMLElement>('[data-cc-vol-delta]');
+    if (volDelta) {
+      const userId = volDelta.getAttribute('data-cc-vol-id') || '';
+      const delta = Number(volDelta.getAttribute('data-cc-vol-delta') || '0');
+      const current = snap.participants.find((p) => p.id === userId)?.volume ?? 100;
+      sfx.nav();
+      this.bridge.setUserVolume(userId, current + delta);
+      return;
+    }
+
+    const userMute = target.closest<HTMLElement>('[data-cc-user-mute]');
+    if (userMute) {
+      const userId = userMute.getAttribute('data-cc-user-mute') || '';
+      const muted = this.bridge.toggleUserLocalMute(userId);
+      sfx.mute(muted);
+      return;
+    }
+
+    const sysVolStep = target.closest<HTMLElement>('[data-cc-sys-vol-step]');
+    if (sysVolStep) {
+      const [kind, deltaRaw] = (sysVolStep.getAttribute('data-cc-sys-vol-step') || '').split(':');
+      const delta = Number(deltaRaw || '0');
+      if ((kind === 'output' || kind === 'input') && delta) {
+        sfx.nav();
+        const cur =
+          kind === 'output'
+            ? this.systemSnap?.defaultOutputVolume ?? 100
+            : this.systemSnap?.defaultInputVolume ?? 100;
+        const next = Math.max(0, Math.min(100, cur + delta));
+        this.sysVolHoldUntil[kind] = Date.now() + 1800;
+        if (this.systemSnap) {
+          this.systemSnap =
+            kind === 'output'
+              ? { ...this.systemSnap, defaultOutputVolume: next }
+              : { ...this.systemSnap, defaultInputVolume: next };
+          this.render(this.lastSnapshot);
+        }
+        const prevTimer = this.sysVolDebounce[kind];
+        if (prevTimer !== null) {
+          window.clearTimeout(prevTimer);
+        }
+        this.sysVolDebounce[kind] = window.setTimeout(() => {
+          this.sysVolDebounce[kind] = null;
+          void ipc.setEndpointVolume(kind, next);
+        }, 90);
+      }
+      return;
+    }
+
+    const sysMute = target.closest<HTMLElement>('[data-cc-sys-mute]');
+    if (sysMute) {
+      const kind = sysMute.getAttribute('data-cc-sys-mute');
+      if (kind === 'output' || kind === 'input') {
+        const nextMuted = sysMute.getAttribute('data-cc-sys-muted') !== 'true';
+        this.sysMuteHoldUntil[kind] = Date.now() + 1800;
+        sfx.mute(nextMuted);
+        if (this.systemSnap) {
+          this.systemSnap =
+            kind === 'output'
+              ? { ...this.systemSnap, defaultOutputMuted: nextMuted }
+              : { ...this.systemSnap, defaultInputMuted: nextMuted };
+          this.render(this.lastSnapshot);
+        }
+        void ipc.setEndpointMute(kind, nextMuted);
+      }
+      return;
+    }
+
+    const watchStream = target.closest<HTMLElement>('[data-cc-watch-stream]');
+    if (watchStream) {
+      const owner = watchStream.getAttribute('data-cc-watch-stream') || '';
+      sfx.select();
+      if (snap.isWatchingStream && owner && snap.activeStreamOwner === owner) {
+        (this.bridge as Wave2Bridge).stopWatchingStream?.();
+        this.pushToast('Stream Theater', 'Exited stream view', 'rose');
+      } else {
+        (this.bridge as Wave2Bridge).watchStream?.(owner || undefined);
+        this.pushToast('Watching Stream', owner || 'Live Stream', 'green');
+      }
+      return;
+    }
+
+    const appVolStep = target.closest<HTMLElement>('[data-cc-app-vol-step]');
+    if (appVolStep) {
+      const [pidRaw, deltaRaw] = (appVolStep.getAttribute('data-cc-app-vol-step') || '').split(':');
+      const pid = Number(pidRaw || '0');
+      const delta = Number(deltaRaw || '0');
+      if (pid && delta && this.systemSnap?.appAudioSessions) {
+        const curr = this.systemSnap.appAudioSessions.find((s) => s.pid === pid)?.volume ?? 100;
+        const next = Math.max(0, Math.min(100, curr + delta));
+        sfx.nav();
+        this.appVolHoldUntil.set(pid, Date.now() + 1800);
+        this.systemSnap = {
+          ...this.systemSnap,
+          appAudioSessions: this.systemSnap.appAudioSessions.map((s) =>
+            s.pid === pid ? { ...s, volume: next } : s
+          )
+        };
+        this.render(this.lastSnapshot);
+        const prev = this.appVolDebounce.get(pid);
+        if (prev !== undefined) window.clearTimeout(prev);
+        this.appVolDebounce.set(
+          pid,
+          window.setTimeout(() => {
+            this.appVolDebounce.delete(pid);
+            void sysIpc.setAppSessionVolume?.(pid, next);
+          }, 90)
+        );
+      }
+      return;
+    }
+
+    const appMute = target.closest<HTMLElement>('[data-cc-app-mute]');
+    if (appMute) {
+      const pid = Number(appMute.getAttribute('data-cc-app-mute') || '0');
+      if (pid && this.systemSnap?.appAudioSessions) {
+        const nextMuted = appMute.getAttribute('data-cc-app-muted') !== 'true';
+        this.appMuteHoldUntil.set(pid, Date.now() + 1800);
+        sfx.mute(nextMuted);
+        this.systemSnap = {
+          ...this.systemSnap,
+          appAudioSessions: this.systemSnap.appAudioSessions.map((s) =>
+            s.pid === pid ? { ...s, muted: nextMuted } : s
+          )
+        };
+        this.render(this.lastSnapshot);
+        void sysIpc.setAppSessionMute?.(pid, nextMuted);
+      }
+      return;
+    }
+
+    const mixStep = target.closest<HTMLElement>('[data-cc-mix-step]');
+    if (mixStep) {
+      const delta = Number(mixStep.getAttribute('data-cc-mix-step') || '0');
+      if (delta) {
+        sfx.nav();
+        const next = Math.max(-100, Math.min(100, this.gameChatBalance + delta));
+        this.gameChatBalance = next;
+        this.render(this.lastSnapshot);
+        if (this.gameChatDebounce !== null) {
+          window.clearTimeout(this.gameChatDebounce);
+        }
+        this.gameChatDebounce = window.setTimeout(() => {
+          this.gameChatDebounce = null;
+          void sysIpc.setGameChatBalance?.(next);
+        }, 90);
+      }
+      return;
+    }
+
+    const callBtn = target.closest<HTMLElement>('[data-cc-call-btn]');
+    if (callBtn) {
+      const frId = callBtn.getAttribute('data-cc-call-btn') || '';
+      const fr = snap.friends.find((f) => f.id === frId);
+      const ongoing = snap.ongoingDmCalls.find((c) => c.friendId === frId || c.dmId === frId);
+      const dest = fr?.href || ongoing?.href || frId;
+      const name = fr?.name || ongoing?.name || 'Friend';
+      const isJoining = Boolean(fr?.activeCall || ongoing);
+      sfx.joinVoice();
+      this.bridge.callFriend(dest);
+      this.pushToast(
+        isJoining ? `Joining ${name}'s Call...` : `Calling ${name}...`,
+        'Direct Voice',
+        'green'
+      );
+      return;
+    }
+
+    const openDm = target.closest<HTMLElement>('[data-cc-open-dm]');
+    if (openDm) {
+      const frId = openDm.getAttribute('data-cc-open-dm') || '';
+      const fr = snap.friends.find((f) => f.id === frId);
+      sfx.select();
+      this.bridge.openDm(fr?.href || frId);
+      this.preDmChatFocusKey = this.lastFocusedKey;
+      this.dmChatTargetId = frId;
+      this.activeTab = 'friends';
+      this.lastFocusedKey = 'dm-reply-osk';
+      this.render(this.lastSnapshot);
+      return;
+    }
+
+    const pingBtn = target.closest<HTMLElement>('[data-cc-ping-btn]');
+    if (pingBtn) {
+      const frId = pingBtn.getAttribute('data-cc-ping-btn') || '';
+      const fr = snap.friends.find((f) => f.id === frId);
+      if (fr) this.openQuickModal(fr);
+      return;
+    }
+
+    const frTabBtn = target.closest<HTMLElement>('[data-cc-friends-tab]');
+    if (frTabBtn) {
+      const next = (frTabBtn.getAttribute('data-cc-friends-tab') || 'recent') as FriendsDirectoryTab;
+      this.friendsFilter = next;
+      sfx.tab();
+      if (next !== 'recent') {
+        this.bridge.syncFriendsDirectory(next);
+      }
+      this.lastFocusedKey = `fr-tab-${next}`;
+      this.render(this.lastSnapshot);
+      return;
+    }
+
+    const dirCall = target.closest<HTMLElement>('[data-cc-dir-call]');
+    if (dirCall) {
+      const idOrName = dirCall.getAttribute('data-cc-dir-call') || '';
+      const name = dirCall.getAttribute('data-cc-dir-name') || idOrName;
+      sfx.joinVoice();
+      const ok = this.bridge.callDirectoryFriend(idOrName);
+      this.pushToast(
+        ok ? `Calling ${name}...` : 'Direct Call',
+        ok ? 'Direct Voice' : `Could not call ${name}`,
+        ok ? 'green' : 'rose'
+      );
+      return;
+    }
+
+    const dirMsg = target.closest<HTMLElement>('[data-cc-dir-msg]');
+    if (dirMsg) {
+      const idOrName = dirMsg.getAttribute('data-cc-dir-msg') || '';
+      const name = dirMsg.getAttribute('data-cc-dir-name') || idOrName;
+      sfx.select();
+      const ok = this.bridge.messageDirectoryFriend(idOrName);
+      if (ok) {
+        const matched = this.lastSnapshot.friends.find(
+          (f) => f.id === idOrName || f.name.toLowerCase() === name.toLowerCase()
+        );
+        if (matched) {
+          this.preDmChatFocusKey = this.lastFocusedKey;
+          this.dmChatTargetId = matched.id;
+          this.activeTab = 'friends';
+          this.lastFocusedKey = 'dm-reply-osk';
+          this.render(this.lastSnapshot);
+        } else {
+          this.pushToast(`Opening Chat with ${name}`, 'Direct Messages', 'blurple');
+        }
+      } else {
+        this.pushToast('Open Chat', `Could not open chat with ${name}`, 'rose');
+      }
+      return;
+    }
+
+    const dirAccept = target.closest<HTMLElement>('[data-cc-dir-accept]');
+    if (dirAccept) {
+      const idOrName = dirAccept.getAttribute('data-cc-dir-accept') || '';
+      const name = dirAccept.getAttribute('data-cc-dir-name') || idOrName;
+      sfx.joinVoice();
+      const ok = this.bridge.respondFriendRequest(idOrName, true);
+      this.pushToast(
+        ok ? 'Friend Request Accepted' : 'Friend Request',
+        ok ? `${name} added to friends` : `Could not accept ${name}`,
+        ok ? 'green' : 'rose'
+      );
+      if (ok) this.bridge.syncFriendsDirectory('pending');
+      return;
+    }
+
+    const dirDecline = target.closest<HTMLElement>('[data-cc-dir-decline]');
+    if (dirDecline) {
+      const idOrName = dirDecline.getAttribute('data-cc-dir-decline') || '';
+      const name = dirDecline.getAttribute('data-cc-dir-name') || idOrName;
+      const isCancel = dirDecline.getAttribute('data-cc-dir-cancel') === 'true';
+      sfx.leaveVoice();
+      const ok = this.bridge.respondFriendRequest(idOrName, false);
+      this.pushToast(
+        isCancel ? 'Request Cancelled' : 'Request Declined',
+        ok ? name : `Could not update ${name}`,
+        'rose'
+      );
+      if (ok) this.bridge.syncFriendsDirectory('pending');
+      return;
+    }
+
+    const membersBtn = target.closest<HTMLElement>('[data-cc-members-btn]');
+    if (membersBtn) {
+      const frId = membersBtn.getAttribute('data-cc-members-btn') || '';
+      const fr = snap.friends.find((f) => f.id === frId);
+      if (fr) this.openGroupModal(fr);
+      return;
+    }
+
+    // 6. Specific data attributes
+    const tabBtn = target.closest<HTMLElement>('[data-cc-tab]');
+    if (tabBtn) {
+      const tab = tabBtn.getAttribute('data-cc-tab') as ConsoleTab;
+      if (tab) this.setTab(tab);
+      return;
+    }
+
+    const chanBtn = target.closest<HTMLElement>('[data-cc-select-channel]');
+    if (chanBtn) {
+      const chId = chanBtn.getAttribute('data-cc-select-channel') || '';
+      const guildId = chanBtn.getAttribute('data-cc-channel-guild') || undefined;
+      sfx.select();
+      this.bridge.selectTextChannel(chId, guildId);
+      return;
+    }
+
+    const joinVc = target.closest<HTMLElement>('[data-cc-join-vc]');
+    if (joinVc) {
+      const vcId = joinVc.getAttribute('data-cc-join-vc') || '';
+      const guildId = joinVc.getAttribute('data-cc-join-guild') || undefined;
+      const alreadyJoined = joinVc.getAttribute('data-cc-vc-joined') === 'true';
+      if (alreadyJoined) {
+        this.bridge.disconnectVoice();
+        this.pushToast('Left Voice Channel', 'Disconnected from voice', 'rose');
+        return;
+      }
+      sfx.joinVoice();
+      this.bridge.joinVoiceChannel(vcId, guildId);
+      this.pushToast('Joining Voice Channel', '', 'green');
+      return;
+    }
+
+    const srvBtn = target.closest<HTMLElement>('[data-cc-select-srv]');
+    if (srvBtn) {
+      const guildId = srvBtn.getAttribute('data-cc-select-srv') || '';
+      this.selectedGuildId = guildId;
+      sfx.select();
+      this.bridge.selectServer(guildId);
+      return;
+    }
+
+    const closeHwndBtn = target.closest<HTMLElement>('[data-cc-close-hwnd]');
+    if (closeHwndBtn) {
+      const hwnd = Number(closeHwndBtn.getAttribute('data-cc-close-hwnd') || '0');
+      const title = closeHwndBtn.getAttribute('data-cc-close-title') || 'Application';
+      if (hwnd) {
+        sfx.select();
+        this.preModalFocusKey = this.lastFocusedKey;
+        this.confirmModal = {
+          title: `Close ${title}?`,
+          subtitle: 'Choose Close Window to ask nicely, or Force Kill if a game is frozen.',
+          confirmLabel: 'Close Window (✕)',
+          altLabel: 'Force Kill',
+          kind: 'close-app',
+          hwnd
+        };
+        this.lastFocusedKey = 'confirm-primary';
+        this.render(this.lastSnapshot);
+      }
+      return;
+    }
+
+    const focusHwndBtn = target.closest<HTMLElement>('[data-cc-focus-hwnd]');
+    if (focusHwndBtn) {
+      const hwnd = Number(focusHwndBtn.getAttribute('data-cc-focus-hwnd') || '0');
+      if (hwnd) {
+        sfx.select();
+        void ipc.focusAppWindow(hwnd).then(() => this.refreshSystemSnapshot());
+      }
+      return;
+    }
+
+    const audioBtn = target.closest<HTMLElement>('[data-cc-audio-id]');
+    if (audioBtn) {
+      const id = audioBtn.getAttribute('data-cc-audio-id') || '';
+      const name = audioBtn.getAttribute('data-cc-audio-name') || 'Audio Device';
+      if (id) {
+        sfx.select();
+        void ipc.setDefaultAudioDevice(id).then(() => {
+          this.pushToast('Default Audio Switched', name, 'green');
+          this.refreshSystemSnapshot();
+        });
+      }
+      return;
+    }
+
+    const launcherBtn = target.closest<HTMLElement>('[data-cc-launcher-id]');
+    if (launcherBtn) {
+      const id = launcherBtn.getAttribute('data-cc-launcher-id') || '';
+      const name = launcherBtn.getAttribute('data-cc-launcher-name') || 'Launcher';
+      if (id) {
+        sfx.select();
+        void sysIpc.launchOrFocusLauncher?.(id)?.then((msg) => {
+          this.pushToast(name, msg || 'Launched', msg ? 'green' : 'blurple');
+          window.setTimeout(() => this.refreshSystemSnapshot(), 600);
+        });
+      }
+      return;
+    }
+
+    const dispModeBtn = target.closest<HTMLElement>('[data-cc-disp-mode]');
+    if (dispModeBtn) {
+      const parts = (dispModeBtn.getAttribute('data-cc-disp-mode') || '').split(':');
+      const width = Number(parts[0] || '0');
+      const height = Number(parts[1] || '0');
+      const refreshHz = Number(parts[2] || '60');
+      if (width > 0 && height > 0 && refreshHz > 0) {
+        const prevDisp = this.systemSnap?.display;
+        if (
+          prevDisp &&
+          prevDisp.width === width &&
+          prevDisp.height === height &&
+          prevDisp.refreshHz === refreshHz
+        ) {
+          sfx.nav();
+          this.pushToast('Display Mode Active', `${width}×${height} @ ${refreshHz} Hz`, 'green');
+          return;
+        }
+        sfx.select();
+        void sysIpc.setDisplayMode?.(width, height, refreshHz)?.then((res) => {
+          if (res && typeof res === 'object' && !ipc.getLastError()) {
+            const applied = res as DisplaySummary;
+            const aw = applied.width || width;
+            const ah = applied.height || height;
+            const ahz = applied.refreshHz || refreshHz;
+            if (this.systemSnap) {
+              this.systemSnap = { ...this.systemSnap, display: applied };
+            }
+            if (prevDisp && prevDisp.width === aw && prevDisp.height === ah && prevDisp.refreshHz === ahz) {
+              this.render(this.lastSnapshot);
+              this.pushToast('Display Mode Active', `${aw}×${ah} @ ${ahz} Hz`, 'green');
+            } else {
+              this.openDisplayConfirmModal(aw, ah, ahz);
+            }
+          } else {
+            this.pushToast(
+              'Display Mode Unsupported',
+              ipc.getLastError() || `${width}×${height} @ ${refreshHz} Hz failed`,
+              'rose'
+            );
+          }
+        });
+      }
+      return;
+    }
+
+    const btBtn = target.closest<HTMLElement>('[data-cc-bt-id]');
+    if (btBtn) {
+      const id = btBtn.getAttribute('data-cc-bt-id') || '';
+      const connect = btBtn.getAttribute('data-cc-bt-connect') === 'true';
+      const name = btBtn.getAttribute('data-cc-bt-name') || 'Bluetooth Device';
+      if (id) {
+        sfx.select();
+        void ipc.toggleBluetoothDevice(id, connect).then((msg) => {
+          this.pushToast(name, msg || (connect ? 'Connect requested' : 'Disconnected'), 'blurple');
+          window.setTimeout(() => this.refreshSystemSnapshot(), 600);
+        });
+      }
+      return;
+    }
+
+    const launchGameBtn = target.closest<HTMLElement>('[data-cc-launch-game]');
+    if (launchGameBtn) {
+      const launchUri = launchGameBtn.getAttribute('data-cc-launch-game') || '';
+      const title = launchGameBtn.getAttribute('data-cc-game-title') || 'Game';
+      if (launchUri) {
+        sfx.select();
+        void ipc.launchGame(launchUri).then((msg) => {
+          if (msg !== null) {
+            this.pushToast('Launching Game', msg || title, 'green');
+          } else {
+            this.pushToast('Launch Failed', ipc.getLastError() || `Could not launch ${title}`, 'rose');
+          }
+          window.setTimeout(() => {
+            this.refreshSystemSnapshot();
+            this.loadGameLibrary(false);
+          }, 1200);
+        });
+      }
+      return;
+    }
+
+    const wifiBtn = target.closest<HTMLElement>('[data-cc-wifi-ssid]');
+    if (wifiBtn) {
+      const ssid = wifiBtn.getAttribute('data-cc-wifi-ssid') || '';
+      if (ssid) {
+        sfx.select();
+        void ipc.connectWifi(ssid).then((msg) => {
+          if (msg === null && ipc.getLastError().includes('NEEDS_PASSWORD')) {
+            this.osk.open(null, {
+              targetLabel: `Wi-Fi Password for ${ssid}`,
+              onFocusReset: (key) => this.onFocusRestore?.(key ?? 'osk-start'),
+              onClose: () => this.onFocusRestore?.(wifiBtn.getAttribute('data-cc-focus-key')),
+              onSubmitText: (pw) => {
+                void ipc.connectWifi(ssid, pw).then((res) => {
+                  if (res !== null) {
+                    this.pushToast('Wi-Fi Connected', res || `Connected to ${ssid}`, 'green');
+                  } else {
+                    this.pushToast(
+                      'Wi-Fi Error',
+                      ipc.getLastError() || `Could not connect to ${ssid}`,
+                      'rose'
+                    );
+                  }
+                  window.setTimeout(() => this.refreshSystemSnapshot(), 1500);
+                });
+              }
+            });
+            return;
+          }
+          if (msg !== null) {
+            this.pushToast('Wi-Fi', msg || `Connecting to ${ssid}`, 'green');
+          } else {
+            this.pushToast('Wi-Fi Error', ipc.getLastError() || `Failed to connect to ${ssid}`, 'rose');
+          }
+          window.setTimeout(() => this.refreshSystemSnapshot(), 1500);
+        });
+      }
+      return;
+    }
+
+    const powerBtn = target.closest<HTMLElement>('[data-cc-power]');
+    if (powerBtn) {
+      const action = (powerBtn.getAttribute('data-cc-power') || 'sleep') as
+        | 'sleep'
+        | 'restart'
+        | 'shutdown';
+      const label =
+        action === 'sleep' ? 'Sleep PC' : action === 'restart' ? 'Restart PC' : 'Shut Down PC';
+      sfx.select();
+      this.preModalFocusKey = this.lastFocusedKey;
+      this.confirmModal = {
+        title: `Confirm ${label}?`,
+        subtitle: 'Any unsaved game or app progress may be interrupted.',
+        confirmLabel: `${label} (✕)`,
+        kind: 'power',
+        powerAction: action
+      };
+      this.lastFocusedKey = 'confirm-primary';
+      this.render(this.lastSnapshot);
+      return;
+    }
+
+    const spCmdBtn = target.closest<HTMLElement>('[data-cc-sp-cmd]');
+    if (spCmdBtn) {
+      const cmd = spCmdBtn.getAttribute('data-cc-sp-cmd') || '';
+      if (cmd) {
+        sfx.select();
+        void ipc.spotifyControl(cmd);
+      }
+      return;
+    }
+
+    const spViewBtn = target.closest<HTMLElement>('[data-cc-sp-view]');
+    if (spViewBtn) {
+      const view = spViewBtn.getAttribute('data-cc-sp-view') || 'playlists';
+      this.spotifyFilter = 'all';
+      if (this.spotifySnap) {
+        this.spotifySnap = { ...this.spotifySnap, activeView: view };
+        this.render(this.lastSnapshot);
+      }
+      sfx.tab();
+      void ipc.spotifyControl('set-view', view);
+      return;
+    }
+
+    const spFilterBtn = target.closest<HTMLElement>('[data-cc-sp-filter]');
+    if (spFilterBtn) {
+      const f = (spFilterBtn.getAttribute('data-cc-sp-filter') || 'all') as
+        | 'all'
+        | 'playlist'
+        | 'album'
+        | 'station'
+        | 'artist';
+      this.spotifyFilter = f;
+      sfx.nav();
+      this.render(this.lastSnapshot);
+      return;
+    }
+
+    const spRecentBtn = target.closest<HTMLElement>('[data-cc-sp-recent]');
+    if (spRecentBtn) {
+      const query = spRecentBtn.getAttribute('data-cc-sp-recent') || '';
+      if (query) {
+        sfx.select();
+        this.recordSpotifySearch(query);
+        void ipc.spotifyControl('search', query);
+        this.pushToast('Searching Spotify', query, 'green');
+      }
+      return;
+    }
+
+    const spSeekRow = target.closest<HTMLElement>('[data-cc-spotify-seek="true"]');
+    if (spSeekRow) {
+      const bar = spSeekRow.querySelector<HTMLElement>('.cc-sp-seek-bar');
+      if (bar) {
+        const r = bar.getBoundingClientRect();
+        if (r.width > 8) {
+          const pct = Math.max(0, Math.min(100, Math.round(((e.clientX - r.left) / r.width) * 100)));
+          sfx.nav();
+          if (this.spotifySnap) {
+            this.spotifySnap = { ...this.spotifySnap, progressPct: pct };
+            this.render(this.lastSnapshot);
+          }
+          void ipc.spotifyControl('seek', null, pct);
+        }
+      }
+      return;
+    }
+
+    const spColBtn = target.closest<HTMLElement>('[data-cc-sp-collection]');
+    if (spColBtn) {
+      const href = spColBtn.getAttribute('data-cc-sp-collection') || '';
+      if (href) {
+        sfx.select();
+        void ipc.spotifyControl('play-collection', href, 0);
+      }
+      return;
+    }
+
+    const spTrackBtn = target.closest<HTMLElement>('[data-cc-sp-track]');
+    if (spTrackBtn) {
+      const idx = Number(spTrackBtn.getAttribute('data-cc-sp-track'));
+      if (Number.isFinite(idx)) {
+        sfx.select();
+        void ipc.spotifyControl('play-track', null, idx);
+      }
+      return;
+    }
+
+    // 7. Generic action dispatch
+    const actionEl = target.closest<HTMLElement>('[data-cc-action]');
+    if (actionEl) {
+      const action = actionEl.getAttribute('data-cc-action') || '';
+      switch (action) {
+        case 'tab-prev':
+          this.switchTab(-1);
+          return;
+        case 'tab-next':
+          this.switchTab(1);
+          return;
+        case 'toggle-sfx':
+          sfx.enabled = !sfx.enabled;
+          if (sfx.enabled) sfx.select();
+          this.render(this.lastSnapshot);
+          return;
+        case 'classic-ui':
+          sfx.tab();
+          if (this.onRequestClassicUi) {
+            this.onRequestClassicUi(true);
+          } else {
+            void ipc.toggleClassicUi(true);
+          }
+          return;
+        case 'hide-overlay':
+          sfx.select();
+          if (this.onRequestDismiss) {
+            this.onRequestDismiss();
+          } else {
+            void ipc.setHudMode(snap.inVoice ? 'PIP_VOICE' : 'HIDDEN');
+          }
+          return;
+        case 'close-app':
+          this.openQuitModal();
+          return;
+        case 'toggle-maximize':
+          sfx.nav();
+          void ipc.toggleMaximize();
+          return;
+        case 'toggle-mute':
+          sfx.mute(!snap.selfMuted);
+          this.bridge.toggleSelfMute();
+          return;
+        case 'toggle-deafen':
+          sfx.mute(!snap.selfDeafened);
+          this.bridge.toggleSelfDeafen();
+          return;
+        case 'disconnect':
+          sfx.leaveVoice();
+          this.bridge.disconnectVoice();
+          this.pushToast('Disconnected', 'Voice session ended', 'rose');
+          return;
+        case 'cancel-call':
+          sfx.leaveVoice();
+          if (!this.bridge.cancelOutgoingCall()) {
+            this.bridge.disconnectVoice();
+          }
+          this.pushToast('Call Cancelled', snap.outgoingCallName || 'Outgoing call ended', 'rose');
+          return;
+        case 'open-group-picker-create':
+          this.openGroupPicker('create');
+          return;
+        case 'open-group-picker-invite':
+          this.openGroupPicker('invite');
+          return;
+        case 'gp-confirm': {
+          const names = Array.from(this.groupPickerSelected);
+          if (names.length === 0) {
+            sfx.nav();
+            this.pushToast('Select Friends', 'Choose at least one friend first', 'rose');
+            return;
+          }
+          sfx.select();
+          const mode = this.groupPickerMode;
+          const b = this.bridge as Wave2Bridge;
+          const ok =
+            mode === 'create'
+              ? b.createGroupDm?.(names) !== false
+              : b.inviteFriendsToActiveDm?.(names) !== false;
+          this.pushToast(
+            mode === 'create' ? 'Group DM' : 'Group Invite',
+            ok
+              ? `${mode === 'create' ? 'Created with' : 'Invited'} ${names.length} friend${names.length === 1 ? '' : 's'}`
+              : 'Action could not complete in Discord',
+            ok ? 'green' : 'rose'
+          );
+          this.closeGroupPicker();
+          return;
+        }
+        case 'gp-cancel':
+          sfx.nav();
+          this.closeGroupPicker();
+          return;
+        case 'toggle-screen-share': {
+          sfx.select();
+          const ok = (this.bridge as Wave2Bridge).toggleScreenShare?.() !== false;
+          this.pushToast(
+            'Screen Share',
+            snap.isScreenSharing ? 'Stopping screen share...' : ok ? 'Opening screen share...' : 'Join voice first',
+            ok ? 'blurple' : 'rose'
+          );
+          return;
+        }
+        case 'open-soundboard':
+          this.openSoundboardModal();
+          return;
+        case 'sb-refresh':
+          sfx.select();
+          (this.bridge as Wave2Bridge).openSoundboard?.();
+          this.pushToast('Soundboard', 'Refreshing clips from Discord...', 'blurple');
+          return;
+        case 'sb-close':
+          sfx.nav();
+          this.closeSoundboardModal();
+          return;
+        case 'exit-theater':
+          sfx.nav();
+          (this.bridge as Wave2Bridge).stopWatchingStream?.();
+          return;
+        case 'msg-reply-osk': {
+          const msg = this.activeMessageTarget;
+          if (!msg) return;
+          sfx.select();
+          const restoreKey = this.preModalFocusKey;
+          this.activeMessageTarget = null;
+          this.lightboxImageUrl = null;
+          this.preModalFocusKey = null;
+          this.render(this.lastSnapshot);
+          this.osk.open(null, {
+            targetLabel: `Reply to ${msg.author}`,
+            onFocusReset: (key) => this.onFocusRestore?.(key ?? 'osk-start'),
+            onClose: () => this.onFocusRestore?.(restoreKey),
+            onSubmitText: (text) => {
+              const trimmed = text.trim();
+              if (!trimmed) return;
+              (this.bridge as Wave2Bridge).replyToMessage?.(msg.id, trimmed);
+              this.pushToast(`Replied to ${msg.author}`, trimmed, 'green');
+            }
+          });
+          return;
+        }
+        case 'msg-modal-close':
+        case 'lightbox-close':
+          sfx.nav();
+          this.closeMessageModal();
+          return;
+        case 'mark-read':
+          sfx.select();
+          (this.bridge as Wave2Bridge).markChannelRead?.();
+          this.pushToast('Marked as Read', 'Channel cleared', 'green');
+          return;
+        case 'friends-add':
+          sfx.select();
+          this.osk.open(null, {
+            targetLabel: 'Enter Discord Username to Add Friend',
+            onFocusReset: (key) => this.onFocusRestore?.(key ?? 'osk-start'),
+            onClose: () => this.onFocusRestore?.('fr-add-friend'),
+            onSubmitText: (username) => {
+              const u = username.trim();
+              if (!u) return;
+              const ok = this.bridge.sendFriendRequest(u);
+              this.pushToast(
+                ok ? 'Friend Request Sent' : 'Friend Request',
+                ok ? `Sent friend request to ${u}` : `Could not send request to ${u}`,
+                ok ? 'green' : 'rose'
+              );
+              if (ok) {
+                this.bridge.syncFriendsDirectory('pending');
+              }
+            }
+          });
+          return;
+        case 'friends-sync':
+          sfx.select();
+          if (this.friendsFilter === 'recent') {
+            this.bridge.ensureDmsLoaded();
+            this.bridge.syncFriendsDirectory('online');
+          } else {
+            this.bridge.syncFriendsDirectory(this.friendsFilter);
+          }
+          this.pushToast('Syncing Friends', 'Refreshing Discord friends directory...', 'blurple');
+          return;
+        case 'enter-pip':
+          sfx.select();
+          if (this.onRequestDismiss) {
+            this.onRequestDismiss();
+          } else {
+            void ipc.setHudMode('PIP_VOICE');
+          }
+          return;
+        case 'answer-call':
+          sfx.joinVoice();
+          this.bridge.answerIncomingCall();
+          this.activeTab = 'hub';
+          this.lastFocusedKey = null;
+          this.pushToast('Answered Call', snap.incomingCall?.callerName || '', 'green');
+          return;
+        case 'decline-call':
+          sfx.leaveVoice();
+          this.bridge.declineIncomingCall();
+          this.lastFocusedKey = null;
+          this.pushToast('Call Declined', snap.incomingCall?.callerName || '', 'rose');
+          return;
+        case 'open-osk':
+          sfx.select();
+          this.openOskWithRestore(actionEl.getAttribute('data-cc-focus-key'));
+          return;
+        case 'toggle-krisp': {
+          sfx.select();
+          const ok = this.bridge.toggleNoiseSuppression();
+          this.pushToast(
+            'Krisp Noise Suppression',
+            ok ? 'Toggled in Discord' : 'Open voice controls first',
+            ok ? 'green' : 'rose'
+          );
+          return;
+        }
+        case 'cycle-status': {
+          const order: Array<'online' | 'idle' | 'dnd' | 'invisible'> = ['online', 'idle', 'dnd', 'invisible'];
+          const next = order[(order.indexOf(snap.selfStatus) + 1) % order.length];
+          sfx.select();
+          this.bridge.setSelfPresence(next);
+          this.pushToast('Discord Status', next.toUpperCase(), 'blurple');
+          return;
+        }
+        case 'close-dm-chat':
+          sfx.nav();
+          this.closeDmChat();
+          return;
+        case 'restore-tv-audio': {
+          const prefName = this.getPreferredAudioOutputName();
+          sfx.select();
+          void sysIpc.restorePreferredAudio?.()?.then(() => {
+            this.pushToast('Restored TV Audio', prefName, 'green');
+            this.refreshSystemSnapshot();
+          });
+          return;
+        }
+        case 'refocus-game':
+          sfx.select();
+          void sysIpc.refocusActiveGame?.()?.then((msg) => {
+            if (msg) {
+              this.pushToast('Returning to Game', msg, 'green');
+            }
+            this.refreshSystemSnapshot();
+          });
+          return;
+        case 'refresh-games':
+          sfx.select();
+          this.loadGameLibrary(true);
+          this.pushToast('Scanning Game Library', 'Checking Steam & Epic games...', 'blurple');
+          return;
+        case 'toggle-air-mouse':
+          sfx.select();
+          void ipc.setAirMouseEnabled(true).then((enabled) => {
+            if (enabled !== false) {
+              this.pushToast(
+                'Air Mouse Active',
+                'R-Stick Move • ✕ Click • □ Right-Click • ○ Exit',
+                'blurple'
+              );
+            } else {
+              this.pushToast('Air Mouse', ipc.getLastError() || 'Unavailable', 'rose');
+            }
+          });
+          return;
+        case 'force-kill-game': {
+          const activeGame = this.getActiveGame();
+          sfx.select();
+          this.preModalFocusKey = this.lastFocusedKey;
+          this.confirmModal = {
+            title: 'Force Kill Frozen Game?',
+            subtitle: activeGame
+              ? `Immediately terminate ${activeGame.title}? Unsaved progress will be lost.`
+              : 'Immediately terminate the active game process? Unsaved progress will be lost.',
+            confirmLabel: '⚡ Force Kill (✕)',
+            kind: 'force-kill-game'
+          };
+          this.lastFocusedKey = 'confirm-primary';
+          this.render(this.lastSnapshot);
+          return;
+        }
+        case 'sys-refresh':
+          sfx.select();
+          this.refreshSystemSnapshot();
+          this.pushToast('Refreshed System', 'Apps, Audio, Bluetooth & Wi-Fi', 'blurple');
+          return;
+        case 'sys-playnite':
+          sfx.select();
+          void ipc.launchOrFocusPlaynite().then((msg) => {
+            if (msg) {
+              this.pushToast('Playnite', msg, 'green');
+            } else {
+              this.pushToast('Playnite', 'Check %LOCALAPPDATA%\\Playnite installation', 'rose');
+            }
+          });
+          return;
+        case 'sys-bt-radio': {
+          const next = actionEl.getAttribute('data-cc-bt-next') === 'true';
+          sfx.select();
+          void ipc.setBluetoothEnabled(next).then(() => {
+            this.pushToast('Bluetooth Radio', next ? 'Turned On' : 'Turned Off', 'blurple');
+            window.setTimeout(() => this.refreshSystemSnapshot(), 600);
+          });
+          return;
+        }
+        case 'sys-bt-disc-pad':
+          sfx.select();
+          void ipc.disconnectController().then((count) => {
+            this.pushToast(
+              'Controller Bluetooth',
+              count && count > 0 ? `Disconnected ${count} controller(s)` : 'No active BT controller found',
+              count && count > 0 ? 'rose' : 'blurple'
+            );
+            window.setTimeout(() => this.refreshSystemSnapshot(), 500);
+          });
+          return;
+        case 'sys-wifi-toggle': {
+          const next = actionEl.getAttribute('data-cc-wifi-next') === 'true';
+          sfx.select();
+          void ipc.setWifiEnabled(next).then(() => {
+            this.pushToast('Wi-Fi Adapter', next ? 'Turned On' : 'Turned Off', 'blurple');
+            window.setTimeout(() => this.refreshSystemSnapshot(), 800);
+          });
+          return;
+        }
+        case 'sys-disp-hdr': {
+          const next = actionEl.getAttribute('data-cc-hdr-next') === 'true';
+          sfx.select();
+          void sysIpc.setDisplayHdr?.(next)?.then(() => {
+            this.pushToast('HDR Display', next ? 'Enabled' : 'Disabled', next ? 'green' : 'blurple');
+            window.setTimeout(() => this.refreshSystemSnapshot(), 500);
+          });
+          return;
+        }
+        case 'set-toggle-autostart': {
+          const next = actionEl.getAttribute('data-cc-autostart-next') === 'true';
+          sfx.select();
+          void ipc.setAutostartEnabled(next).then((enabled) => {
+            if (this.systemSnap && typeof enabled === 'boolean') {
+              this.systemSnap = { ...this.systemSnap, autostartEnabled: enabled };
+              this.render(this.lastSnapshot);
+            }
+            this.pushToast(
+              'Windows Boot Startup',
+              enabled ? 'Enabled (Task Scheduler)' : 'Disabled',
+              enabled ? 'green' : 'rose'
+            );
+            this.refreshSystemSnapshot();
+          });
+          return;
+        }
+        case 'opacity-down':
+          sfx.nav();
+          this.setBgOpacity(this.bgOpacity - 0.1);
+          return;
+        case 'opacity-up':
+          sfx.nav();
+          this.setBgOpacity(this.bgOpacity + 0.1);
+          return;
+        case 'set-trim-ram':
+          sfx.select();
+          void ipc.trimRamNow().then((mb) => {
+            if (typeof mb === 'number') {
+              this.pushToast('Memory Trimmed', `Current working set: ${mb} MB`, 'green');
+            }
+            this.refreshSystemSnapshot();
+          });
+          return;
+        case 'set-toggle-ramsaver':
+          this.ramSaver = !this.ramSaver;
+          safeStorageSet('couchcord.ram_saver.v1', String(this.ramSaver));
+          sfx.select();
+          void ipc.setRamSettings(this.ramSaver, this.ecoSuspendMinutes);
+          this.pushToast('Auto RAM Saver', this.ramSaver ? 'Enabled' : 'Disabled', 'blurple');
+          this.render(this.lastSnapshot);
+          return;
+        case 'set-cycle-ecosuspend': {
+          const cycle = [0, 2, 3, 5];
+          const nextIdx = (cycle.indexOf(this.ecoSuspendMinutes) + 1) % cycle.length;
+          this.ecoSuspendMinutes = cycle[nextIdx];
+          safeStorageSet('couchcord.eco_minutes.v1', String(this.ecoSuspendMinutes));
+          sfx.select();
+          void ipc.setRamSettings(this.ramSaver, this.ecoSuspendMinutes);
+          this.pushToast(
+            'Idle Eco-Suspend',
+            this.ecoSuspendMinutes === 0 ? 'Disabled' : `Sleep renderer after ${this.ecoSuspendMinutes} min`,
+            'blurple'
+          );
+          this.render(this.lastSnapshot);
+          return;
+        }
+        case 'set-resync-ds4':
+          sfx.select();
+          void ipc.resyncDs4windows().then((ok) => {
+            this.pushToast(
+              'DS4Windows Sync',
+              ok ? 'CouchCord profile and Auto Profiles synced' : 'DS4Windows folder not found',
+              ok ? 'green' : 'rose'
+            );
+            this.refreshSystemSnapshot();
+          });
+          return;
+        case 'set-toggle-auto-osk':
+          this.autoOsk = !this.autoOsk;
+          sfx.select();
+          void ipc.setAutoOskEnabled(this.autoOsk);
+          this.pushToast('Auto Controller Keyboard', this.autoOsk ? 'Enabled' : 'Disabled', 'blurple');
+          this.render(this.lastSnapshot);
+          return;
+        case 'set-audio-hijack-guard':
+          this.audioHijackGuard = !this.audioHijackGuard;
+          sfx.select();
+          if (this.systemSnap) {
+            this.systemSnap = { ...this.systemSnap, audioHijackGuard: this.audioHijackGuard };
+          }
+          void sysIpc.setAudioHijackGuard?.(this.audioHijackGuard);
+          this.pushToast(
+            'Controller Audio Hijack Guard',
+            this.audioHijackGuard ? 'Enabled' : 'Disabled',
+            this.audioHijackGuard ? 'green' : 'blurple'
+          );
+          this.render(this.lastSnapshot);
+          return;
+        case 'set-toggle-pip-perf':
+          this.pipPerfOverlay = !this.pipPerfOverlay;
+          sfx.select();
+          void ipc.setPipPerfOverlay(this.pipPerfOverlay);
+          this.emitAudioPrefsSync();
+          this.pushToast(
+            'Voice PiP Perf Strip',
+            this.pipPerfOverlay ? 'Enabled' : 'Disabled',
+            this.pipPerfOverlay ? 'green' : 'blurple'
+          );
+          this.render(this.lastSnapshot);
+          return;
+        case 'set-toggle-voice-ducking':
+          this.voiceDucking = !this.voiceDucking;
+          sfx.select();
+          void ipc.setVoiceDuckingEnabled(this.voiceDucking);
+          this.emitAudioPrefsSync();
+          this.pushToast(
+            'Smart Voice Auto-Ducking',
+            this.voiceDucking ? 'Enabled (-28%)' : 'Disabled',
+            this.voiceDucking ? 'green' : 'blurple'
+          );
+          this.render(this.lastSnapshot);
+          return;
+        case 'open-guide':
+          this.openGuideModal();
+          return;
+        case 'open-discord-settings':
+          sfx.tab();
+          this.bridge.openDiscordSettings();
+          if (this.onRequestClassicUi) {
+            this.onRequestClassicUi(true);
+          } else {
+            void ipc.toggleClassicUi(true);
+          }
+          return;
+        case 'sp-launch':
+          sfx.select();
+          this.pushToast('Spotify Player', 'Starting lazy Spotify player...', 'green');
+          void ipc.spotifyLaunch().then((sp) => {
+            if (sp) {
+              this.setSpotifySnapshot(sp);
+            } else {
+              const err = ipc.getLastError();
+              this.pushToast('Spotify Launch Failed', err || 'Could not start Spotify WebView', 'rose');
+            }
+            this.refreshSystemSnapshot();
+          });
+          return;
+        case 'sp-unload':
+          sfx.nav();
+          void ipc.spotifyUnload().then(() => {
+            this.setSpotifySnapshot({
+              active: false,
+              authenticated: false,
+              needsLogin: false,
+              classicUi: false,
+              isPlaying: false,
+              shuffle: false,
+              repeatMode: 'off',
+              volume: 100,
+              trackTitle: '',
+              artistName: '',
+              albumName: '',
+              coverUrl: null,
+              elapsedText: '0:00',
+              durationText: '0:00',
+              progressPct: 0,
+              collections: [],
+              tracks: [],
+              activeView: 'playlists',
+              searchQuery: ''
+            });
+            this.pushToast('Spotify Unloaded', 'Reclaimed Spotify WebView RAM', 'blurple');
+            this.refreshSystemSnapshot();
+          });
+          return;
+        case 'sp-open-classic':
+          sfx.tab();
+          void ipc.spotifySetClassic(true).then((sp) => {
+            if (sp) {
+              this.setSpotifySnapshot(sp);
+            } else {
+              const err = ipc.getLastError();
+              this.pushToast('Spotify Window Error', err || 'Could not open Spotify window', 'rose');
+            }
+          });
+          return;
+        case 'sp-vol-down':
+          sfx.nav();
+          this.adjustSpotifyVolume(-10);
+          return;
+        case 'sp-vol-up':
+          sfx.nav();
+          this.adjustSpotifyVolume(10);
+          return;
+        case 'sp-view-prev':
+          this.switchMusicView(-1);
+          return;
+        case 'sp-view-next':
+          this.switchMusicView(1);
+          return;
+        case 'sp-search-osk':
+          sfx.select();
+          this.osk.open(null, {
+            targetLabel: 'Search Spotify Songs, Artists, Playlists',
+            onFocusReset: (key) => this.onFocusRestore?.(key ?? 'osk-start'),
+            onClose: () => this.onFocusRestore?.('sp-search-osk'),
+            onSubmitText: (query) => {
+              this.recordSpotifySearch(query);
+              void ipc.spotifyControl('search', query);
+              this.pushToast('Searching Spotify', query, 'green');
+            }
+          });
+          return;
+        case 'set-sp-toast':
+          this.spotifyNowPlayingToast = !this.spotifyNowPlayingToast;
+          sfx.select();
+          void ipc.setSpotifySettings(this.spotifyNowPlayingToast, this.spotifyAutoUnloadMinutes);
+          this.pushToast(
+            'Top-Right Song Toast',
+            this.spotifyNowPlayingToast ? 'Enabled' : 'Disabled',
+            'blurple'
+          );
+          this.render(this.lastSnapshot);
+          return;
+        case 'set-sp-autounload': {
+          const cycle = [0, 5, 10, 20];
+          const idx = cycle.indexOf(this.spotifyAutoUnloadMinutes);
+          this.spotifyAutoUnloadMinutes = cycle[(idx + 1) % cycle.length];
+          sfx.select();
+          void ipc.setSpotifySettings(this.spotifyNowPlayingToast, this.spotifyAutoUnloadMinutes);
+          this.render(this.lastSnapshot);
+          return;
+        }
+        default:
+          break;
+      }
+    }
+
+    // 8. Outermost row/card fallbacks
+    const msgRow = target.closest<HTMLElement>('[data-cc-msg-row]');
+    if (msgRow) {
+      const msgId = msgRow.getAttribute('data-cc-msg-id') || '';
+      const msg = snap.messages.find((m) => m.id === msgId) || null;
+      if (msg) {
+        this.openMessageModal(msg);
+      } else {
+        sfx.select();
+        this.openOskWithRestore(msgRow.getAttribute('data-cc-focus-key'));
+      }
+      return;
+    }
+
+    const friendCard = target.closest<HTMLElement>('[data-cc-call-friend]');
+    if (friendCard) {
+      const frId = friendCard.getAttribute('data-cc-call-friend') || '';
+      const fr = snap.friends.find((f) => f.id === frId);
+      if (fr) this.openDmModal(fr);
+    }
+  }
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function escapeAttr(value: string): string {
+  return escapeHtml(value).replace(/'/g, '&#39;');
+}

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-restore-preferred-audio"
+description = "Enables the restore_preferred_audio command without any pre-configured scope."
+commands.allow = ["restore_preferred_audio"]
+
+[[permission]]
+identifier = "deny-restore-preferred-audio"
+description = "Denies the restore_preferred_audio command without any pre-configured scope."
+commands.deny = ["restore_preferred_audio"]

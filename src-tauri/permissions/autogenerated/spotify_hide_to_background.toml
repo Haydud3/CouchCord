@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-spotify-hide-to-background"
+description = "Enables the spotify_hide_to_background command without any pre-configured scope."
+commands.allow = ["spotify_hide_to_background"]
+
+[[permission]]
+identifier = "deny-spotify-hide-to-background"
+description = "Denies the spotify_hide_to_background command without any pre-configured scope."
+commands.deny = ["spotify_hide_to_background"]

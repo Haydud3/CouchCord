@@ -1,0 +1,73 @@
+fn main() {
+    println!("cargo:rerun-if-changed=../src-inject/dist/couchcord.js");
+    println!("cargo:rerun-if-changed=../src-inject/dist/couchcord.css");
+    println!("cargo:rerun-if-changed=../src-inject/dist/spotify_bridge.js");
+    println!("cargo:rerun-if-changed=../src-inject/dist/spotify_bridge.css");
+    println!("cargo:rerun-if-changed=../src-inject/dist/nowplaying.html");
+    println!("cargo:rerun-if-changed=capabilities/default.json");
+    println!("cargo:rerun-if-changed=capabilities/spotify.json");
+    println!("cargo:rerun-if-changed=capabilities/nowplaying.json");
+
+    let attributes = tauri_build::Attributes::new().app_manifest(
+        tauri_build::AppManifest::new().commands(&[
+            "set_voice_state",
+            "overlay_paint_ready",
+            "set_hud_mode",
+            "toggle_classic_ui",
+            "toggle_hud_maximize",
+            "quit_app",
+            "get_couchcord_state",
+            "get_system_snapshot",
+            "focus_app_window",
+            "close_app_window",
+            "launch_or_focus_playnite",
+            "launch_or_focus_launcher",
+            "refocus_active_game",
+            "set_default_audio_device",
+            "set_preferred_audio_device",
+            "restore_preferred_audio",
+            "set_audio_hijack_guard",
+            "set_endpoint_volume",
+            "set_endpoint_mute",
+            "set_app_session_volume",
+            "set_app_session_mute",
+            "set_game_chat_balance",
+            "set_pip_perf_overlay",
+            "set_voice_ducking_enabled",
+            "set_voice_ducking_active",
+            "get_game_library",
+            "get_game_covers",
+            "launch_game",
+            "set_air_mouse_enabled",
+            "force_kill_active_game",
+            "set_display_hdr",
+            "set_display_mode",
+            "confirm_display_mode",
+            "complete_onboarding",
+            "set_bluetooth_enabled",
+            "toggle_bluetooth_device",
+            "disconnect_controller",
+            "set_wifi_enabled",
+            "connect_wifi",
+            "system_power_action",
+            "set_autostart_enabled",
+            "resync_ds4windows",
+            "set_ram_settings",
+            "trim_ram_now",
+            "get_app_settings",
+            "set_bg_opacity",
+            "send_external_text",
+            "set_auto_osk_enabled",
+            "spotify_launch",
+            "spotify_unload",
+            "spotify_control",
+            "spotify_get_state",
+            "spotify_set_classic",
+            "spotify_hide_to_background",
+            "report_spotify_state",
+            "set_spotify_settings",
+        ]),
+    );
+
+    tauri_build::try_build(attributes).expect("failed to build CouchCord Tauri application");
+}

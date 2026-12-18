@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-resync-ds4windows"
+description = "Enables the resync_ds4windows command without any pre-configured scope."
+commands.allow = ["resync_ds4windows"]
+
+[[permission]]
+identifier = "deny-resync-ds4windows"
+description = "Denies the resync_ds4windows command without any pre-configured scope."
+commands.deny = ["resync_ds4windows"]

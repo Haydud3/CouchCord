@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-voice-ducking-enabled"
+description = "Enables the set_voice_ducking_enabled command without any pre-configured scope."
+commands.allow = ["set_voice_ducking_enabled"]
+
+[[permission]]
+identifier = "deny-set-voice-ducking-enabled"
+description = "Denies the set_voice_ducking_enabled command without any pre-configured scope."
+commands.deny = ["set_voice_ducking_enabled"]

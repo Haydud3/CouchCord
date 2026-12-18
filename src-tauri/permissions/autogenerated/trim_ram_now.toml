@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-trim-ram-now"
+description = "Enables the trim_ram_now command without any pre-configured scope."
+commands.allow = ["trim_ram_now"]
+
+[[permission]]
+identifier = "deny-trim-ram-now"
+description = "Denies the trim_ram_now command without any pre-configured scope."
+commands.deny = ["trim_ram_now"]

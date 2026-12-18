@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-report-spotify-state"
+description = "Enables the report_spotify_state command without any pre-configured scope."
+commands.allow = ["report_spotify_state"]
+
+[[permission]]
+identifier = "deny-report-spotify-state"
+description = "Denies the report_spotify_state command without any pre-configured scope."
+commands.deny = ["report_spotify_state"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-launch-or-focus-launcher"
+description = "Enables the launch_or_focus_launcher command without any pre-configured scope."
+commands.allow = ["launch_or_focus_launcher"]
+
+[[permission]]
+identifier = "deny-launch-or-focus-launcher"
+description = "Denies the launch_or_focus_launcher command without any pre-configured scope."
+commands.deny = ["launch_or_focus_launcher"]
