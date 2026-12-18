@@ -42,7 +42,7 @@ jobs:
       - name: Build injected JS/CSS bundle
         working-directory: src-inject
         run: |
-          npm install
+          npm ci
           npm run typecheck
           npm run build
 
@@ -58,16 +58,21 @@ jobs:
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
       - name: Build Tauri app
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         with:
           projectPath: src-tauri
           tagName: ${{ startsWith(github.ref, 'refs/tags/v') && 'v__VERSION__' || '' }}
           releaseName: ${{ startsWith(github.ref, 'refs/tags/v') && 'CouchCord v__VERSION__' || '' }}
-          releaseBody: 'See the assets below to download and install CouchCord.'
+          releaseBody: 'Download CouchCord below. Signed in-app updates can be checked and installed from Settings. Versions before v0.2.0 require one manual installation to enable updates.'
           releaseDraft: true
           prerelease: false
+          uploadUpdaterJson: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          uploadUpdaterSignatures: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          updaterJsonPreferNsis: true
+          args: ${{ startsWith(github.ref, 'refs/tags/v') && '--config tauri.updater.conf.json' || '' }}
 
       - name: Upload build artifacts
         if: "!startsWith(github.ref, 'refs/tags/v')"

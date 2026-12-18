@@ -1854,6 +1854,48 @@ html.cc-maximized .cc-backdrop {
   margin: 4px 0 16px;
 }
 
+.cc-update-notes {
+  max-height: 180px;
+  overflow: auto;
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--cc-border);
+  border-radius: 12px;
+  background: rgba(11, 15, 26, 0.72);
+  color: var(--cc-text-muted);
+  font-size: 15px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+}
+
+.cc-update-opt-out {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  margin: 0 0 16px;
+  padding: 6px 10px;
+  border: 1px solid var(--cc-border);
+  border-radius: 10px;
+  background: var(--cc-surface);
+  color: #ffffff;
+  font: inherit;
+  cursor: pointer;
+}
+
+.cc-update-checkbox {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 2px solid var(--cc-border);
+  border-radius: 5px;
+  color: var(--cc-green);
+  font-size: 18px;
+  font-weight: 900;
+}
+
 .cc-preset-list {
   display: flex;
   flex-direction: column;

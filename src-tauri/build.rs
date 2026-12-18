@@ -55,6 +55,7 @@ fn main() {
             "set_ram_settings",
             "trim_ram_now",
             "get_app_settings",
+            "set_disable_update_prompts",
             "set_bg_opacity",
             "send_external_text",
             "set_auto_osk_enabled",

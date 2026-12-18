@@ -80,6 +80,8 @@ Download the latest release from **GitHub Releases**:
 - **Linux:** `.AppImage` or `.deb` package.
 - **macOS:** `.dmg` bundle.
 
+Open the **Settings** tab to check for a newer signed release. CouchCord checks there once per app session and can also be checked manually. Accepted updates download with progress, install, and automatically restart CouchCord. The Settings tab lets you disable automatic prompts without disabling manual checks; before restarting during an active voice call, CouchCord warns and offers **Not now**. Versions before **0.2.0** must be updated manually once to get the in-app updater.
+
 ### Launch Flags
 CouchCord starts silently in the system tray by default (and can be toggled to launch minimized on Windows logon):
 - `couchcord.exe --open` — Open the Console HUD immediately on launch.

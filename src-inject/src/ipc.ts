@@ -193,6 +193,10 @@ export const ipc = {
     return invokeTauri<AppSettings>('get_app_settings');
   },
 
+  setDisableUpdatePrompts(disabled: boolean): Promise<boolean | null> {
+    return invokeTauri<boolean>('set_disable_update_prompts', { disabled });
+  },
+
   setBgOpacity(bgOpacity: number): Promise<void> {
     return invokeTauri<void>('set_bg_opacity', { bgOpacity }).then(() => undefined);
   },

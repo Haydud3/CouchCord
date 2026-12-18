@@ -1,3 +1,5 @@
+import { relaunch } from '@tauri-apps/plugin-process';
+import { check, type Update } from '@tauri-apps/plugin-updater';
 import { sfx } from './audio';
 import type { DiscordDomBridge } from './dom_bridge';
 import { ipc } from './ipc';
@@ -23,8 +25,16 @@ interface ConfirmActionState {
   title: string;
   subtitle: string;
   confirmLabel: string;
+  releaseNotes?: string;
   altLabel?: string;
-  kind: 'close-app' | 'power' | 'quit-couchcord' | 'confirm-display' | 'force-kill-game';
+  kind:
+    | 'close-app'
+    | 'power'
+    | 'quit-couchcord'
+    | 'confirm-display'
+    | 'force-kill-game'
+    | 'update-available'
+    | 'update-voice-confirm';
   hwnd?: number;
   powerAction?: 'sleep' | 'restart' | 'shutdown';
 }
@@ -183,6 +193,18 @@ export class CouchCordHud {
   private preferredAudioOutputId: string | null = null;
   private preferredAudioInputId: string | null = null;
   private audioHijackGuard = true;
+  private disableUpdatePrompts = false;
+  private persistedSettingsLoaded = false;
+  private updateCheckStarted = false;
+  private updateCheckManual = false;
+  private updatePromptRequested = false;
+  private updatePromptDismissed = false;
+  private updateState: 'idle' | 'checking' | 'up-to-date' | 'available' | 'downloading' | 'installing' | 'error' =
+    'idle';
+  private updateError = '';
+  private updateDownloadPercent: number | null = null;
+  private updateLastProgressRender = 0;
+  private availableUpdate: Update | null = null;
   private pipPerfOverlay = false;
   private voiceDucking = false;
   private toasts: ToastItem[] = [];
@@ -389,6 +411,13 @@ export class CouchCordHud {
 
   closeConfirmModal(): void {
     if (!this.confirmModal) return;
+    if (
+      this.confirmModal.kind === 'update-available' ||
+      this.confirmModal.kind === 'update-voice-confirm'
+    ) {
+      this.updatePromptDismissed = true;
+      this.updatePromptRequested = false;
+    }
     this.clearDisplayCountdown();
     this.confirmModal = null;
     this.lastFocusedKey = this.preModalFocusKey;
@@ -454,6 +483,7 @@ export class CouchCordHud {
     onboardingCompleted?: boolean;
     pipPerfOverlay?: boolean;
     voiceDucking?: boolean;
+    disableUpdatePrompts?: boolean;
   }): void {
     this.ramSaver = Boolean(cfg.ramSaver);
     this.ecoSuspendMinutes =
@@ -484,6 +514,10 @@ export class CouchCordHud {
     if (typeof cfg.voiceDucking === 'boolean') {
       this.voiceDucking = cfg.voiceDucking;
     }
+    if (typeof cfg.disableUpdatePrompts === 'boolean') {
+      this.disableUpdatePrompts = cfg.disableUpdatePrompts;
+    }
+    this.persistedSettingsLoaded = true;
     this.emitAudioPrefsSync();
     if (typeof cfg.onboardingCompleted === 'boolean') {
       this.onboardingCompleted = cfg.onboardingCompleted;
@@ -499,6 +533,13 @@ export class CouchCordHud {
     }
     if (this.visible) {
       this.render(this.lastSnapshot);
+    }
+    if (
+      this.activeTab === 'settings' &&
+      !this.disableUpdatePrompts &&
+      this.updateState === 'idle'
+    ) {
+      void this.checkForUpdates();
     }
   }
 
@@ -971,6 +1012,14 @@ export class CouchCordHud {
   }
 
   private onTabActivated(): void {
+    if (
+      this.activeTab !== 'settings' &&
+      (this.confirmModal?.kind === 'update-available' ||
+        this.confirmModal?.kind === 'update-voice-confirm')
+    ) {
+      this.closeConfirmModal();
+    }
+
     if (this.activeTab === 'friends') {
       this.bridge.ensureDmsLoaded();
       if (this.friendsFilter !== 'recent') {
@@ -994,6 +1043,17 @@ export class CouchCordHud {
       void ipc.spotifyGetState().then((sp) => {
         if (sp) this.setSpotifySnapshot(sp);
       });
+    } else if (this.activeTab === 'settings') {
+      if (
+        this.availableUpdate &&
+        this.updatePromptRequested &&
+        !this.updatePromptDismissed &&
+        !this.confirmModal
+      ) {
+        this.openUpdatePrompt();
+      } else {
+        void this.checkForUpdates();
+      }
     }
     if (this.activeTab === 'hub' || this.activeTab === 'system') {
       if (this.gameLibrary.length === 0) {
@@ -1006,6 +1066,160 @@ export class CouchCordHud {
     sfx.tab();
     this.lastFocusedKey = null;
     this.render(this.lastSnapshot);
+  }
+
+  private async checkForUpdates(manual = false): Promise<void> {
+    if (this.activeTab !== 'settings' || this.updateState === 'checking') return;
+    if (manual) {
+      this.updatePromptRequested = true;
+      this.updatePromptDismissed = false;
+      this.updateCheckStarted = true;
+    } else {
+      if (
+        !this.persistedSettingsLoaded ||
+        this.disableUpdatePrompts ||
+        this.updateCheckStarted
+      ) {
+        return;
+      }
+      this.updateCheckStarted = true;
+      this.updatePromptRequested = true;
+    }
+
+    this.updateCheckManual = manual;
+    this.updateState = 'checking';
+    this.updateError = '';
+    this.render(this.lastSnapshot);
+
+    try {
+      const update = await check({ timeout: 15000 });
+      if (this.availableUpdate && this.availableUpdate !== update) {
+        await this.availableUpdate.close();
+      }
+      this.availableUpdate = update;
+      if (update) {
+        this.updateState = 'available';
+        if (this.activeTab === 'settings' && this.updatePromptRequested) {
+          this.openUpdatePrompt();
+        }
+      } else {
+        this.updateState = 'up-to-date';
+        this.updatePromptRequested = false;
+        this.updatePromptDismissed = false;
+      }
+    } catch (error) {
+      this.updateState = 'error';
+      this.updateError = String(error instanceof Error ? error.message : error);
+      this.updatePromptRequested = false;
+      if (manual) {
+        this.pushToast('Update Check Failed', this.updateError, 'rose');
+      }
+    }
+
+    this.updateCheckManual = false;
+    this.render(this.lastSnapshot);
+  }
+
+  private openUpdatePrompt(): void {
+    const update = this.availableUpdate;
+    if (!update || this.confirmModal) return;
+
+    this.preModalFocusKey = this.lastFocusedKey;
+    this.confirmModal = {
+      title: `CouchCord ${update.version} is available`,
+      subtitle: `${update.currentVersion} → ${update.version}. CouchCord will restart after the update is installed.`,
+      releaseNotes: update.body || '',
+      confirmLabel: 'Update now',
+      altLabel: 'Not now',
+      kind: 'update-available'
+    };
+    this.lastFocusedKey = 'confirm-primary';
+    this.render(this.lastSnapshot);
+  }
+
+  private toggleUpdatePrompts(): void {
+    const previous = this.disableUpdatePrompts;
+    this.disableUpdatePrompts = !previous;
+    if (
+      this.disableUpdatePrompts &&
+      this.updateState === 'checking' &&
+      !this.updateCheckManual
+    ) {
+      this.updatePromptRequested = false;
+    }
+    this.render(this.lastSnapshot);
+
+    void ipc.setDisableUpdatePrompts(this.disableUpdatePrompts).then((saved) => {
+      if (saved !== this.disableUpdatePrompts) {
+        this.disableUpdatePrompts = previous;
+        this.pushToast(
+          'Update Preference Not Saved',
+          ipc.getLastError() || 'Could not save update preferences',
+          'rose'
+        );
+        this.render(this.lastSnapshot);
+        return;
+      }
+      if (!this.disableUpdatePrompts && this.activeTab === 'settings' && this.updateState === 'idle') {
+        void this.checkForUpdates();
+      }
+    });
+  }
+
+  private async installAvailableUpdate(): Promise<void> {
+    const update = this.availableUpdate;
+    if (!update) {
+      this.updateState = 'error';
+      this.updateError = 'The update is no longer available. Check for updates again.';
+      this.render(this.lastSnapshot);
+      return;
+    }
+
+    this.updatePromptRequested = false;
+    this.updatePromptDismissed = true;
+    this.updateDownloadPercent = 0;
+    this.updateState = 'downloading';
+    this.render(this.lastSnapshot);
+
+    let downloaded = 0;
+    let contentLength = 0;
+    try {
+      await update.downloadAndInstall((event) => {
+        if (event.event === 'Started') {
+          contentLength = event.data.contentLength ?? 0;
+          downloaded = 0;
+        } else if (event.event === 'Progress') {
+          downloaded += event.data.chunkLength;
+          this.updateDownloadPercent =
+            contentLength > 0
+              ? Math.min(100, Math.floor((downloaded / contentLength) * 100))
+              : null;
+        } else if (event.event === 'Finished') {
+          this.updateState = 'installing';
+          this.updateDownloadPercent = 100;
+        }
+
+        if (Date.now() - this.updateLastProgressRender > 250) {
+          this.updateLastProgressRender = Date.now();
+          this.render(this.lastSnapshot);
+        }
+      });
+
+      this.updateState = 'installing';
+      this.render(this.lastSnapshot);
+      await relaunch();
+    } catch (error) {
+      this.updateState = 'error';
+      this.updateError = String(error instanceof Error ? error.message : error);
+      this.pushToast('Update Failed', this.updateError, 'rose');
+      this.render(this.lastSnapshot);
+      try {
+        await update.close();
+      } catch (closeError) {
+        console.error('[CouchCord] Failed to release updater resource:', closeError);
+      }
+      this.availableUpdate = null;
+    }
   }
 
   switchTab(dir: -1 | 1): void {
@@ -1472,7 +1686,11 @@ export class CouchCordHud {
     let modalHtml = '';
     if (this.confirmModal) {
       const m = this.confirmModal;
-      modalKey = `confirm:${m.kind}:${m.hwnd ?? ''}:${m.powerAction ?? ''}:${m.title}`;
+      const updateState =
+        m.kind === 'update-available'
+          ? `${this.disableUpdatePrompts ? 1 : 0}:${m.releaseNotes ?? ''}`
+          : '';
+      modalKey = `confirm:${m.kind}:${m.hwnd ?? ''}:${m.powerAction ?? ''}:${m.title}:${updateState}`;
       modalHtml = this.renderConfirmModal(m);
     } else if (this.lightboxImageUrl) {
       modalKey = `lightbox:${this.lightboxImageUrl}`;
@@ -3882,6 +4100,36 @@ export class CouchCordHud {
       this.ecoSuspendMinutes === 0 ? 'OFF' : `${this.ecoSuspendMinutes} MIN`;
     const spUnloadLabel =
       this.spotifyAutoUnloadMinutes === 0 ? 'OFF' : `${this.spotifyAutoUnloadMinutes} MIN`;
+    const updateStatusText =
+      this.updateState === 'checking'
+        ? 'Checking GitHub for updates...'
+        : this.updateState === 'up-to-date'
+          ? "You're up to date."
+          : this.updateState === 'available'
+            ? `Version ${this.availableUpdate?.version || ''} is ready.`
+            : this.updateState === 'downloading'
+              ? this.updateDownloadPercent === null
+                ? 'Downloading update...'
+                : `Downloading update... ${this.updateDownloadPercent}%`
+              : this.updateState === 'installing'
+                ? 'Installing update and restarting CouchCord...'
+                : this.updateState === 'error'
+                  ? `Update check failed: ${this.updateError}`
+                  : 'Check for a newer stable version on GitHub.';
+    const updateActionLabel =
+      this.updateState === 'checking'
+        ? 'Checking...'
+        : this.updateState === 'downloading' || this.updateState === 'installing'
+          ? 'Updating...'
+          : this.updateState === 'available'
+            ? 'Review update'
+            : this.updateState === 'error'
+              ? 'Try again'
+              : 'Check for updates';
+    const updateActionDisabled =
+      this.updateState === 'checking' ||
+      this.updateState === 'downloading' ||
+      this.updateState === 'installing';
 
     const controllers = this.getControllers();
     const primaryCtrl = controllers[0] ?? null;
@@ -4237,6 +4485,33 @@ export class CouchCordHud {
               }
             </div>
           </div>
+
+          <div class="cc-setting-row">
+            <div>
+              <div class="cc-sys-title">CouchCord Updates</div>
+              <div class="cc-sys-sub">${escapeHtml(updateStatusText)}</div>
+            </div>
+            <button type="button"
+                    class="cc-btn cc-btn-primary"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="set-check-updates"
+                    data-cc-action="check-for-updates"
+                    ${updateActionDisabled ? 'disabled' : ''}>
+              ${escapeHtml(updateActionLabel)}
+            </button>
+          </div>
+
+          <div class="cc-setting-row">
+            <div>
+              <div class="cc-sys-title">Don't Ask Automatically</div>
+              <div class="cc-sys-sub">Stop update prompts when Settings opens. You can still check manually.</div>
+            </div>
+            ${this.renderConsoleToggle({
+              isOn: this.disableUpdatePrompts,
+              focusKey: 'set-update-opt-out',
+              action: 'toggle-update-prompts'
+            })}
+          </div>
         </section>
       </div>
     `;
@@ -4445,12 +4720,38 @@ export class CouchCordHud {
   }
 
   private renderConfirmModal(modal: ConfirmActionState): string {
-    const primaryClass = modal.kind === 'confirm-display' ? 'cc-btn-primary' : 'cc-btn-danger';
+    const primaryClass =
+      modal.kind === 'confirm-display' ||
+      modal.kind === 'update-available' ||
+      modal.kind === 'update-voice-confirm'
+        ? 'cc-btn-primary'
+        : 'cc-btn-danger';
     return `
       <div id="couchcord-confirm-modal" class="cc-modal-backdrop" role="dialog" aria-label="${escapeAttr(modal.title)}">
         <div class="cc-modal">
           <div class="cc-modal-title">${escapeHtml(modal.title)}</div>
           <div class="cc-modal-sub">${escapeHtml(modal.subtitle)}</div>
+          ${
+            modal.kind === 'update-available' && modal.releaseNotes
+              ? `<div class="cc-update-notes">${escapeHtml(modal.releaseNotes)}</div>`
+              : ''
+          }
+          ${
+            modal.kind === 'update-available'
+              ? `
+            <button type="button"
+                    class="cc-update-opt-out"
+                    role="checkbox"
+                    aria-checked="${this.disableUpdatePrompts ? 'true' : 'false'}"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="update-opt-out"
+                    data-cc-action="toggle-update-prompts">
+              <span class="cc-update-checkbox" aria-hidden="true">${this.disableUpdatePrompts ? '✓' : ''}</span>
+              <span>Don't ask me about updates again</span>
+            </button>
+          `
+              : ''
+          }
           ${
             modal.kind === 'confirm-display'
               ? `<div class="cc-display-countdown" id="cc-display-countdown">Reverting automatically in ${this.displayCountdown}s</div>`
@@ -5010,6 +5311,35 @@ export class CouchCordHud {
       const modal = this.confirmModal;
       if (!modal) return;
       const mode = confirmExec.getAttribute('data-cc-confirm-exec');
+      if (modal.kind === 'update-available') {
+        if (mode === 'primary' && this.lastSnapshot.inVoice) {
+          this.confirmModal = {
+            title: 'Update during voice chat?',
+            subtitle: 'Restarting CouchCord may disconnect your active call. Update now or choose Not now to defer.',
+            confirmLabel: 'Restart and update',
+            altLabel: 'Not now',
+            kind: 'update-voice-confirm'
+          };
+          this.lastFocusedKey = 'confirm-primary';
+          this.render(this.lastSnapshot);
+          sfx.select();
+          return;
+        }
+        this.closeConfirmModal();
+        sfx.select();
+        if (mode === 'primary') {
+          void this.installAvailableUpdate();
+        }
+        return;
+      }
+      if (modal.kind === 'update-voice-confirm') {
+        this.closeConfirmModal();
+        sfx.select();
+        if (mode === 'primary') {
+          void this.installAvailableUpdate();
+        }
+        return;
+      }
       this.closeConfirmModal();
       sfx.select();
       if (modal.kind === 'close-app' && modal.hwnd) {
@@ -6326,6 +6656,20 @@ export class CouchCordHud {
             this.voiceDucking ? 'green' : 'blurple'
           );
           this.render(this.lastSnapshot);
+          return;
+        case 'check-for-updates':
+          sfx.select();
+          if (this.availableUpdate) {
+            this.updatePromptRequested = true;
+            this.updatePromptDismissed = false;
+            this.openUpdatePrompt();
+          } else {
+            void this.checkForUpdates(true);
+          }
+          return;
+        case 'toggle-update-prompts':
+          sfx.select();
+          this.toggleUpdatePrompts();
           return;
         case 'open-guide':
           this.openGuideModal();

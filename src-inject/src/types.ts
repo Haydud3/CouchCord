@@ -80,6 +80,7 @@ export interface AppSettings {
   onboardingCompleted?: boolean;
   pipPerfOverlay?: boolean;
   voiceDucking?: boolean;
+  disableUpdatePrompts?: boolean;
 }
 
 export interface WifiNetworkInfo {

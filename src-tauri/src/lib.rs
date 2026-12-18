@@ -170,6 +170,8 @@ struct PersistedSettings {
     voice_ducking: bool,
     #[serde(default)]
     onboarding_completed: bool,
+    #[serde(default)]
+    disable_update_prompts: bool,
 }
 
 fn default_true() -> bool {
@@ -204,6 +206,7 @@ impl Default for PersistedSettings {
             pip_perf_overlay: false,
             voice_ducking: false,
             onboarding_completed: false,
+            disable_update_prompts: false,
         }
     }
 }
@@ -225,16 +228,16 @@ fn load_persisted_settings() -> PersistedSettings {
         .unwrap_or_default()
 }
 
-fn save_persisted_settings(settings: &PersistedSettings) {
-    let Some(path) = config_file_path() else {
-        return;
-    };
+fn save_persisted_settings(settings: &PersistedSettings) -> Result<(), String> {
+    let path = config_file_path().ok_or_else(|| "Unable to determine settings path".to_string())?;
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("Failed to create settings directory: {error}"))?;
     }
-    if let Ok(json) = serde_json::to_string_pretty(settings) {
-        let _ = std::fs::write(path, json);
-    }
+    let json = serde_json::to_string_pretty(settings)
+        .map_err(|error| format!("Failed to serialize settings: {error}"))?;
+    std::fs::write(path, json).map_err(|error| format!("Failed to save settings: {error}"))?;
+    Ok(())
 }
 
 fn build_bootstrap_script() -> String {
@@ -1029,7 +1032,7 @@ fn set_preferred_audio_device(
     } else {
         persisted.preferred_audio_output_id = normalized;
     }
-    save_persisted_settings(&persisted);
+    save_persisted_settings(&persisted)?;
     Ok(())
 }
 
@@ -1074,7 +1077,7 @@ fn set_audio_hijack_guard(
     }
     let mut persisted = load_persisted_settings();
     persisted.audio_hijack_guard = enabled;
-    save_persisted_settings(&persisted);
+    save_persisted_settings(&persisted)?;
     Ok(())
 }
 
@@ -1234,7 +1237,7 @@ fn complete_onboarding(
     }
     let mut persisted = load_persisted_settings();
     persisted.onboarding_completed = true;
-    save_persisted_settings(&persisted);
+    save_persisted_settings(&persisted)?;
     Ok(())
 }
 
@@ -1321,7 +1324,7 @@ async fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<bool, St
         platform::set_autostart_enabled(&app, enabled)?;
         let mut persisted = load_persisted_settings();
         persisted.autostart_initialized = true;
-        save_persisted_settings(&persisted);
+        save_persisted_settings(&persisted)?;
         Ok(platform::is_autostart_enabled(&app))
     })
     .await
@@ -1352,7 +1355,7 @@ fn set_ram_settings(
     let mut persisted = load_persisted_settings();
     persisted.ram_saver = ram_saver;
     persisted.eco_suspend_minutes = eco_suspend_minutes;
-    save_persisted_settings(&persisted);
+    save_persisted_settings(&persisted)?;
     Ok(())
 }
 
@@ -1372,11 +1375,19 @@ fn get_app_settings() -> PersistedSettings {
 }
 
 #[tauri::command]
+fn set_disable_update_prompts(disabled: bool) -> Result<bool, String> {
+    let mut persisted = load_persisted_settings();
+    persisted.disable_update_prompts = disabled;
+    save_persisted_settings(&persisted)?;
+    Ok(disabled)
+}
+
+#[tauri::command]
 fn set_bg_opacity(bg_opacity: f32) -> Result<(), String> {
     let clamped = clamp_bg_opacity(bg_opacity);
     let mut persisted = load_persisted_settings();
     persisted.bg_opacity = clamped;
-    save_persisted_settings(&persisted);
+    save_persisted_settings(&persisted)?;
     Ok(())
 }
 
@@ -1403,7 +1414,7 @@ fn set_auto_osk_enabled(state: State<'_, Mutex<AppState>>, enabled: bool) -> Res
     }
     let mut persisted = load_persisted_settings();
     persisted.auto_osk = enabled;
-    save_persisted_settings(&persisted);
+    save_persisted_settings(&persisted)?;
     Ok(enabled)
 }
 
@@ -1418,7 +1429,7 @@ fn set_pip_perf_overlay(state: State<'_, Mutex<AppState>>, enabled: bool) -> Res
     }
     let mut persisted = load_persisted_settings();
     persisted.pip_perf_overlay = enabled;
-    save_persisted_settings(&persisted);
+    save_persisted_settings(&persisted)?;
     Ok(enabled)
 }
 
@@ -1436,7 +1447,7 @@ async fn set_voice_ducking_enabled(
     }
     let mut persisted = load_persisted_settings();
     persisted.voice_ducking = enabled;
-    save_persisted_settings(&persisted);
+    save_persisted_settings(&persisted)?;
     if !enabled {
         tauri::async_runtime::spawn_blocking(|| system::set_voice_ducking_active(false))
             .await
@@ -1668,7 +1679,7 @@ fn set_spotify_settings(
     let mut persisted = load_persisted_settings();
     persisted.spotify_now_playing_toast = now_playing_toast;
     persisted.spotify_auto_unload_minutes = auto_unload_minutes;
-    save_persisted_settings(&persisted);
+    save_persisted_settings(&persisted)?;
 
     if running {
         spotify::schedule_spotify_idle_check(&app, auto_unload_minutes, is_playing);
@@ -1910,6 +1921,8 @@ pub fn run() {
 
     tauri::Builder::default()
         .manage(Mutex::new(initial_state))
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
             tauri_plugin_window_state::Builder::default()
                 .with_state_flags(StateFlags::empty())
@@ -1983,6 +1996,7 @@ pub fn run() {
             set_ram_settings,
             trim_ram_now,
             get_app_settings,
+            set_disable_update_prompts,
             set_bg_opacity,
             send_external_text,
             set_auto_osk_enabled,
@@ -2004,7 +2018,9 @@ pub fn run() {
             if !settings.autostart_initialized {
                 let _ = platform::set_autostart_enabled(handle, true);
                 settings.autostart_initialized = true;
-                save_persisted_settings(&settings);
+                if let Err(error) = save_persisted_settings(&settings) {
+                    eprintln!("[CouchCord] Failed to save startup settings: {error}");
+                }
             }
             let _ = platform::ensure_ds4windows_game_isolation();
 
@@ -2212,6 +2228,7 @@ mod tests {
         assert!(!defaults.pip_perf_overlay);
         assert!(!defaults.voice_ducking);
         assert!(!defaults.onboarding_completed);
+        assert!(!defaults.disable_update_prompts);
         assert!(defaults.preferred_audio_output_id.is_none());
         assert!(defaults.preferred_audio_input_id.is_none());
 
@@ -2226,6 +2243,7 @@ mod tests {
         assert!(!migrated.pip_perf_overlay);
         assert!(!migrated.voice_ducking);
         assert!(!migrated.onboarding_completed);
+        assert!(!migrated.disable_update_prompts);
         assert!((migrated.bg_opacity - 0.58).abs() < f32::EPSILON);
 
         // Empty JSON uses new defaults including eco_suspend_minutes = 3.
@@ -2237,6 +2255,17 @@ mod tests {
         assert!(empty.audio_hijack_guard);
         assert!(!empty.pip_perf_overlay);
         assert!(!empty.voice_ducking);
+        assert!(!empty.disable_update_prompts);
+
+        let opted_out = PersistedSettings {
+            disable_update_prompts: true,
+            ..PersistedSettings::default()
+        };
+        let serialized = serde_json::to_value(&opted_out).expect("settings should serialize");
+        assert_eq!(serialized["disableUpdatePrompts"], true);
+        let restored: PersistedSettings =
+            serde_json::from_value(serialized).expect("settings should deserialize");
+        assert!(restored.disable_update_prompts);
     }
 
     #[test]
