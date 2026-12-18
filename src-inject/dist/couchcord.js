@@ -233,6 +233,9 @@
     spotifyGetState() {
       return invokeTauri("spotify_get_state");
     },
+    spotifyOpenLogin() {
+      return invokeTauri("spotify_open_login");
+    },
     spotifySetClassic(enabled) {
       return invokeTauri("spotify_set_classic", { enabled });
     },
@@ -269,11 +272,82 @@
     launchGame(launchUri) {
       return invokeTauri("launch_game", { launchUri });
     },
+    browseGameDirectory(path) {
+      return invokeTauri("browse_game_directory", { path: path ?? null });
+    },
+    addCustomGame(title, exePath) {
+      return invokeTauri("add_custom_game", {
+        title: title && title.trim() ? title.trim() : null,
+        exePath
+      });
+    },
+    removeCustomGame(id) {
+      return invokeTauri("remove_custom_game", { id }).then(() => void 0);
+    },
+    refreshGameCover(id) {
+      return invokeTauri("refresh_game_cover", { id });
+    },
     setAirMouseEnabled(enabled) {
       return invokeTauri("set_air_mouse_enabled", { enabled });
     },
     forceKillActiveGame() {
       return invokeTauri("force_kill_active_game");
+    },
+    getNativeControllerState() {
+      return invokeTauri("get_native_controller_state");
+    },
+    setControllerStreamActive(active) {
+      return invokeTauri("set_controller_stream_active", { active }).then(() => void 0);
+    },
+    setGyroSettings(sensitivity, invertY) {
+      return invokeTauri("set_gyro_settings", { sensitivity, invertY });
+    },
+    calibrateGyroZero() {
+      return invokeTauri("calibrate_gyro_zero");
+    },
+    setDisplayCalibration(tvSafeZonePct, uiScalePct) {
+      return invokeTauri("set_display_calibration", {
+        tvSafeZonePct,
+        uiScalePct
+      }).then(() => void 0);
+    },
+    setCouchShellMode(enabled) {
+      return invokeTauri("set_couch_shell_mode", { enabled });
+    },
+    exitToDesktop() {
+      return invokeTauri("exit_to_desktop").then(() => void 0);
+    },
+    enterCouchShell() {
+      return invokeTauri("enter_couch_shell").then(() => void 0);
+    },
+    getControllerStudioStore() {
+      return invokeTauri("get_controller_studio_store");
+    },
+    saveControllerStudioStore(store) {
+      return invokeTauri("save_controller_studio_store", { store });
+    },
+    getDriverStatus() {
+      return invokeTauri("get_driver_status");
+    },
+    installVirtualDrivers(target) {
+      return invokeTauri("install_virtual_drivers", { target });
+    },
+    testControllerRumble(left, right) {
+      return invokeTauri("test_controller_rumble", { left, right }).then(() => void 0);
+    },
+    scanDs4WindowsProfiles() {
+      return invokeTauri("scan_ds4windows_profiles");
+    },
+    importDs4WindowsProfiles(selectedPaths) {
+      return invokeTauri("import_ds4windows_profiles", {
+        selectedPaths: selectedPaths && selectedPaths.length > 0 ? selectedPaths : null
+      });
+    },
+    inspectUninstallPlan() {
+      return invokeTauri("inspect_uninstall_plan");
+    },
+    executeCompleteUninstall(removeDrivers) {
+      return invokeTauri("execute_complete_uninstall", { removeDrivers });
     }
   };
 
@@ -688,6 +762,13 @@
       this.refreshNow();
     }
     syncObserver() {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        if (this.observer) {
+          this.observer.disconnect();
+          this.observer = null;
+        }
+        return;
+      }
       if (this.overlayMode === "HIDDEN") {
         if (this.observer) {
           this.observer.disconnect();
@@ -905,6 +986,10 @@
       return hasDiscordShell || this.everAuthenticated;
     }
     refreshHiddenLight() {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        this.refreshNow();
+        return;
+      }
       const authenticated = this.detectAuthenticated();
       const disconnectBtn = document.querySelector(
         '[aria-label="Disconnect"], [aria-label="Leave Call"], button[aria-label*="Disconnect" i], button[aria-label*="Leave Call" i]'
@@ -941,6 +1026,9 @@
       }
     }
     scrape() {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        return window.__COUCHCORD_WEB_DISCORD__.getSnapshot();
+      }
       const authenticated = this.detectAuthenticated();
       this.suppressQuestPromos();
       const selfInfo = this.scrapeSelfArea();
@@ -1681,6 +1769,11 @@
       };
     }
     answerIncomingCall() {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        const ok = window.__COUCHCORD_WEB_DISCORD__.answerIncomingCall();
+        this.refreshNow();
+        return ok;
+      }
       const controls = this.findIncomingCallControls();
       if (!controls) return false;
       controls.acceptBtn.click();
@@ -1688,6 +1781,11 @@
       return true;
     }
     declineIncomingCall() {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        const ok = window.__COUCHCORD_WEB_DISCORD__.declineIncomingCall();
+        this.refreshNow();
+        return ok;
+      }
       const controls = this.findIncomingCallControls();
       if (!controls) return false;
       controls.declineBtn.click();
@@ -2113,6 +2211,11 @@
     // Programmatic Discord Actions
     // --------------------------------------------------------------------------
     joinVoiceChannel(channelId, guildId) {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        const ok = window.__COUCHCORD_WEB_DISCORD__.joinVoiceChannel(channelId, guildId);
+        this.refreshNow();
+        return ok;
+      }
       const schedulePostJoinRefreshes = () => {
         window.setTimeout(() => this.refreshNow(), 220);
         window.setTimeout(() => this.refreshNow(), 650);
@@ -2148,6 +2251,11 @@
       ) || document.querySelector(`a[href*="/channels/${CSS.escape(guildId)}"]`) || document.querySelector(`img[src*="/icons/${CSS.escape(guildId)}/"]`)?.closest('[role="treeitem"], [data-dnd-name], [class*="blobContainer"], a') || null;
     }
     selectServer(guildId) {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        const ok = window.__COUCHCORD_WEB_DISCORD__.selectServer(guildId);
+        this.refreshNow();
+        return ok;
+      }
       const guildNode = this.findGuildElement(guildId);
       if (!guildNode) return false;
       guildNode.click();
@@ -2157,6 +2265,11 @@
       return true;
     }
     selectTextChannel(channelId, guildId) {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        const ok = window.__COUCHCORD_WEB_DISCORD__.selectTextChannel(channelId, guildId);
+        this.refreshNow();
+        return ok;
+      }
       const direct = document.querySelector(
         `[data-list-item-id="channels___${CSS.escape(channelId)}"]`
       );
@@ -2176,12 +2289,16 @@
       return false;
     }
     openDiscordSettings() {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        return window.__COUCHCORD_WEB_DISCORD__.openDiscordSettings();
+      }
       const btn = document.querySelector('[aria-label="User Settings"]');
       if (!btn) return false;
       btn.click();
       return true;
     }
     ensureDmsLoaded(force = false) {
+      if (window.__COUCHCORD_WEB_DISCORD__) return;
       const hasLiveDms = Boolean(
         document.querySelector('[data-list-item-id^="private-channels-"], a[href^="/channels/@me/"]')
       );
@@ -2206,6 +2323,11 @@
       return window.location.pathname.endsWith(`/${dmId}`);
     }
     openDm(friendIdOrHref) {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        const ok = window.__COUCHCORD_WEB_DISCORD__.openDm(friendIdOrHref);
+        this.refreshNow();
+        return ok;
+      }
       const findTarget = () => document.querySelector(`[data-list-item-id="${CSS.escape(friendIdOrHref)}"]`) || document.querySelector(`a[href="${CSS.escape(friendIdOrHref)}"]`);
       const target = findTarget();
       if (target) {
@@ -2224,6 +2346,11 @@
       return true;
     }
     callFriend(friendIdOrHref) {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        const ok = window.__COUCHCORD_WEB_DISCORD__.callFriend(friendIdOrHref);
+        this.refreshNow();
+        return ok;
+      }
       if (this.callPollTimer !== null) {
         window.clearTimeout(this.callPollTimer);
         this.callPollTimer = null;
@@ -2289,6 +2416,11 @@
       return true;
     }
     toggleSelfMute() {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        const ok = window.__COUCHCORD_WEB_DISCORD__.toggleSelfMute();
+        this.refreshNow();
+        return ok;
+      }
       const btn = document.querySelector('[aria-label="Mute"], [aria-label="Unmute"]');
       if (!btn) return false;
       btn.click();
@@ -2296,6 +2428,11 @@
       return true;
     }
     toggleSelfDeafen() {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        const ok = window.__COUCHCORD_WEB_DISCORD__.toggleSelfDeafen();
+        this.refreshNow();
+        return ok;
+      }
       const btn = document.querySelector('[aria-label="Deafen"], [aria-label="Undeafen"]');
       if (!btn) return false;
       btn.click();
@@ -2322,6 +2459,11 @@
       );
     }
     cancelOutgoingCall() {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        const ok = window.__COUCHCORD_WEB_DISCORD__.cancelOutgoingCall();
+        this.refreshNow();
+        return ok;
+      }
       const btn = this.findCallEndButton(true);
       if (!btn) return false;
       btn.click();
@@ -2330,6 +2472,11 @@
       return true;
     }
     disconnectVoice() {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        const ok = window.__COUCHCORD_WEB_DISCORD__.disconnectVoice();
+        this.refreshNow();
+        return ok;
+      }
       const btn = this.findCallEndButton(false);
       if (!btn) return false;
       btn.click();
@@ -2508,6 +2655,11 @@
     }
     syncFriendsDirectory(tab) {
       this.activeFriendsFilter = tab;
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        window.__COUCHCORD_WEB_DISCORD__.setActiveFriendsFilter(tab);
+        this.refreshNow();
+        return;
+      }
       if (this.friendsSyncTimer !== null) {
         window.clearTimeout(this.friendsSyncTimer);
         this.friendsSyncTimer = null;
@@ -2586,6 +2738,11 @@
       );
     }
     messageDirectoryFriend(idOrName) {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        const ok = window.__COUCHCORD_WEB_DISCORD__.messageDirectoryFriend(idOrName);
+        this.refreshNow();
+        return ok;
+      }
       const clickRowMessage = (row) => {
         const msgBtn = row.querySelector(
           'button[aria-label*="Message" i], [role="button"][aria-label*="Message" i], [aria-label="Message"]'
@@ -2624,6 +2781,11 @@
       return true;
     }
     callDirectoryFriend(idOrName) {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        const ok = window.__COUCHCORD_WEB_DISCORD__.callDirectoryFriend(idOrName);
+        this.refreshNow();
+        return ok;
+      }
       if (this.directoryCallTimer !== null) {
         window.clearTimeout(this.directoryCallTimer);
         this.directoryCallTimer = null;
@@ -2660,6 +2822,11 @@
       return true;
     }
     respondFriendRequest(idOrName, accept) {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        const ok = window.__COUCHCORD_WEB_DISCORD__.respondFriendRequest(idOrName, accept);
+        this.refreshNow();
+        return ok;
+      }
       const clickAction = (row) => {
         const btns = Array.from(row.querySelectorAll('button, [role="button"]'));
         const targetBtn = btns.find((btn) => {
@@ -2701,6 +2868,11 @@
       return true;
     }
     sendFriendRequest(username) {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        const ok = window.__COUCHCORD_WEB_DISCORD__.sendFriendRequest(username);
+        this.refreshNow();
+        return ok;
+      }
       const cleanUsername = username.trim();
       if (!cleanUsername) return false;
       if (this.friendRequestTimer !== null) {
@@ -2764,6 +2936,11 @@
       return true;
     }
     togglePinChannel(channelId) {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        window.__COUCHCORD_WEB_DISCORD__.togglePinChannel(channelId);
+        this.refreshNow();
+        return;
+      }
       this.pinnedIds[channelId] = !this.pinnedIds[channelId];
       writeJsonMap(STORAGE_PINNED_VC, this.pinnedIds);
       this.refreshNow();
@@ -2870,6 +3047,11 @@
     }
     /** Sets Discord's own microphone input [0..100] or output [0..200] volume via #audio-device-context. */
     setDiscordOwnVolume(kind, percent) {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        const val = window.__COUCHCORD_WEB_DISCORD__.setDiscordOwnVolume(kind, percent);
+        this.refreshNow();
+        return val;
+      }
       const maxAllowed = kind === "input" ? 100 : 200;
       const clamped = Math.max(0, Math.min(maxAllowed, Math.round(percent)));
       if (kind === "input") {
@@ -2916,9 +3098,9 @@
             );
           }
           window.setTimeout(() => {
-            const esc = new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true });
-            menu?.dispatchEvent(esc);
-            document.dispatchEvent(esc);
+            const esc2 = new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true });
+            menu?.dispatchEvent(esc2);
+            document.dispatchEvent(esc2);
             if (appMount && wasInert) appMount.inert = true;
           }, 120);
         }, 220);
@@ -2927,6 +3109,11 @@
     }
     /** Toggles Krisp / Noise Suppression via Discord's Input Options menu. */
     toggleNoiseSuppression() {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        const ok = window.__COUCHCORD_WEB_DISCORD__.toggleNoiseSuppression();
+        this.refreshNow();
+        return ok;
+      }
       const trigger = document.querySelector(
         '[aria-label="User area"] [aria-label="Input Options"], [aria-label="User area"] [aria-label*="Input Options" i], [aria-label="User area"] [aria-label*="Microphone Options" i]'
       ) || document.querySelector('[aria-label="Input Options"], [aria-label*="Input Options" i]');
@@ -2952,9 +3139,9 @@
           }
         }
         window.setTimeout(() => {
-          const esc = new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true });
-          menu?.dispatchEvent(esc);
-          document.dispatchEvent(esc);
+          const esc2 = new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true });
+          menu?.dispatchEvent(esc2);
+          document.dispatchEvent(esc2);
           if (appMount && wasInert) appMount.inert = true;
         }, 110);
       }, 220);
@@ -2962,6 +3149,11 @@
     }
     /** Switches Discord online status via User area status picker. */
     setSelfPresence(status) {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        const ok = window.__COUCHCORD_WEB_DISCORD__.setSelfPresence(status);
+        this.refreshNow();
+        return ok;
+      }
       this.selfAudioCache.status = status;
       this.saveSelfAudioCache();
       this.refreshNow();
@@ -3042,9 +3234,9 @@
           }
         }
         window.setTimeout(() => {
-          const esc = new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true });
-          menu?.dispatchEvent(esc);
-          document.dispatchEvent(esc);
+          const esc2 = new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true });
+          menu?.dispatchEvent(esc2);
+          document.dispatchEvent(esc2);
           if (appMount && wasInert) appMount.inert = true;
         }, 110);
       }, 220);
@@ -3069,6 +3261,11 @@
       }
     }
     setUserVolume(userId, percent) {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        const val = window.__COUCHCORD_WEB_DISCORD__.setUserVolume(userId, percent);
+        this.refreshNow();
+        return val;
+      }
       const clamped = Math.max(0, Math.min(200, Math.round(percent)));
       this.volumeCache[userId] = clamped;
       writeJsonMap(STORAGE_VOLUME_CACHE, this.volumeCache);
@@ -3085,6 +3282,11 @@
       return clamped;
     }
     toggleUserLocalMute(userId) {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        const ok = window.__COUCHCORD_WEB_DISCORD__.toggleUserLocalMute(userId);
+        this.refreshNow();
+        return ok;
+      }
       const next = !this.mutedUsersCache[userId];
       this.mutedUsersCache[userId] = next;
       writeJsonMap(STORAGE_MUTED_CACHE, this.mutedUsersCache);
@@ -3093,9 +3295,17 @@
       return next;
     }
     findActiveTextbox() {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        return window.__COUCHCORD_WEB_DISCORD__.findActiveTextbox();
+      }
       return document.querySelector('[role="textbox"][contenteditable="true"], [role="textbox"]');
     }
     sendMessageToTextbox(textbox, text, submit = true) {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        const ok = window.__COUCHCORD_WEB_DISCORD__.sendMessageToTextbox(textbox, text, submit);
+        this.refreshNow();
+        return ok;
+      }
       const target = textbox || this.findActiveTextbox();
       if (!target || !text.trim()) return false;
       target.focus();
@@ -3146,7 +3356,7 @@
       };
     }
     closePopoutCleanly(restoreInert) {
-      const esc = new KeyboardEvent("keydown", {
+      const esc2 = new KeyboardEvent("keydown", {
         key: "Escape",
         code: "Escape",
         keyCode: 27,
@@ -3154,8 +3364,8 @@
         bubbles: true
       });
       const popout = document.querySelector('[role="dialog"], [class*="popout"]');
-      popout?.dispatchEvent(esc);
-      document.dispatchEvent(esc);
+      popout?.dispatchEvent(esc2);
+      document.dispatchEvent(esc2);
       restoreInert?.();
     }
     runFriendPickerPopout(opts) {
@@ -3264,6 +3474,11 @@
       return true;
     }
     createGroupDm(friendNames) {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        const ok = window.__COUCHCORD_WEB_DISCORD__.createGroupDm(friendNames);
+        this.refreshNow();
+        return ok;
+      }
       return this.runFriendPickerPopout({
         findTrigger: () => document.querySelector(
           '[aria-label*="Create DM" i], [class*="privateChannelsHeaderContainer"] button'
@@ -3274,6 +3489,11 @@
       });
     }
     inviteFriendsToActiveDm(friendNames) {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        const ok = window.__COUCHCORD_WEB_DISCORD__.inviteFriendsToActiveDm(friendNames);
+        this.refreshNow();
+        return ok;
+      }
       return this.runFriendPickerPopout({
         findTrigger: () => document.querySelector('[aria-label*="Add Friends to DM" i]') || document.querySelector('[aria-label*="Create DM" i]'),
         ensureHomeFirst: false,
@@ -3282,6 +3502,11 @@
       });
     }
     watchStream(memberName) {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        const ok = window.__COUCHCORD_WEB_DISCORD__.watchStream(memberName);
+        this.refreshNow();
+        return ok;
+      }
       const needle = (memberName || "").trim().toLowerCase();
       const tiles = Array.from(
         document.querySelectorAll(
@@ -3327,6 +3552,12 @@
       return true;
     }
     stopWatchingStream() {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        document.documentElement.classList.remove("cc-stream-theater");
+        const ok = window.__COUCHCORD_WEB_DISCORD__.stopWatchingStream();
+        this.refreshNow();
+        return ok;
+      }
       document.documentElement.classList.remove("cc-stream-theater");
       this.watchingStream = false;
       this.activeStreamOwner = null;
@@ -3338,6 +3569,11 @@
       return true;
     }
     toggleScreenShare() {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        const ok = window.__COUCHCORD_WEB_DISCORD__.toggleScreenShare();
+        this.refreshNow();
+        return ok;
+      }
       const btn = document.querySelector(
         '[aria-label*="Share Your Screen" i], [aria-label*="Stop Streaming" i]'
       );
@@ -3414,6 +3650,11 @@
       });
     }
     playSoundboardClip(idOrName) {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        const ok = window.__COUCHCORD_WEB_DISCORD__.playSoundboardClip(idOrName);
+        this.refreshNow();
+        return ok;
+      }
       const needle = idOrName.trim().toLowerCase();
       if (!needle) return false;
       return this.runWithSoundboard((items, restoreInert) => {
@@ -3437,6 +3678,11 @@
       row.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, cancelable: true }));
     }
     replyToMessage(msgId, text) {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        const ok = window.__COUCHCORD_WEB_DISCORD__.replyToMessage(msgId, text);
+        this.refreshNow();
+        return ok;
+      }
       const row = this.findMessageRow(msgId);
       if (!row || !text.trim()) return false;
       if (this.chatActionTimer !== null) {
@@ -3468,6 +3714,11 @@
       return true;
     }
     reactToMessage(msgId, emoji) {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        const ok = window.__COUCHCORD_WEB_DISCORD__.reactToMessage(msgId, emoji);
+        this.refreshNow();
+        return ok;
+      }
       const cleanEmoji = emoji.trim();
       const row = this.findMessageRow(msgId);
       if (!row || !cleanEmoji) return false;
@@ -3536,6 +3787,11 @@
       return true;
     }
     markChannelRead() {
+      if (window.__COUCHCORD_WEB_DISCORD__) {
+        const ok = window.__COUCHCORD_WEB_DISCORD__.markChannelRead();
+        this.refreshNow();
+        return ok;
+      }
       const markBtn = document.querySelector('[aria-label*="Mark As Read" i]') || Array.from(
         document.querySelectorAll('button, [role="button"], [role="menuitem"]')
       ).find(
@@ -3587,6 +3843,12 @@
     heldKeys = /* @__PURE__ */ new Set();
     kbStickComboTriggered = false;
     lastTriggerAt = 0;
+    lastHtml5PadAt = 0;
+    prevNativeButtons = 0;
+    prevNativeStickCombo = false;
+    prevNativeAirMouseChord = false;
+    nativeDirHoldStart = { up: 0, down: 0, left: 0, right: 0 };
+    nativeDirLastRepeat = { up: 0, down: 0, left: 0, right: 0 };
     constructor(opts) {
       this.bridge = opts.bridge;
       this.hud = opts.hud;
@@ -3626,8 +3888,13 @@
       this.prevStickCombo = false;
       this.prevAirMouseChord = false;
       this.prevPressed = [];
+      this.prevNativeButtons = 0;
+      this.prevNativeStickCombo = false;
+      this.prevNativeAirMouseChord = false;
       this.dirHoldStart = { up: 0, down: 0, left: 0, right: 0 };
       this.dirLastRepeat = { up: 0, down: 0, left: 0, right: 0 };
+      this.nativeDirHoldStart = { up: 0, down: 0, left: 0, right: 0 };
+      this.nativeDirLastRepeat = { up: 0, down: 0, left: 0, right: 0 };
     }
     startLoop() {
       if (this.rafId !== null) return;
@@ -3684,6 +3951,17 @@
       if (!this.active) return;
       const state = this.getState();
       if (state.mode !== "HUD_ACTIVE" && state.mode !== "OSK_ONLY") return;
+      if (this.hud.isStudioCapturing()) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        if (e.key === "Escape") {
+          this.hud.cancelStudioCapture();
+        } else {
+          this.hud.handleStudioKeyCapture(e);
+        }
+        return;
+      }
       this.heldKeys.add(e.key);
       const consume = () => {
         e.preventDefault();
@@ -3832,6 +4110,7 @@
       const pads = navigator.getGamepads ? navigator.getGamepads() : [];
       const gp = pads[0] || pads[1] || pads[2] || pads[3];
       if (!gp) return;
+      this.lastHtml5PadAt = now;
       if (!this.connected) {
         this.connected = true;
         this.gamepadName = gp.id.split("(")[0].trim() || "Controller";
@@ -3856,7 +4135,7 @@
           void ipc.setAirMouseEnabled(true);
           this.hud.pushToast(
             "Air Mouse Active",
-            "R-Stick Move \u2022 \u2715 Click \u2022 \u25A1 Right-Click \u2022 \u25CB Exit",
+            "Gyro / R-Stick Move \u2022 \u2715 Click \u2022 \u25A1 Right-Click \u2022 \u25CB Exit",
             "blurple"
           );
         } else if (stickCombo && !this.prevStickCombo || justPressed(8) && !(pressed[4] && pressed[5])) {
@@ -3872,9 +4151,9 @@
           this.handleSquare();
         } else if (justPressed(3)) {
           this.handleTriangle();
-        } else if (justPressed(4)) {
+        } else if (justPressed(4) && !pressed[5] && !pressed[8]) {
           this.handleBumper(-1);
-        } else if (justPressed(5)) {
+        } else if (justPressed(5) && !pressed[4] && !pressed[8]) {
           this.handleBumper(1);
         } else if (justPressed(6)) {
           this.handleTrigger(-1);
@@ -3898,6 +4177,82 @@
         this.prevAirMouseChord = false;
       }
       this.prevPressed = pressed;
+    }
+    onNativePadUpdate(pad) {
+      const now = performance.now();
+      if (!pad.connected || pad.airMouseActive || now - this.lastHtml5PadAt < 250) {
+        this.prevNativeButtons = pad.buttons;
+        this.prevNativeStickCombo = false;
+        this.prevNativeAirMouseChord = false;
+        return;
+      }
+      if (!this.connected) {
+        this.connected = true;
+        this.gamepadName = pad.name || "Controller";
+        this.hud.setGamepadStatus({ connected: true, name: this.gamepadName });
+      }
+      const state = this.getState();
+      if (!this.active || state.mode !== "HUD_ACTIVE" && state.mode !== "OSK_ONLY") {
+        this.prevNativeButtons = pad.buttons;
+        return;
+      }
+      const btns = pad.buttons >>> 0;
+      const held = (bit) => Boolean(btns & 1 << bit);
+      const just = (bit) => Boolean(btns & 1 << bit && !(this.prevNativeButtons & 1 << bit));
+      const airMouseChord = held(4) && held(5) && (held(8) || held(16));
+      const stickCombo = held(10) && held(11);
+      if (airMouseChord && !this.prevNativeAirMouseChord) {
+        sfx.select();
+        void ipc.setAirMouseEnabled(true);
+      } else if (stickCombo && !this.prevNativeStickCombo || just(8) && !(held(4) && held(5))) {
+        sfx.select();
+        this.onRequestDismiss();
+      } else if (just(9)) {
+        this.handleOptions();
+      } else if (just(0)) {
+        this.handleCross();
+      } else if (just(1)) {
+        this.handleCircle();
+      } else if (just(2)) {
+        this.handleSquare();
+      } else if (just(3)) {
+        this.handleTriangle();
+      } else if (just(4) && !held(5) && !held(8) && !held(16)) {
+        this.handleBumper(-1);
+      } else if (just(5) && !held(4) && !held(8) && !held(16)) {
+        this.handleBumper(1);
+      } else if (just(6)) {
+        this.handleTrigger(-1);
+      } else if (just(7)) {
+        this.handleTrigger(1);
+      }
+      this.prevNativeAirMouseChord = airMouseChord;
+      this.prevNativeStickCombo = stickCombo;
+      this.prevNativeButtons = btns;
+      const procDir = (dir, isHeld) => {
+        if (!isHeld) {
+          this.nativeDirHoldStart[dir] = 0;
+          this.nativeDirLastRepeat[dir] = 0;
+          return;
+        }
+        if (this.nativeDirHoldStart[dir] === 0) {
+          this.nativeDirHoldStart[dir] = now;
+          this.nativeDirLastRepeat[dir] = now;
+          this.moveFocus(dir);
+          return;
+        }
+        if (now - this.nativeDirLastRepeat[dir] >= DPAD_REPEAT_MS) {
+          this.nativeDirLastRepeat[dir] = now;
+          this.moveFocus(dir);
+        }
+      };
+      procDir("up", held(12) || pad.ly < -STICK_DEADZONE);
+      procDir("down", held(13) || pad.ly > STICK_DEADZONE);
+      procDir("left", held(14) || pad.lx < -STICK_DEADZONE);
+      procDir("right", held(15) || pad.lx > STICK_DEADZONE);
+      if (Math.abs(pad.ry) > 0.3) {
+        this.scrollActiveView(pad.ry * 14);
+      }
     }
     processDirection(dir, held, now) {
       if (!held) {
@@ -3971,10 +4326,13 @@
         if (mainScroller && mainScroller.scrollHeight > mainScroller.clientHeight + 2) {
           const er = el.getBoundingClientRect();
           const mr = mainScroller.getBoundingClientRect();
-          if (er.top < mr.top + pad) {
-            mainScroller.scrollTop = Math.max(0, mainScroller.scrollTop - (mr.top + pad - er.top));
-          } else if (er.bottom > mr.bottom - pad) {
-            mainScroller.scrollTop += er.bottom - (mr.bottom - pad);
+          const contentTopOffset = er.top - mr.top + mainScroller.scrollTop;
+          if (contentTopOffset <= 150) {
+            mainScroller.scrollTop = 0;
+          } else if (er.top < mr.top + 52) {
+            mainScroller.scrollTop = Math.max(0, mainScroller.scrollTop - (mr.top + 52 - er.top));
+          } else if (er.bottom > mr.bottom - 28) {
+            mainScroller.scrollTop += er.bottom - (mr.bottom - 28);
           }
         }
       }
@@ -4069,6 +4427,16 @@
             return;
           }
         }
+        if (this.focusedEl.getAttribute("data-cc-setting-slider") === "safe-zone") {
+          const stepBtn = this.focusedEl.querySelector(
+            dir === "right" ? '[data-cc-action="safe-zone-up"]' : '[data-cc-action="safe-zone-down"]'
+          );
+          if (stepBtn) {
+            sfx.nav();
+            stepBtn.click();
+            return;
+          }
+        }
         if (this.focusedEl.getAttribute("data-cc-spotify-vol") === "true") {
           const stepBtn = this.focusedEl.querySelector(
             dir === "right" ? '[data-cc-action="sp-vol-up"]' : '[data-cc-action="sp-vol-down"]'
@@ -4083,6 +4451,16 @@
           sfx.nav();
           this.hud.seekSpotifyDelta(dir === "right" ? 8 : -8);
           return;
+        }
+        if (this.focusedEl.hasAttribute("data-cc-studio-step")) {
+          const stepBtn = this.focusedEl.querySelector(
+            dir === "right" ? '[data-cc-studio-dir="1"]' : '[data-cc-studio-dir="-1"]'
+          );
+          if (stepBtn) {
+            sfx.nav();
+            stepBtn.click();
+            return;
+          }
         }
       }
       const candidates = this.getFocusables();
@@ -4189,19 +4567,63 @@
           }
         }
       }
+      if (dir === "right" && this.focusedEl.closest(".cc-settings-sidebar")) {
+        const sameCol = candidates.filter((el) => Boolean(el.closest(".cc-settings-sidebar")));
+        if (!this.hasSameRowSiblingInDirection(sameCol, this.focusedEl, "right")) {
+          const target = candidates.find((el) => Boolean(el.closest(".cc-settings-detail")));
+          if (target) {
+            sfx.nav();
+            this.applyFocus(target);
+            return;
+          }
+        }
+      }
+      if (dir === "left" && this.focusedEl.closest(".cc-settings-detail")) {
+        const sameCol = candidates.filter((el) => Boolean(el.closest(".cc-settings-detail")));
+        if (!this.hasSameRowSiblingInDirection(sameCol, this.focusedEl, "left")) {
+          const target = candidates.find((el) => el.classList.contains("is-active") && Boolean(el.closest(".cc-settings-sidebar"))) || candidates.find((el) => Boolean(el.closest(".cc-settings-sidebar")));
+          if (target) {
+            sfx.nav();
+            this.applyFocus(target);
+            return;
+          }
+        }
+      }
+      if (dir === "right" && this.focusedEl.closest(".cc-studio-left")) {
+        const sameCol = candidates.filter((el) => Boolean(el.closest(".cc-studio-left")));
+        if (!this.hasSameRowSiblingInDirection(sameCol, this.focusedEl, "right")) {
+          const target = candidates.find((el) => Boolean(el.closest(".cc-studio-right")));
+          if (target) {
+            sfx.nav();
+            this.applyFocus(target);
+            return;
+          }
+        }
+      }
+      if (dir === "left" && this.focusedEl.closest(".cc-studio-right")) {
+        const sameCol = candidates.filter((el) => Boolean(el.closest(".cc-studio-right")));
+        if (!this.hasSameRowSiblingInDirection(sameCol, this.focusedEl, "left")) {
+          const target = candidates.find((el) => Boolean(el.closest(".cc-studio-left")));
+          if (target) {
+            sfx.nav();
+            this.applyFocus(target);
+            return;
+          }
+        }
+      }
       const inHeader = Boolean(this.focusedEl.closest(".cc-header"));
       const inMain = Boolean(this.focusedEl.closest(".cc-main"));
-      const splitCol = this.focusedEl.closest(".cc-dm-sidebar, .cc-dm-chat-panel, .cc-servers-list, .cc-server-inspector, .cc-music-left, .cc-music-right");
+      const splitCol = this.focusedEl.closest(".cc-dm-sidebar, .cc-dm-chat-panel, .cc-servers-list, .cc-server-inspector, .cc-music-left, .cc-music-right, .cc-settings-sidebar, .cc-settings-detail, .cc-studio-left, .cc-studio-right");
       let pool = candidates;
       if (inHeader) {
         pool = candidates.filter((el) => Boolean(el.closest(".cc-header")));
       } else if ((dir === "left" || dir === "right") && splitCol) {
         const sameCol = candidates.filter(
-          (el) => el.closest(".cc-dm-sidebar, .cc-dm-chat-panel, .cc-servers-list, .cc-server-inspector, .cc-music-left, .cc-music-right") === splitCol
+          (el) => el.closest(".cc-dm-sidebar, .cc-dm-chat-panel, .cc-servers-list, .cc-server-inspector, .cc-music-left, .cc-music-right, .cc-settings-sidebar, .cc-settings-detail, .cc-studio-left, .cc-studio-right") === splitCol
         );
         if (this.hasSameRowSiblingInDirection(sameCol, this.focusedEl, dir)) {
           pool = sameCol;
-        } else if (dir === "right" && splitCol.matches(".cc-dm-chat-panel, .cc-server-inspector, .cc-music-right") || dir === "left" && splitCol.matches(".cc-dm-sidebar, .cc-servers-list, .cc-music-left")) {
+        } else if (dir === "right" && splitCol.matches(".cc-dm-chat-panel, .cc-server-inspector, .cc-music-right, .cc-settings-detail, .cc-studio-right") || dir === "left" && splitCol.matches(".cc-dm-sidebar, .cc-servers-list, .cc-music-left, .cc-settings-sidebar, .cc-studio-left")) {
           return;
         } else {
           pool = candidates.filter((el) => Boolean(el.closest(".cc-main")));
@@ -4210,7 +4632,7 @@
         pool = candidates.filter((el) => Boolean(el.closest(".cc-main")));
       } else if ((dir === "up" || dir === "down") && splitCol) {
         const sameCol = candidates.filter(
-          (el) => el.closest(".cc-dm-sidebar, .cc-dm-chat-panel, .cc-servers-list, .cc-server-inspector, .cc-music-left, .cc-music-right") === splitCol
+          (el) => el.closest(".cc-dm-sidebar, .cc-dm-chat-panel, .cc-servers-list, .cc-server-inspector, .cc-music-left, .cc-music-right, .cc-settings-sidebar, .cc-settings-detail, .cc-studio-left, .cc-studio-right") === splitCol
         );
         if (sameCol.length > 0 && !(dir === "up" && sameCol[0] === this.focusedEl)) {
           pool = sameCol;
@@ -4248,7 +4670,7 @@
       } else if (dir === "up") {
         const mainScroller = this.focusedEl.closest(".cc-main");
         if (mainScroller && mainScroller.scrollTop > 4) {
-          mainScroller.scrollTo({ top: 0, behavior: "smooth" });
+          mainScroller.scrollTop = 0;
         } else if (inMain) {
           const headerTarget = candidates.find((el) => Boolean(el.closest(".cc-header")) && el.classList.contains("is-active")) || candidates.find((el) => Boolean(el.closest(".cc-header")) && el.classList.contains("cc-tab")) || candidates.find((el) => Boolean(el.closest(".cc-header")));
           if (headerTarget) {
@@ -4392,9 +4814,34 @@
         this.hud.closeDmModal();
         return;
       }
+      if (this.hud.isGameManageModalOpen()) {
+        sfx.nav();
+        this.hud.closeGameManageModal();
+        return;
+      }
+      if (this.hud.isCustomGameModalOpen()) {
+        sfx.nav();
+        this.hud.closeCustomGameModal();
+        return;
+      }
       if (this.hud.isConfirmModalOpen()) {
         sfx.nav();
         this.hud.closeConfirmModal();
+        return;
+      }
+      if (this.hud.isUninstallModalOpen()) {
+        sfx.nav();
+        this.hud.closeUninstallModal();
+        return;
+      }
+      if (this.hud.isDs4ImportModalOpen()) {
+        sfx.nav();
+        this.hud.closeDs4ImportModal();
+        return;
+      }
+      if (this.hud.isStudioCapturing()) {
+        sfx.nav();
+        this.hud.cancelStudioCapture();
         return;
       }
       if (this.hud.isGuideModalOpen()) {
@@ -4441,6 +4888,16 @@
         );
         return;
       }
+      if (this.hud.getActiveTab() === "settings" && this.focusedEl?.closest(".cc-settings-detail")) {
+        const sidebarTarget = document.querySelector(
+          ".cc-settings-sidebar [data-cc-focusable].is-active, .cc-settings-sidebar [data-cc-focusable]"
+        );
+        if (sidebarTarget) {
+          sfx.nav();
+          this.applyFocus(sidebarTarget);
+          return;
+        }
+      }
       sfx.nav();
       this.hud.setTab("hub");
     }
@@ -4457,6 +4914,11 @@
             closeChip.click();
             return;
           }
+        }
+        const manageGameId = this.focusedEl.getAttribute("data-cc-square-manage-id");
+        if (manageGameId) {
+          this.hud.openGameManageModal(manageGameId);
+          return;
         }
         const friendId = this.focusedEl.getAttribute("data-cc-call-friend");
         if (friendId) {
@@ -4498,6 +4960,10 @@
         this.scrollActiveView(dir === -1 ? -240 : 240);
         return;
       }
+      if (this.hud.isControllerStudioActive()) {
+        this.hud.switchStudioSubTab(dir);
+        return;
+      }
       if (this.hud.getActiveTab() === "music" && this.hud.isSpotifyActive()) {
         this.hud.switchMusicView(dir);
         return;
@@ -4536,7 +5002,7 @@
     scrollActiveView(deltaY) {
       const chatPanelFeed = this.focusedEl?.closest(".cc-dm-chat-panel, .cc-server-inspector")?.querySelector(".cc-chat-feed");
       const innerList = this.focusedEl?.closest(
-        ".cc-chat-feed, .cc-sp-collections, .cc-sp-tracks, .cc-sp-lyrics, [data-cc-scroll-key], .cc-games-grid, .cc-sys-list"
+        ".cc-chat-feed, .cc-sp-collections, .cc-sp-tracks, .cc-sp-lyrics, [data-cc-scroll-key], .cc-games-grid, .cc-file-browser-list, .cc-sys-list, .cc-settings-sidebar, .cc-settings-detail, .cc-studio-left, .cc-studio-right, .cc-studio-import-list"
       );
       const canScrollInner = innerList && innerList.scrollHeight > innerList.clientHeight + 2 && (deltaY < 0 && innerList.scrollTop > 0 || deltaY > 0 && innerList.scrollTop + innerList.clientHeight < innerList.scrollHeight - 1);
       const scroller = (canScrollInner ? innerList : null) || chatPanelFeed || this.focusedEl?.closest('.cc-main, [class*="scroller_"]') || document.querySelector(".cc-chat-feed.is-tall") || document.querySelector(".cc-main");
@@ -4830,6 +5296,1090 @@
     return headers ? Array.from(new Headers(headers).entries()) : void 0;
   }
 
+  // src/controller_studio.ts
+  var CURVE_LABELS = {
+    linear: "Linear (1:1)",
+    enhanced_precision: "Precision Aim",
+    quadratic: "Quadratic",
+    cubic: "Cubic Ramp",
+    ease_out: "Fast Snap"
+  };
+  var REMAP_SOURCES = [
+    { id: "south", label: "Cross / A" },
+    { id: "east", label: "Circle / B" },
+    { id: "west", label: "Square / X" },
+    { id: "north", label: "Triangle / Y" },
+    { id: "l1", label: "L1 / LB" },
+    { id: "r1", label: "R1 / RB" },
+    { id: "l2", label: "L2 / LT" },
+    { id: "r2", label: "R2 / RT" },
+    { id: "l3", label: "L3 Click" },
+    { id: "r3", label: "R3 Click" },
+    { id: "share", label: "Create / Back" },
+    { id: "options", label: "Options / Start" },
+    { id: "touch_left", label: "Touchpad Left" },
+    { id: "touch_right", label: "Touchpad Right" },
+    { id: "mute", label: "DualSense Mic" }
+  ];
+  var QUICK_KEY_CHIPS = [
+    { kind: "keyboard_key", value: "F12", label: "F12" },
+    { kind: "keyboard_key", value: "Enter", label: "Enter" },
+    { kind: "keyboard_key", value: "Space", label: "Space" },
+    { kind: "keyboard_key", value: "Escape", label: "Esc" },
+    { kind: "keyboard_key", value: "Tab", label: "Tab" },
+    { kind: "keyboard_key", value: "Shift", label: "Shift" },
+    { kind: "mouse_button", value: "LEFT", label: "Left Click" },
+    { kind: "mouse_button", value: "RIGHT", label: "Right Click" },
+    { kind: "gamepad_button", value: "south", label: "Pad A" },
+    { kind: "gamepad_button", value: "east", label: "Pad B" },
+    { kind: "gamepad_button", value: "west", label: "Pad X" },
+    { kind: "gamepad_button", value: "north", label: "Pad Y" }
+  ];
+  var LIGHTBAR_SWATCHES = [
+    { name: "CouchCord Indigo", r: 99, g: 102, b: 241 },
+    { name: "DualSense Cyan", r: 56, g: 189, b: 248 },
+    { name: "Xbox Emerald", r: 34, g: 197, b: 94 },
+    { name: "Crimson", r: 244, g: 63, b: 94 },
+    { name: "Solar Amber", r: 245, g: 158, b: 11 },
+    { name: "Pure White", r: 241, g: 245, b: 249 }
+  ];
+  function esc(value) {
+    return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+  function escAttr(value) {
+    return esc(value).replace(/'/g, "&#39;");
+  }
+  function evalStickCurve(x, kind) {
+    const t = Math.max(0, Math.min(1, x));
+    if (kind === "enhanced_precision") {
+      return t < 0.35 ? t * 0.52 : 0.182 + Math.pow((t - 0.35) / 0.65, 1.35) * 0.818;
+    }
+    if (kind === "quadratic") return t * t;
+    if (kind === "cubic") return t * t * t;
+    if (kind === "ease_out") return 1 - (1 - t) * (1 - t);
+    return t;
+  }
+  function evalStickMagnitude(rawMag, st) {
+    if (rawMag <= st.innerDeadzone) return 0;
+    const outer = Math.max(st.innerDeadzone + 0.05, st.outerCap);
+    const norm = Math.min(1, (rawMag - st.innerDeadzone) / (outer - st.innerDeadzone));
+    let curved = evalStickCurve(norm, st.curve);
+    if (st.antiDeadzone > 0) {
+      curved = st.antiDeadzone + curved * (1 - st.antiDeadzone);
+    }
+    return Math.max(0, Math.min(1, curved * st.sensitivity));
+  }
+  function buildCurveSvg(st) {
+    const w = 220;
+    const h = 150;
+    const pad = 16;
+    const plotW = w - pad * 2;
+    const plotH = h - pad * 2;
+    const pts = [];
+    const steps = 40;
+    for (let i = 0; i <= steps; i++) {
+      const xVal = i / steps;
+      const yVal = evalStickMagnitude(xVal, st);
+      const px = pad + xVal * plotW;
+      const py = pad + (1 - yVal) * plotH;
+      pts.push(`${px.toFixed(1)},${py.toFixed(1)}`);
+    }
+    const dzX = (pad + st.innerDeadzone * plotW).toFixed(1);
+    const capX = (pad + Math.min(1, st.outerCap) * plotW).toFixed(1);
+    return `
+    <svg viewBox="0 0 ${w} ${h}" class="cc-studio-curve-svg" aria-label="Stick Response Curve">
+      <rect x="${pad}" y="${pad}" width="${plotW}" height="${plotH}" rx="4" fill="rgba(15,23,42,0.72)" stroke="rgba(148,163,184,0.22)" stroke-width="1"/>
+      <line x1="${pad}" y1="${pad + plotH}" x2="${pad + plotW}" y2="${pad}" stroke="rgba(148,163,184,0.18)" stroke-dasharray="3 3" stroke-width="1"/>
+      <line x1="${dzX}" y1="${pad}" x2="${dzX}" y2="${pad + plotH}" stroke="rgba(245,158,11,0.55)" stroke-dasharray="2 2" stroke-width="1"/>
+      <line x1="${capX}" y1="${pad}" x2="${capX}" y2="${pad + plotH}" stroke="rgba(56,189,248,0.45)" stroke-dasharray="2 2" stroke-width="1"/>
+      <polyline fill="none" stroke="#6366f1" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" points="${pts.join(" ")}"/>
+    </svg>
+  `;
+  }
+  function buildStickScopeSvg(side, st, rawX, rawY, shapedX, shapedY) {
+    const cx = 64;
+    const cy = 64;
+    const radius = 50;
+    const dzR = Math.max(2, st.innerDeadzone * radius);
+    const capR = Math.max(dzR + 3, Math.min(1, st.outerCap) * radius);
+    const rawPx = cx + rawX * radius;
+    const rawPy = cy + rawY * radius;
+    const shpPx = cx + shapedX * radius;
+    const shpPy = cy + shapedY * radius;
+    return `
+    <div class="cc-studio-scope-card">
+      <div class="cc-studio-scope-head">
+        <span>${side === "left" ? "Left Stick" : "Right Stick"}</span>
+        <span class="cc-studio-mono" data-cc-studio-coords="${side}">
+          (${shapedX.toFixed(2)}, ${shapedY.toFixed(2)})
+        </span>
+      </div>
+      <svg viewBox="0 0 128 128" class="cc-studio-scope-svg" aria-label="${side} stick live scope">
+        <circle cx="${cx}" cy="${cy}" r="${radius}" fill="rgba(15,23,42,0.75)" stroke="rgba(148,163,184,0.24)" stroke-width="1.2"/>
+        <circle cx="${cx}" cy="${cy}" r="${capR.toFixed(1)}" fill="none" stroke="rgba(56,189,248,0.28)" stroke-dasharray="3 3" stroke-width="1"/>
+        <circle cx="${cx}" cy="${cy}" r="${dzR.toFixed(1)}" fill="rgba(245,158,11,0.08)" stroke="rgba(245,158,11,0.48)" stroke-width="1"/>
+        <line x1="${cx - radius}" y1="${cy}" x2="${cx + radius}" y2="${cy}" stroke="rgba(148,163,184,0.14)" stroke-width="1"/>
+        <line x1="${cx}" y1="${cy - radius}" x2="${cx}" y2="${cy + radius}" stroke="rgba(148,163,184,0.14)" stroke-width="1"/>
+        <circle data-cc-studio-raw-dot="${side}" cx="${rawPx.toFixed(1)}" cy="${rawPy.toFixed(1)}" r="3.5" fill="rgba(148,163,184,0.65)"/>
+        <circle data-cc-studio-shaped-dot="${side}" cx="${shpPx.toFixed(1)}" cy="${shpPy.toFixed(1)}" r="5" fill="${side === "left" ? "#6366f1" : "#38bdf8"}" stroke="#ffffff" stroke-width="1.4"/>
+      </svg>
+    </div>
+  `;
+  }
+  function renderStepperRow(opts) {
+    return `
+    <div class="cc-studio-tune-row"
+         data-cc-focusable="true"
+         data-cc-focus-key="${escAttr(opts.focusKey)}"
+         data-cc-studio-step="${escAttr(opts.field)}"
+         title="D-Pad Left/Right or \u2212/+ adjusts value">
+      <div class="cc-studio-tune-meta">
+        <div class="cc-studio-tune-title">${esc(opts.label)}</div>
+        ${opts.sub ? `<div class="cc-studio-tune-sub">${esc(opts.sub)}</div>` : ""}
+      </div>
+      <div class="cc-slider-controls">
+        <button type="button" class="cc-mini-btn" data-cc-studio-field="${escAttr(opts.field)}" data-cc-studio-dir="-1" data-cc-studio-delta="${opts.stepDown}" aria-label="Decrease ${escAttr(opts.label)}">\u2212</button>
+        <span class="cc-vol-val cc-studio-mono">${esc(opts.valueLabel)}</span>
+        <button type="button" class="cc-mini-btn" data-cc-studio-field="${escAttr(opts.field)}" data-cc-studio-dir="1" data-cc-studio-delta="${opts.stepUp}" aria-label="Increase ${escAttr(opts.label)}">+</button>
+      </div>
+    </div>
+  `;
+  }
+  function renderToggleChip(focusKey, label, sub, active, toggleField) {
+    return `
+    <button type="button"
+            class="cc-studio-toggle-row ${active ? "is-on" : ""}"
+            data-cc-focusable="true"
+            data-cc-focus-key="${escAttr(focusKey)}"
+            data-cc-studio-toggle="${escAttr(toggleField)}"
+            aria-pressed="${active ? "true" : "false"}">
+      <div class="cc-studio-tune-meta">
+        <div class="cc-studio-tune-title">${esc(label)}</div>
+        <div class="cc-studio-tune-sub">${esc(sub)}</div>
+      </div>
+      <span class="cc-console-switch ${active ? "is-on" : ""}">
+        <span class="cc-console-switch-knob"></span>
+      </span>
+    </button>
+  `;
+  }
+  function renderTriggerBlock(side, trig, liveVal) {
+    const pct = Math.round(Math.max(0, Math.min(1, liveVal)) * 100);
+    const label = side === "l2" ? "L2 / Left Trigger" : "R2 / Right Trigger";
+    return `
+    <div class="cc-studio-subcard">
+      <div class="cc-studio-trig-head">
+        <strong>${label}</strong>
+        <span class="cc-studio-mono" data-cc-studio-trig-val="${side}">${pct}%</span>
+      </div>
+      <div class="cc-vol-track"><div class="cc-vol-track-fill" data-cc-studio-trig="${side}" style="width:${pct}%"></div></div>
+      ${renderStepperRow({
+      focusKey: `studio-${side}-dz`,
+      label: "Deadzone",
+      valueLabel: `${Math.round(trig.deadzone * 100)}%`,
+      field: `${side}.deadzone`,
+      stepDown: -0.02,
+      stepUp: 0.02
+    })}
+      ${renderStepperRow({
+      focusKey: `studio-${side}-cap`,
+      label: "Max Cap",
+      valueLabel: `${Math.round(trig.maxCap * 100)}%`,
+      field: `${side}.maxCap`,
+      stepDown: -0.05,
+      stepUp: 0.05
+    })}
+      ${renderStepperRow({
+      focusKey: `studio-${side}-sens`,
+      label: "Sensitivity",
+      valueLabel: `${trig.sensitivity.toFixed(2)}x`,
+      field: `${side}.sensitivity`,
+      stepDown: -0.1,
+      stepUp: 0.1
+    })}
+      ${renderToggleChip(
+      `studio-${side}-hair`,
+      "Hair Trigger",
+      "100% instant actuation right past deadzone",
+      trig.hairTrigger,
+      `${side}.hairTrigger`
+    )}
+    </div>
+  `;
+  }
+  function renderCurvesSubTab(ctx, profile) {
+    const side = ctx.stickSide;
+    const st = side === "left" ? profile.leftStick : profile.rightStick;
+    const pad = ctx.nativePad;
+    const rawLx = pad?.lx ?? 0;
+    const rawLy = pad?.ly ?? 0;
+    const rawRx = pad?.rx ?? 0;
+    const rawRy = pad?.ry ?? 0;
+    const shpLx = pad?.shapedLx ?? rawLx;
+    const shpLy = pad?.shapedLy ?? rawLy;
+    const shpRx = pad?.shapedRx ?? rawRx;
+    const shpRy = pad?.shapedRy ?? rawRy;
+    return `
+    <div class="cc-studio-section">
+      <div class="cc-studio-row-between">
+        <div class="cc-studio-seg-group" role="group" aria-label="Target Stick">
+          <button type="button"
+                  class="cc-btn cc-btn-sm ${side === "left" ? "cc-btn-primary" : ""}"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="studio-stick-left"
+                  data-cc-studio-stick="left">
+            Left Stick
+          </button>
+          <button type="button"
+                  class="cc-btn cc-btn-sm ${side === "right" ? "cc-btn-primary" : ""}"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="studio-stick-right"
+                  data-cc-studio-stick="right">
+            Right Stick
+          </button>
+        </div>
+        <button type="button"
+                class="cc-btn cc-btn-sm"
+                data-cc-focusable="true"
+                data-cc-focus-key="studio-reset-sticks"
+                data-cc-action="studio-reset-stick">
+          Reset ${side === "left" ? "Left" : "Right"} Defaults
+        </button>
+      </div>
+
+      <div class="cc-studio-visual-grid">
+        <div class="cc-studio-scopes-pair">
+          ${buildStickScopeSvg("left", profile.leftStick, rawLx, rawLy, shpLx, shpLy)}
+          ${buildStickScopeSvg("right", profile.rightStick, rawRx, rawRy, shpRx, shpRy)}
+        </div>
+        <div class="cc-studio-curve-card">
+          <div class="cc-studio-scope-head">
+            <span>Response Curve (${side === "left" ? "L" : "R"})</span>
+            <span class="cc-studio-mono">${esc(CURVE_LABELS[st.curve])}</span>
+          </div>
+          ${buildCurveSvg(st)}
+        </div>
+      </div>
+
+      <div class="cc-studio-curve-presets">
+        ${Object.keys(CURVE_LABELS).map(
+      (k) => `
+          <button type="button"
+                  class="cc-btn cc-btn-sm ${st.curve === k ? "cc-btn-primary" : ""}"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="studio-curve-${k}"
+                  data-cc-studio-curve="${k}">
+            ${esc(CURVE_LABELS[k])}
+          </button>
+        `
+    ).join("")}
+      </div>
+
+      <div class="cc-studio-two-col">
+        ${renderStepperRow({
+      focusKey: "studio-st-inner",
+      label: "Inner Deadzone",
+      sub: "Eliminates stick drift at rest",
+      valueLabel: `${Math.round(st.innerDeadzone * 100)}%`,
+      field: `stick.${side}.innerDeadzone`,
+      stepDown: -0.01,
+      stepUp: 0.01
+    })}
+        ${renderStepperRow({
+      focusKey: "studio-st-outer",
+      label: "Outer Cap",
+      sub: "Max radial saturation threshold",
+      valueLabel: `${Math.round(st.outerCap * 100)}%`,
+      field: `stick.${side}.outerCap`,
+      stepDown: -0.02,
+      stepUp: 0.02
+    })}
+        ${renderStepperRow({
+      focusKey: "studio-st-anti",
+      label: "Anti-Deadzone",
+      sub: "Counteracts large in-game deadzones",
+      valueLabel: `${Math.round(st.antiDeadzone * 100)}%`,
+      field: `stick.${side}.antiDeadzone`,
+      stepDown: -0.02,
+      stepUp: 0.02
+    })}
+        ${renderStepperRow({
+      focusKey: "studio-st-axial",
+      label: "Axial Cardinal Snap",
+      sub: "Snaps slight off-axis movement to X/Y",
+      valueLabel: `${Math.round(st.axialSnap * 100)}%`,
+      field: `stick.${side}.axialSnap`,
+      stepDown: -0.02,
+      stepUp: 0.02
+    })}
+        ${renderStepperRow({
+      focusKey: "studio-st-sens",
+      label: "Stick Sensitivity",
+      sub: "Output slope multiplier",
+      valueLabel: `${st.sensitivity.toFixed(2)}x`,
+      field: `stick.${side}.sensitivity`,
+      stepDown: -0.05,
+      stepUp: 0.05
+    })}
+        ${renderToggleChip(
+      "studio-st-inverty",
+      "Invert Y Axis",
+      "Flips vertical output for flight or classic aim",
+      st.invertY,
+      `stick.${side}.invertY`
+    )}
+      </div>
+
+      <div class="cc-studio-two-col">
+        ${renderTriggerBlock("l2", profile.l2, pad?.l2 ?? 0)}
+        ${renderTriggerBlock("r2", profile.r2, pad?.r2 ?? 0)}
+      </div>
+    </div>
+  `;
+  }
+  function formatRuleSummary(profile, source) {
+    const rule = profile.mappings.find((m) => m.source === source);
+    if (!rule) return "Native Default";
+    if (rule.targetKind === "unbound") return "Unbound (Muted)";
+    if (rule.targetKind === "macro") {
+      const mac = profile.macros.find((m) => m.id === rule.macroId || m.id === rule.targetValue);
+      return mac ? `Macro: ${mac.name}` : "Macro";
+    }
+    if (rule.targetKind === "keyboard_key") return `Key: ${rule.targetValue}`;
+    if (rule.targetKind === "mouse_button") return `Mouse: ${rule.targetValue}`;
+    return `Pad: ${rule.targetValue}`;
+  }
+  function renderMappingSubTab(ctx, profile) {
+    const captureSource = ctx.captureSource;
+    const macroList = profile.macros;
+    const editMacro = macroList.find((m) => m.id === ctx.macroEditId) || macroList[0] || null;
+    const pad = ctx.nativePad;
+    const tpX = Math.round((pad?.touchX ?? 0.5) * 100);
+    const tpY = Math.round((pad?.touchY ?? 0.5) * 100);
+    const tpModeLabels = {
+      touch_mouse: "Touch Mouse + Scroll",
+      zone_buttons: "Left/Right Zone Buttons",
+      passthrough: "Native Passthrough"
+    };
+    const gyroTriggers = {
+      air_mouse_only: "Air Mouse Chord Only",
+      always_on: "Always Active",
+      hold_l2: "While Holding L2",
+      hold_r1: "While Holding R1"
+    };
+    const macroModes = {
+      on_press: "Run Once on Press",
+      while_held: "Repeat While Held",
+      toggle: "Toggle On/Off"
+    };
+    return `
+    <div class="cc-studio-section">
+      ${captureSource ? `
+        <div class="cc-studio-capture-banner">
+          <div>
+            <strong>Capturing Binding for ${esc(REMAP_SOURCES.find((s) => s.id === captureSource)?.label || captureSource)}</strong>
+            <div class="cc-studio-tune-sub">Press any physical keyboard key now, click a chip below, or press Circle / Esc to cancel.</div>
+          </div>
+          <div class="cc-studio-capture-chips">
+            ${QUICK_KEY_CHIPS.map(
+      (chip, idx) => `
+              <button type="button"
+                      class="cc-btn cc-btn-sm"
+                      data-cc-focusable="true"
+                      data-cc-focus-key="studio-chip-${idx}"
+                      data-cc-studio-bind-kind="${chip.kind}"
+                      data-cc-studio-bind-val="${escAttr(chip.value)}">
+                ${esc(chip.label)}
+              </button>
+            `
+    ).join("")}
+            ${macroList.map(
+      (mac, idx) => `
+              <button type="button"
+                      class="cc-btn cc-btn-sm cc-btn-primary"
+                      data-cc-focusable="true"
+                      data-cc-focus-key="studio-chip-mac-${idx}"
+                      data-cc-studio-bind-kind="macro"
+                      data-cc-studio-bind-val="${escAttr(mac.id)}">
+                Macro: ${esc(mac.name)}
+              </button>
+            `
+    ).join("")}
+            <button type="button"
+                    class="cc-btn cc-btn-sm cc-btn-danger"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="studio-chip-unbind"
+                    data-cc-studio-bind-kind="unbound"
+                    data-cc-studio-bind-val="">
+              Unbind
+            </button>
+            <button type="button"
+                    class="cc-btn cc-btn-sm"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="studio-chip-clear"
+                    data-cc-studio-clear-rule="${escAttr(captureSource)}">
+              Reset Native
+            </button>
+          </div>
+        </div>
+      ` : ""}
+
+      <div class="cc-studio-subcard">
+        <div class="cc-studio-row-between">
+          <div>
+            <strong>Button &amp; Input Remapper</strong>
+            <div class="cc-studio-tune-sub">Map any button to keyboard keys, mouse clicks, gamepad inputs, or macros.</div>
+          </div>
+        </div>
+        <div class="cc-studio-remap-grid">
+          ${REMAP_SOURCES.map((src) => {
+      const summary = formatRuleSummary(profile, src.id);
+      const isCustom = summary !== "Native Default";
+      const isCapturing = captureSource === src.id;
+      return `
+              <button type="button"
+                      class="cc-studio-remap-row ${isCustom ? "is-custom" : ""} ${isCapturing ? "is-capturing" : ""}"
+                      data-cc-focusable="true"
+                      data-cc-focus-key="studio-map-${escAttr(src.id)}"
+                      data-cc-studio-capture="${escAttr(src.id)}">
+                <span class="cc-studio-remap-src">${esc(src.label)}</span>
+                <span class="cc-studio-remap-dst">${isCapturing ? "Press Key..." : esc(summary)}</span>
+              </button>
+            `;
+    }).join("")}
+        </div>
+      </div>
+
+      <div class="cc-studio-two-col">
+        <div class="cc-studio-subcard">
+          <div class="cc-studio-row-between">
+            <strong>Macros (${macroList.length})</strong>
+            <button type="button"
+                    class="cc-btn cc-btn-sm cc-btn-primary"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="studio-macro-add"
+                    data-cc-action="studio-macro-add">
+              + New Macro
+            </button>
+          </div>
+          ${macroList.length === 0 ? '<div class="cc-empty-inline">No macros in this profile yet. Create one to automate multi-key or timed combos.</div>' : `
+            <div class="cc-studio-macro-list">
+              ${macroList.map(
+      (m) => `
+                <div class="cc-studio-macro-item ${editMacro?.id === m.id ? "is-active" : ""}">
+                  <button type="button"
+                          class="cc-studio-macro-select"
+                          data-cc-focusable="true"
+                          data-cc-focus-key="studio-mac-sel-${escAttr(m.id)}"
+                          data-cc-studio-macro-sel="${escAttr(m.id)}">
+                    <strong>${esc(m.name)}</strong>
+                    <span>${esc(macroModes[m.mode])} \u2022 ${m.steps.length} steps</span>
+                  </button>
+                  <button type="button"
+                          class="cc-btn cc-btn-sm cc-btn-danger"
+                          data-cc-focusable="true"
+                          data-cc-focus-key="studio-mac-del-${escAttr(m.id)}"
+                          data-cc-studio-macro-del="${escAttr(m.id)}">
+                    Del
+                  </button>
+                </div>
+              `
+    ).join("")}
+            </div>
+          `}
+          ${editMacro ? `
+            <div class="cc-studio-macro-editor">
+              <div class="cc-studio-row-between">
+                <span class="cc-studio-tune-sub">Editing: <strong>${esc(editMacro.name)}</strong></span>
+                <button type="button"
+                        class="cc-btn cc-btn-sm"
+                        data-cc-focusable="true"
+                        data-cc-focus-key="studio-mac-mode"
+                        data-cc-studio-macro-mode="${escAttr(editMacro.id)}">
+                  Mode: ${esc(macroModes[editMacro.mode])}
+                </button>
+              </div>
+              <div class="cc-studio-step-list">
+                ${editMacro.steps.map(
+      (st, i) => `
+                  <div class="cc-studio-step-pill">
+                    <span>${i + 1}. ${esc(st.action)}: <strong>${esc(st.value)}</strong> (${st.delayMs}ms)</span>
+                    <button type="button"
+                            class="cc-mini-btn"
+                            data-cc-focusable="true"
+                            data-cc-focus-key="studio-step-del-${i}"
+                            data-cc-studio-step-del="${editMacro.id}:${i}">\xD7</button>
+                  </div>
+                `
+    ).join("")}
+              </div>
+              <div class="cc-studio-capture-chips">
+                <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="studio-mstep-key" data-cc-studio-mstep="${escAttr(editMacro.id)}:key_tap">+ Key Step (OSK)</button>
+                <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="studio-mstep-click" data-cc-studio-mstep="${escAttr(editMacro.id)}:mouse_click">+ Left Click</button>
+                <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="studio-mstep-wait" data-cc-studio-mstep="${escAttr(editMacro.id)}:wait_ms">+ Wait 50ms</button>
+              </div>
+            </div>
+          ` : ""}
+        </div>
+
+        <div class="cc-studio-subcard">
+          <div class="cc-studio-row-between">
+            <strong>Touchpad &amp; Gyro Aim</strong>
+            <span class="cc-studio-mono" data-cc-studio-touch-label>${pad?.touchActive ? `${pad.touchCount} Finger (${tpX}%, ${tpY}%)` : "Touchpad Idle"}</span>
+          </div>
+          <div class="cc-studio-touchpad-box">
+            <svg viewBox="0 0 200 90" class="cc-studio-touchpad-svg" aria-label="Touchpad live surface">
+              <rect x="2" y="2" width="196" height="86" rx="10" fill="rgba(15,23,42,0.78)" stroke="rgba(148,163,184,0.24)" stroke-width="1.2"/>
+              <line x1="100" y1="6" x2="100" y2="84" stroke="rgba(148,163,184,0.16)" stroke-dasharray="3 3" stroke-width="1"/>
+              <circle data-cc-studio-touch-dot cx="${Math.round(tpX * 2)}" cy="${Math.round(tpY * 0.9)}" r="8" fill="#38bdf8" opacity="${pad?.touchActive ? "0.95" : "0.18"}"/>
+            </svg>
+          </div>
+          <button type="button"
+                  class="cc-btn cc-btn-sm"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="studio-tp-mode"
+                  data-cc-action="studio-cycle-tp-mode">
+            Touchpad Mode: ${esc(tpModeLabels[profile.touchpad.mode])}
+          </button>
+          ${renderStepperRow({
+      focusKey: "studio-tp-sens",
+      label: "Touchpad Pointer Speed",
+      valueLabel: `${profile.touchpad.sensitivity.toFixed(2)}x`,
+      field: "touchpad.sensitivity",
+      stepDown: -0.1,
+      stepUp: 0.1
+    })}
+          ${renderToggleChip("studio-tp-tap", "Tap to Left-Click", "Single finger tap clicks cursor", profile.touchpad.tapToClick, "touchpad.tapToClick")}
+          ${renderToggleChip("studio-tp-scroll", "Two-Finger Scroll", "Vertical scroll wheel on touchpad", profile.touchpad.twoFingerScroll, "touchpad.twoFingerScroll")}
+          <button type="button"
+                  class="cc-btn cc-btn-sm"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="studio-gyro-trig"
+                  data-cc-action="studio-cycle-gyro-trigger">
+            Gyro Aim Trigger: ${esc(gyroTriggers[profile.gyro.trigger])}
+          </button>
+          <button type="button"
+                  class="cc-btn cc-btn-sm"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="studio-gyro-target"
+                  data-cc-action="studio-toggle-gyro-target">
+            Gyro Output: ${profile.gyro.outputTarget === "mouse" ? "Mouse Aim" : "Right Stick Aim"}
+          </button>
+          ${renderStepperRow({
+      focusKey: "studio-gyro-sens",
+      label: "Gyro Aim Sensitivity",
+      valueLabel: `${profile.gyro.sensitivity.toFixed(2)}x`,
+      field: "gyro.sensitivity",
+      stepDown: -0.1,
+      stepUp: 0.1
+    })}
+          ${renderToggleChip("studio-gyro-inv", "Invert Gyro Pitch (Y)", "Flips up/down tilt response", profile.gyro.invertY, "gyro.invertY")}
+        </div>
+      </div>
+    </div>
+  `;
+  }
+  function renderLightbarSubTab(ctx, profile) {
+    const lb = profile.lightbar;
+    const pad = ctx.nativePad;
+    const lPct = Math.round((pad?.rumbleLeft ?? 0) / 255 * 100);
+    const rPct = Math.round((pad?.rumbleRight ?? 0) / 255 * 100);
+    const previewCss = `rgb(${lb.r}, ${lb.g}, ${lb.b})`;
+    return `
+    <div class="cc-studio-section">
+      <div class="cc-studio-two-col">
+        <div class="cc-studio-subcard">
+          <div class="cc-studio-row-between">
+            <strong>Lightbar &amp; Sony LEDs</strong>
+            <span class="cc-studio-mono">RGB(${lb.r}, ${lb.g}, ${lb.b})</span>
+          </div>
+          <div class="cc-studio-led-strip" style="background:${previewCss};box-shadow:0 0 18px rgba(${lb.r},${lb.g},${lb.b},0.45);"></div>
+          <div class="cc-studio-swatches">
+            ${LIGHTBAR_SWATCHES.map(
+      (sw, idx) => `
+              <button type="button"
+                      class="cc-studio-swatch ${lb.r === sw.r && lb.g === sw.g && lb.b === sw.b ? "is-active" : ""}"
+                      style="background:rgb(${sw.r},${sw.g},${sw.b})"
+                      data-cc-focusable="true"
+                      data-cc-focus-key="studio-swatch-${idx}"
+                      data-cc-studio-rgb="${sw.r},${sw.g},${sw.b}"
+                      title="${escAttr(sw.name)}"
+                      aria-label="${escAttr(sw.name)}"></button>
+            `
+    ).join("")}
+          </div>
+          ${renderStepperRow({ focusKey: "studio-rgb-r", label: "Red Channel", valueLabel: String(lb.r), field: "lightbar.r", stepDown: -15, stepUp: 15 })}
+          ${renderStepperRow({ focusKey: "studio-rgb-g", label: "Green Channel", valueLabel: String(lb.g), field: "lightbar.g", stepDown: -15, stepUp: 15 })}
+          ${renderStepperRow({ focusKey: "studio-rgb-b", label: "Blue Channel", valueLabel: String(lb.b), field: "lightbar.b", stepDown: -15, stepUp: 15 })}
+          ${renderToggleChip("studio-lb-bat", "Battery-Level Shift", "Shifts bar toward amber/red below 25%", lb.batteryIndicator, "lightbar.batteryIndicator")}
+          ${renderToggleChip("studio-lb-pulse", "Charging Breathe Pulse", "Subtle brightness pulse over USB charge", lb.chargingPulse, "lightbar.chargingPulse")}
+          ${renderToggleChip("studio-lb-leds", "Player Indicator LEDs", "Light player slot LEDs below DualSense touchpad", lb.playerLeds, "lightbar.playerLeds")}
+        </div>
+
+        <div class="cc-studio-subcard">
+          <div class="cc-studio-row-between">
+            <strong>Rumble &amp; Force Feedback</strong>
+            <button type="button"
+                    class="cc-btn cc-btn-sm cc-btn-primary"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="studio-test-rumble"
+                    data-cc-action="studio-test-rumble">
+              ${ctx.rumbleTestActive ? "Pulsing Motors..." : "Test Rumble (360ms)"}
+            </button>
+          </div>
+          <div class="cc-studio-tune-sub">
+            Scales both native HID rumble and ViGEm XInput passback feedback sent by PC games.
+          </div>
+          ${renderStepperRow({
+      focusKey: "studio-rumble-l",
+      label: "Left Heavy Motor Scale",
+      valueLabel: `${profile.rumbleLeftPct}%`,
+      field: "rumbleLeftPct",
+      stepDown: -10,
+      stepUp: 10
+    })}
+          ${renderStepperRow({
+      focusKey: "studio-rumble-r",
+      label: "Right Light Motor Scale",
+      valueLabel: `${profile.rumbleRightPct}%`,
+      field: "rumbleRightPct",
+      stepDown: -10,
+      stepUp: 10
+    })}
+          <div class="cc-studio-motor-meter">
+            <div class="cc-studio-trig-head"><span>Live Heavy Motor</span><span class="cc-studio-mono" data-cc-studio-rumble-lbl="left">${lPct}%</span></div>
+            <div class="cc-vol-track"><div class="cc-vol-track-fill" data-cc-studio-rumble="left" style="width:${lPct}%"></div></div>
+          </div>
+          <div class="cc-studio-motor-meter">
+            <div class="cc-studio-trig-head"><span>Live Light Motor</span><span class="cc-studio-mono" data-cc-studio-rumble-lbl="right">${rPct}%</span></div>
+            <div class="cc-vol-track"><div class="cc-vol-track-fill" data-cc-studio-rumble="right" style="width:${rPct}%"></div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+  }
+  function renderAutoProfilesSubTab(ctx, store) {
+    const activeExe = ctx.nativePad?.autoSwitchedExe;
+    const quickCandidates = [];
+    const seen = new Set(store.autoRules.map((r) => r.matchExe.toLowerCase()));
+    ctx.runningApps.forEach((app) => {
+      if (app.exeName && !seen.has(app.exeName.toLowerCase())) {
+        seen.add(app.exeName.toLowerCase());
+        quickCandidates.push({ exe: app.exeName, title: app.title || app.exeName });
+      }
+    });
+    ctx.gameLibrary.slice(0, 8).forEach((g) => {
+      const uriPart = g.launchUri.split(/[/\\]/).pop() || "";
+      const candidateExe = uriPart.toLowerCase().endsWith(".exe") ? uriPart : `${g.title.replace(/[^a-zA-Z0-9]+/g, "")}.exe`;
+      if (candidateExe && !seen.has(candidateExe.toLowerCase())) {
+        seen.add(candidateExe.toLowerCase());
+        quickCandidates.push({ exe: candidateExe, title: g.title });
+      }
+    });
+    return `
+    <div class="cc-studio-section">
+      <div class="cc-studio-subcard">
+        <div class="cc-studio-row-between">
+          <div>
+            <strong>Foreground App &amp; Game Auto-Switching</strong>
+            <div class="cc-studio-tune-sub">
+              CouchCord monitors the active Windows foreground .exe and automatically switches output mode, HidHide cloaking, stick curves, and Lightbar. Returning to Desktop falls back to your Desktop Default profile.
+            </div>
+          </div>
+          <button type="button"
+                  class="cc-btn cc-btn-sm cc-btn-primary"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="studio-auto-add-osk"
+                  data-cc-action="studio-auto-add-osk">
+            + Custom .exe Rule
+          </button>
+        </div>
+        <div class="cc-studio-active-exe" data-cc-studio-active-exe>
+          ${activeExe ? `Auto-Switched Active: ${esc(activeExe)}` : "Foreground Monitor Ready (Desktop Fallback Active)"}
+        </div>
+      </div>
+
+      <div class="cc-studio-subcard">
+        <strong>Configured Rules (${store.autoRules.length})</strong>
+        ${store.autoRules.length === 0 ? '<div class="cc-empty-inline">No game auto-switch rules yet. Bind a game below or add a custom .exe.</div>' : `
+          <div class="cc-studio-rules-list">
+            ${store.autoRules.map((rule) => {
+      const prof = store.profiles.find((p) => p.id === rule.profileId);
+      return `
+                  <div class="cc-studio-rule-row">
+                    <div>
+                      <div class="cc-studio-tune-title">${esc(rule.title || rule.matchExe)}</div>
+                      <div class="cc-studio-tune-sub cc-studio-mono">${esc(rule.matchExe)}</div>
+                    </div>
+                    <div class="cc-sys-row-actions">
+                      <button type="button"
+                              class="cc-btn cc-btn-sm"
+                              data-cc-focusable="true"
+                              data-cc-focus-key="studio-rule-prof-${escAttr(rule.id)}"
+                              data-cc-studio-rule-cycle="${escAttr(rule.id)}">
+                        Profile: ${esc(prof?.name || "Missing")}
+                      </button>
+                      <button type="button"
+                              class="cc-btn cc-btn-sm ${rule.enabled ? "cc-btn-active-green" : ""}"
+                              data-cc-focusable="true"
+                              data-cc-focus-key="studio-rule-tog-${escAttr(rule.id)}"
+                              data-cc-studio-rule-toggle="${escAttr(rule.id)}">
+                        ${rule.enabled ? "Enabled" : "Paused"}
+                      </button>
+                      <button type="button"
+                              class="cc-btn cc-btn-sm cc-btn-danger"
+                              data-cc-focusable="true"
+                              data-cc-focus-key="studio-rule-del-${escAttr(rule.id)}"
+                              data-cc-studio-rule-del="${escAttr(rule.id)}">
+                        Remove
+                      </button>
+                    </div>
+                  </div>
+                `;
+    }).join("")}
+          </div>
+        `}
+      </div>
+
+      ${quickCandidates.length > 0 ? `
+        <div class="cc-studio-subcard">
+          <strong>Quick-Bind Detected Apps &amp; Games</strong>
+          <div class="cc-studio-quick-apps">
+            ${quickCandidates.slice(0, 8).map(
+      (item, idx) => `
+              <button type="button"
+                      class="cc-btn cc-btn-sm"
+                      data-cc-focusable="true"
+                      data-cc-focus-key="studio-qbind-${idx}"
+                      data-cc-studio-quick-rule="${escAttr(item.exe)}::${escAttr(item.title)}">
+                + ${esc(item.title)} (${esc(item.exe)})
+              </button>
+            `
+    ).join("")}
+          </div>
+        </div>
+      ` : ""}
+    </div>
+  `;
+  }
+  function renderControllerStudioTab(ctx) {
+    const store = ctx.store;
+    if (!store) {
+      return `
+      <div class="cc-studio-loading">
+        <div class="cc-panel">
+          <div class="cc-panel-title">Controller Studio</div>
+          <div class="cc-empty-inline">Loading controller engine, virtual driver status, and profiles...</div>
+        </div>
+      </div>
+    `;
+    }
+    const profile = store.profiles.find((p) => p.id === store.activeProfileId) || store.profiles[0];
+    const drv = ctx.driverStatus;
+    const pad = ctx.nativePad;
+    const isVirtual = profile.outputMode !== "passthrough";
+    const needDrivers = isVirtual && drv && (!drv.vigemInstalled || profile.hidePhysicalPad && !drv.hidhideInstalled);
+    const batLabel = pad && typeof pad.batteryPercent === "number" ? `${pad.charging ? "\u26A1 " : "\u{1F50B} "}${pad.batteryPercent}%` : pad?.transport || "Waiting";
+    const modeCards = [
+      {
+        id: "passthrough",
+        title: "Native Passthrough",
+        sub: "0 virtual controllers \u2022 lowest RAM \u2022 full DualSense features"
+      },
+      {
+        id: "virtual_x360",
+        title: "Virtual Xbox 360",
+        sub: "ViGEm XInput emulation for legacy & Game Pass titles"
+      },
+      {
+        id: "virtual_ds4",
+        title: "Virtual DualShock 4",
+        sub: "Emulated DS4 with lightbar, rumble & gyro support"
+      }
+    ];
+    const rightBody = ctx.subTab === "curves" ? renderCurvesSubTab(ctx, profile) : ctx.subTab === "mapping" ? renderMappingSubTab(ctx, profile) : ctx.subTab === "lightbar" ? renderLightbarSubTab(ctx, profile) : renderAutoProfilesSubTab(ctx, store);
+    return `
+    <div class="cc-studio-embedded">
+      <div class="cc-studio-summary-bar">
+        <div class="cc-studio-summary-pad">
+          <div class="cc-studio-row-between">
+            <div class="cc-studio-summary-title">Active Hardware &amp; Drivers</div>
+            <span class="cc-studio-status-tag ${pad?.connected ? "is-ok" : ""}" data-cc-studio-pad-pill>
+              ${pad?.connected ? `${esc(pad.kind || "Controller")} \u2022 ${esc(batLabel)}` : "No Native Pad"}
+            </span>
+          </div>
+          <div class="cc-studio-tune-sub">
+            ${esc(pad?.name || "Connect DualSense, DualShock 4, or Xbox controller")}
+          </div>
+          <div class="cc-studio-driver-inline">
+            <span>ViGEmBus: <strong class="${drv?.vigemInstalled ? "cc-drv-ok" : "cc-drv-warn"}">${drv?.vigemInstalled ? esc(drv.vigemVersionNote || "Ready") : "Not Installed"}</strong></span>
+            <span aria-hidden="true">\xB7</span>
+            <span>HidHide: <strong class="${drv?.hidhideInstalled ? "cc-drv-ok" : "cc-drv-warn"}">${drv?.hidhideInstalled ? drv.hidhideActive ? `Cloaking ${drv.cloakedDeviceCount} pad` : "Ready" : "Not Installed"}</strong></span>
+          </div>
+          ${!drv?.vigemInstalled || !drv?.hidhideInstalled ? `
+            <button type="button"
+                    class="cc-btn cc-btn-primary cc-btn-sm"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="studio-install-drivers"
+                    data-cc-action="studio-install-drivers"
+                    ${ctx.driverInstallBusy ? "disabled" : ""}>
+              ${ctx.driverInstallBusy ? "Installing ViGEmBus + HidHide..." : "Install Virtual Drivers (ViGEmBus + HidHide)"}
+            </button>
+          ` : ""}
+          ${needDrivers ? '<div class="cc-studio-warn-note">Selected output mode needs ViGEmBus / HidHide installed to avoid double-input.</div>' : ""}
+        </div>
+
+        <div class="cc-studio-summary-profiles">
+          <div class="cc-studio-row-between">
+            <div class="cc-studio-block-label">Profiles (${store.profiles.length})</div>
+            ${ctx.studioSaving ? '<span class="cc-studio-tune-sub">Saving...</span>' : ""}
+          </div>
+          <div class="cc-studio-profile-chips">
+            ${store.profiles.map(
+      (p) => `
+              <button type="button"
+                      class="cc-studio-profile-chip ${p.id === profile.id ? "is-active" : ""}"
+                      data-cc-focusable="true"
+                      data-cc-focus-key="studio-prof-${escAttr(p.id)}"
+                      data-cc-studio-select-profile="${escAttr(p.id)}">
+                <strong>${esc(p.name)}</strong>
+                <span>${p.outputMode === "passthrough" ? "Passthrough" : p.outputMode === "virtual_x360" ? "X360" : "DS4"}${store.desktopProfileId === p.id ? " \xB7 Default" : ""}</span>
+              </button>
+            `
+    ).join("")}
+          </div>
+          <div class="cc-studio-profile-actions-inline">
+            <button type="button" class="cc-btn cc-btn-sm cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="studio-prof-new" data-cc-action="studio-prof-new">+ New</button>
+            <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="studio-prof-dup" data-cc-action="studio-prof-dup">Duplicate</button>
+            <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="studio-prof-desktop" data-cc-action="studio-prof-set-desktop" ${store.desktopProfileId === profile.id ? "disabled" : ""}>Set Desktop</button>
+            <button type="button" class="cc-btn cc-btn-sm cc-btn-danger" data-cc-focusable="true" data-cc-focus-key="studio-prof-del" data-cc-action="studio-prof-del" ${store.profiles.length <= 1 ? "disabled" : ""}>Delete</button>
+            <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="studio-open-ds4-import" data-cc-action="open-ds4-import">Import DS4Windows .xml</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="cc-studio-output-strip">
+        <div class="cc-studio-output-modes">
+          ${modeCards.map(
+      (m) => `
+            <button type="button"
+                    class="cc-studio-mode-btn ${profile.outputMode === m.id ? "is-active" : ""}"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="studio-mode-${m.id}"
+                    data-cc-studio-output-mode="${m.id}">
+              <strong>${esc(m.title)}</strong>
+              <span>${esc(m.sub)}</span>
+            </button>
+          `
+    ).join("")}
+        </div>
+        ${isVirtual ? renderToggleChip(
+      "studio-hide-phys",
+      "Cloak Physical Pad (HidHide)",
+      "Hides raw DualSense/DS4 from games while CouchCord reads it cleanly",
+      profile.hidePhysicalPad,
+      "hidePhysicalPad"
+    ) : '<div class="cc-studio-tune-sub">Passthrough leaves physical hardware uncloaked and uses zero virtual controllers.</div>'}
+      </div>
+
+      <div class="cc-studio-pane">
+        <div class="cc-studio-subtabs">
+          <span class="cc-bumper">L2</span>
+          <button type="button" class="cc-btn cc-btn-sm ${ctx.subTab === "curves" ? "cc-btn-primary" : ""}" data-cc-focusable="true" data-cc-focus-key="studio-sub-curves" data-cc-studio-subtab="curves">Curves &amp; Triggers</button>
+          <button type="button" class="cc-btn cc-btn-sm ${ctx.subTab === "mapping" ? "cc-btn-primary" : ""}" data-cc-focusable="true" data-cc-focus-key="studio-sub-mapping" data-cc-studio-subtab="mapping">Mapping, Macros &amp; Gyro</button>
+          <button type="button" class="cc-btn cc-btn-sm ${ctx.subTab === "lightbar" ? "cc-btn-primary" : ""}" data-cc-focusable="true" data-cc-focus-key="studio-sub-lightbar" data-cc-studio-subtab="lightbar">Lightbar &amp; Rumble</button>
+          <button type="button" class="cc-btn cc-btn-sm ${ctx.subTab === "autoprofiles" ? "cc-btn-primary" : ""}" data-cc-focusable="true" data-cc-focus-key="studio-sub-autoprofiles" data-cc-studio-subtab="autoprofiles">Auto-Profiles (.exe)</button>
+          <span class="cc-bumper">R2</span>
+        </div>
+        ${rightBody}
+      </div>
+    </div>
+  `;
+  }
+  function patchControllerStudioLiveDom(root, pad) {
+    if (!pad) return;
+    const cx = 64;
+    const cy = 64;
+    const r = 50;
+    const patchStick = (side, rawX, rawY, shpX, shpY) => {
+      const rawDot = root.querySelector(`[data-cc-studio-raw-dot="${side}"]`);
+      if (rawDot) {
+        rawDot.setAttribute("cx", (cx + rawX * r).toFixed(1));
+        rawDot.setAttribute("cy", (cy + rawY * r).toFixed(1));
+      }
+      const shpDot = root.querySelector(`[data-cc-studio-shaped-dot="${side}"]`);
+      if (shpDot) {
+        shpDot.setAttribute("cx", (cx + shpX * r).toFixed(1));
+        shpDot.setAttribute("cy", (cy + shpY * r).toFixed(1));
+      }
+      const coords = root.querySelector(`[data-cc-studio-coords="${side}"]`);
+      if (coords) {
+        coords.textContent = `(${shpX.toFixed(2)}, ${shpY.toFixed(2)})`;
+      }
+    };
+    patchStick("left", pad.lx, pad.ly, pad.shapedLx ?? pad.lx, pad.shapedLy ?? pad.ly);
+    patchStick("right", pad.rx, pad.ry, pad.shapedRx ?? pad.rx, pad.shapedRy ?? pad.ry);
+    const patchTrig = (side, val) => {
+      const pct = Math.round(Math.max(0, Math.min(1, val)) * 100);
+      const bar = root.querySelector(`[data-cc-studio-trig="${side}"]`);
+      if (bar) bar.style.width = `${pct}%`;
+      const lbl = root.querySelector(`[data-cc-studio-trig-val="${side}"]`);
+      if (lbl) lbl.textContent = `${pct}%`;
+    };
+    patchTrig("l2", pad.l2);
+    patchTrig("r2", pad.r2);
+    const touchDot = root.querySelector("[data-cc-studio-touch-dot]");
+    const tpX = Math.round((pad.touchX ?? 0.5) * 100);
+    const tpY = Math.round((pad.touchY ?? 0.5) * 100);
+    if (touchDot) {
+      touchDot.setAttribute("cx", String(Math.round(tpX * 2)));
+      touchDot.setAttribute("cy", String(Math.round(tpY * 0.9)));
+      touchDot.setAttribute("opacity", pad.touchActive ? "0.95" : "0.18");
+    }
+    const touchLbl = root.querySelector("[data-cc-studio-touch-label]");
+    if (touchLbl) {
+      touchLbl.textContent = pad.touchActive ? `${pad.touchCount} Finger (${tpX}%, ${tpY}%)` : "Touchpad Idle";
+    }
+    const patchRumble = (side, rawByte) => {
+      const pct = Math.round(Math.max(0, Math.min(255, rawByte)) / 255 * 100);
+      const bar = root.querySelector(`[data-cc-studio-rumble="${side}"]`);
+      if (bar) bar.style.width = `${pct}%`;
+      const lbl = root.querySelector(`[data-cc-studio-rumble-lbl="${side}"]`);
+      if (lbl) lbl.textContent = `${pct}%`;
+    };
+    patchRumble("left", pad.rumbleLeft ?? 0);
+    patchRumble("right", pad.rumbleRight ?? 0);
+    const exeEl = root.querySelector("[data-cc-studio-active-exe]");
+    if (exeEl) {
+      exeEl.textContent = pad.autoSwitchedExe ? `Auto-Switched Active: ${pad.autoSwitchedExe}` : "Foreground Monitor Ready (Desktop Fallback Active)";
+    }
+    const pillEl = root.querySelector("[data-cc-studio-pad-pill]");
+    if (pillEl) {
+      const batLabel = typeof pad.batteryPercent === "number" ? `${pad.charging ? "\u26A1 " : "\u{1F50B} "}${pad.batteryPercent}%` : pad.transport || "Waiting";
+      pillEl.textContent = pad.connected ? `${pad.kind || "Controller"} \u2022 ${batLabel}` : "No Native Pad";
+      pillEl.classList.toggle("is-ok", pad.connected);
+    }
+  }
+  function renderDs4ImportModalHtml(args) {
+    return `
+    <div id="couchcord-ds4-import-modal" class="cc-modal-backdrop" role="dialog" aria-label="Import DS4Windows Profiles">
+      <div class="cc-modal cc-studio-modal">
+        <div class="cc-modal-title">Import DS4Windows .xml Profiles</div>
+        <div class="cc-modal-sub">
+          Scans %APPDATA%\\DS4Windows\\Profiles &amp; Auto Profiles.xml so you can migrate deadzones, curves, lightbar colors, keybinds, and per-game rules directly into CouchCord.
+        </div>
+        ${args.loading ? '<div class="cc-empty-inline">Scanning DS4Windows profile folders...</div>' : args.items.length === 0 ? '<div class="cc-empty-inline">No DS4Windows .xml profiles found in standard AppData or Documents folders.</div>' : `
+          <div class="cc-studio-import-list" data-cc-scroll-key="ds4-import-list">
+            ${args.items.map((item, idx) => {
+      const checked = args.selectedPaths.has(item.filePath);
+      const modeLabel = item.outputMode === "passthrough" ? "Passthrough" : item.outputMode === "virtual_x360" ? "Virtual X360" : "Virtual DS4";
+      return `
+                  <button type="button"
+                          class="cc-studio-import-row ${checked ? "is-selected" : ""}"
+                          role="checkbox"
+                          aria-checked="${checked ? "true" : "false"}"
+                          data-cc-focusable="true"
+                          data-cc-focus-key="ds4-imp-${idx}"
+                          data-cc-ds4-toggle-path="${escAttr(item.filePath)}">
+                    <span class="cc-update-checkbox">${checked ? "\u2713" : ""}</span>
+                    <div class="cc-studio-import-meta">
+                      <strong>${esc(item.name)}</strong>
+                      <span>${esc(modeLabel)} \u2022 ${item.mappedRules} custom bindings${item.warnings.length > 0 ? ` \u2022 ${esc(item.warnings[0])}` : ""}</span>
+                    </div>
+                  </button>
+                `;
+    }).join("")}
+          </div>
+        `}
+        <div class="cc-modal-actions">
+          <button type="button"
+                  class="cc-btn cc-btn-primary"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="ds4-imp-confirm"
+                  data-cc-action="confirm-ds4-import"
+                  ${args.loading || args.importing || args.selectedPaths.size === 0 ? "disabled" : ""}>
+            ${args.importing ? "Importing..." : `Import Selected (${args.selectedPaths.size})`}
+          </button>
+          <button type="button"
+                  class="cc-btn"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="ds4-imp-cancel"
+                  data-cc-action="close-ds4-import">
+            Cancel (\u25CB)
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+  }
+  function renderUninstallModalHtml(args) {
+    const p = args.plan;
+    return `
+    <div id="couchcord-uninstall-modal" class="cc-modal-backdrop" role="dialog" aria-label="Uninstall CouchCord Completely">
+      <div class="cc-modal cc-studio-modal">
+        <div class="cc-modal-title">Completely Uninstall CouchCord</div>
+        <div class="cc-modal-sub">
+          Removes CouchCord application files, WebView caches, startup tasks, controller profiles, and releases all HidHide cloaks.
+        </div>
+        ${args.loading || !p ? '<div class="cc-empty-inline">Inspecting CouchCord folders, scheduled tasks, and installed drivers...</div>' : `
+          <div class="cc-studio-uninstall-list">
+            <div class="cc-studio-drv-row">
+              <span>Application Removal</span>
+              <span class="cc-drv-ok">${p.hasInstaller ? esc(p.installerKind) : "Portable Binary Self-Cleanup"}</span>
+            </div>
+            <div class="cc-studio-drv-row">
+              <span>HidHide Controller Cloak Release</span>
+              <span class="cc-drv-ok">Always Released Safely</span>
+            </div>
+            <div class="cc-studio-drv-row">
+              <span>Windows Startup Scheduled Task</span>
+              <span>${p.autostartTaskPresent ? "Will be removed" : "Not configured"}</span>
+            </div>
+            <div class="cc-studio-drv-row">
+              <span>Legacy DS4Windows Profile Sync</span>
+              <span>${p.ds4ProfileSynced ? "CouchCord.xml will be removed" : "None"}</span>
+            </div>
+            <div class="cc-studio-uninstall-dirs">
+              <div class="cc-studio-tune-sub">Data &amp; Cache Folders to Delete:</div>
+              ${p.dataDirs.map((d) => `<div class="cc-studio-mono cc-studio-dir-item">${esc(d)}</div>`).join("")}
+            </div>
+          </div>
+
+          <button type="button"
+                  class="cc-update-opt-out"
+                  role="checkbox"
+                  aria-checked="${args.removeDrivers ? "true" : "false"}"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="uninstall-drivers-toggle"
+                  data-cc-action="toggle-uninstall-drivers">
+            <span class="cc-update-checkbox">${args.removeDrivers ? "\u2713" : ""}</span>
+            <span>Also uninstall ViGEmBus &amp; HidHide kernel drivers${!p.vigemInstalled && !p.hidhideInstalled ? " (currently not installed)" : ""}</span>
+          </button>
+        `}
+        <div class="cc-modal-actions">
+          <button type="button"
+                  class="cc-btn cc-btn-danger"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="uninstall-confirm-exec"
+                  data-cc-action="execute-complete-uninstall"
+                  ${args.loading || args.busy ? "disabled" : ""}>
+            ${args.busy ? "Uninstalling..." : "Uninstall Everything Now (\u2715)"}
+          </button>
+          <button type="button"
+                  class="cc-btn"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="uninstall-cancel"
+                  data-cc-action="close-uninstall-modal"
+                  ${args.busy ? "disabled" : ""}>
+            Cancel (\u25CB)
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+  }
+
   // src/hud.ts
   var sysIpc = ipc;
   function safeStorageGet(key) {
@@ -4866,8 +6416,12 @@
     volumeX: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>',
     cpu: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg>',
     music: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>',
-    sliders: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>'
+    sliders: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>',
+    settings: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>',
+    user: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>',
+    shield: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>'
   };
+  var SVG_SQUARE = '<svg viewBox="0 0 14 14" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><rect x="2.2" y="2.2" width="9.6" height="9.6" rx="1.6"/></svg>';
   var CouchCordHud = class {
     root;
     backdropEl;
@@ -4901,6 +6455,16 @@
     gameLibraryLoading = false;
     gameCovers = /* @__PURE__ */ new Map();
     gameCoversLoading = false;
+    attemptedWebCovers = /* @__PURE__ */ new Set();
+    gameCoverRefreshingId = null;
+    customGameModalOpen = false;
+    customGameTitle = "";
+    customGameExePath = "";
+    customGameListing = null;
+    customGameBrowseLoading = false;
+    customGameSubmitting = false;
+    customGameError = "";
+    gameManageTargetId = null;
     spotifySnap = null;
     spotifyFilter = "all";
     spotifyRecentSearches = [];
@@ -4928,6 +6492,36 @@
     availableUpdate = null;
     pipPerfOverlay = false;
     voiceDucking = false;
+    oobeStep = 0;
+    couchShellMode = false;
+    tvSafeZonePct = 0;
+    uiScalePct = 100;
+    gyroSensitivity = 1;
+    gyroInvertY = false;
+    gyroBias = { x: 0, y: 0, z: 0 };
+    gyroCalibrating = false;
+    gyroStatusMsg = "";
+    nativePad = null;
+    controllerStore = null;
+    driverStatus = null;
+    driverInstallBusy = false;
+    studioSubTab = "curves";
+    studioStickSide = "left";
+    studioCaptureSource = null;
+    studioMacroEditId = null;
+    studioSaving = false;
+    settingsCategory = "controller";
+    ds4ImportModalOpen = false;
+    ds4ScanLoading = false;
+    ds4ScanItems = [];
+    ds4SelectedPaths = /* @__PURE__ */ new Set();
+    ds4Importing = false;
+    uninstallModalOpen = false;
+    uninstallLoading = false;
+    uninstallPlan = null;
+    uninstallRemoveDrivers = false;
+    uninstallBusy = false;
+    rumbleTestActive = false;
     toasts = [];
     lowBatteryNotifiedKeys = /* @__PURE__ */ new Set();
     gamepadStatus = { connected: false, name: "" };
@@ -4978,6 +6572,15 @@
       if (savedRam !== null) this.ramSaver = savedRam !== "false";
       const savedEco = Number(safeStorageGet("couchcord.eco_minutes.v1") || "3");
       if (Number.isFinite(savedEco)) this.ecoSuspendMinutes = savedEco;
+      const savedSafe = Number(safeStorageGet("couchcord.safe_zone.v1") || "0");
+      if (Number.isFinite(savedSafe)) {
+        this.tvSafeZonePct = Math.round(Math.max(0, Math.min(6, savedSafe)) * 10) / 10;
+      }
+      const savedScale = Number(safeStorageGet("couchcord.ui_scale.v1") || "100");
+      if (Number.isFinite(savedScale)) {
+        this.uiScalePct = Math.round(Math.max(90, Math.min(135, savedScale)));
+      }
+      this.applyDisplayCalibrationVars();
       try {
         const savedSearches = JSON.parse(safeStorageGet("couchcord.sp_searches.v1") || "[]");
         if (Array.isArray(savedSearches)) {
@@ -5052,6 +6655,8 @@
     getScopeElement() {
       const confirmModal = this.modalSlotEl.querySelector("#couchcord-confirm-modal");
       if (confirmModal) return confirmModal;
+      const customGameModal = this.modalSlotEl.querySelector("#couchcord-custom-game-modal");
+      if (customGameModal) return customGameModal;
       const lightboxModal = this.modalSlotEl.querySelector("#couchcord-lightbox-modal");
       if (lightboxModal) return lightboxModal;
       const msgModal = this.modalSlotEl.querySelector("#couchcord-msg-modal");
@@ -5087,11 +6692,66 @@
     isDmModalOpen() {
       return this.dmActionTargetId !== null;
     }
+    isCustomGameModalOpen() {
+      return this.customGameModalOpen;
+    }
+    isGameManageModalOpen() {
+      return this.gameManageTargetId !== null;
+    }
     isConfirmModalOpen() {
       return this.confirmModal !== null;
     }
     isGuideModalOpen() {
       return this.guideModalOpen;
+    }
+    isDs4ImportModalOpen() {
+      return this.ds4ImportModalOpen;
+    }
+    isUninstallModalOpen() {
+      return this.uninstallModalOpen;
+    }
+    isStudioCapturing() {
+      return this.isControllerStudioActive() && this.studioCaptureSource !== null;
+    }
+    cancelStudioCapture() {
+      if (!this.studioCaptureSource) return;
+      this.studioCaptureSource = null;
+      this.render(this.lastSnapshot);
+    }
+    handleStudioKeyCapture(e) {
+      if (!this.isStudioCapturing()) return false;
+      const raw = e.key;
+      if (!raw || ["Control", "Shift", "Alt", "Meta", "Dead"].includes(raw)) {
+        return true;
+      }
+      const label = raw === " " ? "Space" : raw.length === 1 ? raw.toUpperCase() : raw;
+      this.applyStudioBinding("keyboard_key", label);
+      return true;
+    }
+    switchStudioSubTab(dir) {
+      if (!this.isControllerStudioActive()) return;
+      const order = ["curves", "mapping", "lightbar", "autoprofiles"];
+      const idx = order.indexOf(this.studioSubTab);
+      this.studioSubTab = order[(idx + dir + order.length) % order.length];
+      this.studioCaptureSource = null;
+      sfx.tab();
+      this.lastFocusedKey = `studio-sub-${this.studioSubTab}`;
+      this.render(this.lastSnapshot);
+    }
+    closeDs4ImportModal() {
+      if (!this.ds4ImportModalOpen) return;
+      this.ds4ImportModalOpen = false;
+      this.ds4Importing = false;
+      this.lastFocusedKey = this.preModalFocusKey;
+      this.preModalFocusKey = null;
+      this.render(this.lastSnapshot);
+    }
+    closeUninstallModal() {
+      if (!this.uninstallModalOpen || this.uninstallBusy) return;
+      this.uninstallModalOpen = false;
+      this.lastFocusedKey = this.preModalFocusKey;
+      this.preModalFocusKey = null;
+      this.render(this.lastSnapshot);
     }
     isDmChatOpen() {
       return this.activeTab === "friends" && this.dmChatTargetId !== null;
@@ -5115,7 +6775,16 @@
       this.preModalFocusKey = null;
       this.render(this.lastSnapshot);
     }
-    openGuideModal() {
+    syncControllerStream() {
+      const want = this.visible && (this.guideModalOpen || this.isControllerStudioActive());
+      void ipc.setControllerStreamActive(want);
+      if (want) {
+        void ipc.getNativeControllerState().then((pad) => {
+          if (pad) this.setNativeControllerState(pad);
+        });
+      }
+    }
+    openGuideModal(startStep = 0) {
       sfx.select();
       this.clearDisplayCountdown();
       this.preModalFocusKey = this.lastFocusedKey;
@@ -5123,8 +6792,10 @@
       this.groupModalTargetId = null;
       this.dmActionTargetId = null;
       this.confirmModal = null;
+      this.oobeStep = startStep;
       this.guideModalOpen = true;
-      this.lastFocusedKey = "guide-close";
+      this.lastFocusedKey = startStep === 3 ? "oobe-gyro-calibrate" : "guide-next";
+      this.syncControllerStream();
       this.refreshSystemSnapshot();
       this.render(this.lastSnapshot);
     }
@@ -5132,6 +6803,8 @@
       if (!this.guideModalOpen) return;
       this.guideModalOpen = false;
       this.onboardingCompleted = true;
+      document.documentElement.classList.remove("cc-overscan-guide");
+      this.syncControllerStream();
       this.lastFocusedKey = this.preModalFocusKey;
       this.preModalFocusKey = null;
       void sysIpc.completeOnboarding?.();
@@ -5187,13 +6860,34 @@
       if (typeof cfg.disableUpdatePrompts === "boolean") {
         this.disableUpdatePrompts = cfg.disableUpdatePrompts;
       }
+      if (typeof cfg.couchShellMode === "boolean") {
+        this.couchShellMode = cfg.couchShellMode;
+      }
+      if (typeof cfg.tvSafeZonePct === "number" && Number.isFinite(cfg.tvSafeZonePct)) {
+        this.tvSafeZonePct = Math.round(Math.max(0, Math.min(6, cfg.tvSafeZonePct)) * 10) / 10;
+      }
+      if (typeof cfg.uiScalePct === "number" && Number.isFinite(cfg.uiScalePct)) {
+        this.uiScalePct = Math.round(Math.max(90, Math.min(135, cfg.uiScalePct)));
+      }
+      this.applyDisplayCalibrationVars();
+      if (typeof cfg.gyroSensitivity === "number" && Number.isFinite(cfg.gyroSensitivity)) {
+        this.gyroSensitivity = Math.round(Math.max(0.4, Math.min(2.5, cfg.gyroSensitivity)) * 10) / 10;
+      }
+      if (typeof cfg.gyroInvertY === "boolean") {
+        this.gyroInvertY = cfg.gyroInvertY;
+      }
+      if (typeof cfg.gyroBiasX === "number" && typeof cfg.gyroBiasY === "number" && typeof cfg.gyroBiasZ === "number") {
+        this.gyroBias = { x: cfg.gyroBiasX, y: cfg.gyroBiasY, z: cfg.gyroBiasZ };
+      }
       this.persistedSettingsLoaded = true;
       this.emitAudioPrefsSync();
       if (typeof cfg.onboardingCompleted === "boolean") {
         this.onboardingCompleted = cfg.onboardingCompleted;
         if (!cfg.onboardingCompleted && !this.guideModalOpen) {
+          this.oobeStep = 0;
           this.guideModalOpen = true;
-          this.lastFocusedKey = "guide-close";
+          this.lastFocusedKey = "guide-next";
+          void ipc.setControllerStreamActive(true);
         }
       }
       const op = Number(cfg.bgOpacity);
@@ -5324,6 +7018,9 @@
     getActiveTab() {
       return this.activeTab;
     }
+    isControllerStudioActive() {
+      return this.activeTab === "settings" && this.settingsCategory === "controller";
+    }
     isSpotifyActive() {
       return Boolean(this.spotifySnap?.active && !this.spotifySnap?.needsLogin);
     }
@@ -5379,6 +7076,238 @@
         ...this.spotifyRecentSearches.filter((q) => q.toLowerCase() !== clean.toLowerCase())
       ].slice(0, 6);
       safeStorageSet("couchcord.sp_searches.v1", JSON.stringify(this.spotifyRecentSearches));
+    }
+    applyDisplayCalibrationVars() {
+      document.documentElement.style.setProperty("--cc-safe-inset", `${this.tvSafeZonePct.toFixed(1)}%`);
+      document.documentElement.style.setProperty("--cc-ui-scale", (this.uiScalePct / 100).toFixed(2));
+      safeStorageSet("couchcord.safe_zone.v1", this.tvSafeZonePct.toFixed(1));
+      safeStorageSet("couchcord.ui_scale.v1", String(this.uiScalePct));
+    }
+    setDisplayCalibration(safePct, scalePct) {
+      this.tvSafeZonePct = Math.round(Math.max(0, Math.min(6, safePct)) * 10) / 10;
+      this.uiScalePct = Math.round(Math.max(90, Math.min(135, scalePct)));
+      this.applyDisplayCalibrationVars();
+      void ipc.setDisplayCalibration(this.tvSafeZonePct, this.uiScalePct);
+      this.render(this.lastSnapshot);
+    }
+    adjustGyroSettings(nextSens, nextInvertY) {
+      this.gyroSensitivity = Math.round(Math.max(0.4, Math.min(2.5, nextSens)) * 10) / 10;
+      this.gyroInvertY = nextInvertY;
+      void ipc.setGyroSettings(this.gyroSensitivity, this.gyroInvertY);
+      this.render(this.lastSnapshot);
+    }
+    setNativeControllerState(pad) {
+      this.nativePad = pad;
+      if (pad.connected && (!this.gamepadStatus.connected || !this.gamepadStatus.name)) {
+        this.gamepadStatus = { connected: true, name: pad.name || pad.kind || "Controller" };
+      }
+      this.patchLiveGuideTelemetry();
+      if (this.visible && this.isControllerStudioActive()) {
+        patchControllerStudioLiveDom(this.mainEl, this.nativePad);
+      }
+    }
+    loadControllerStudioData() {
+      void ipc.getControllerStudioStore().then((store) => {
+        if (store) {
+          this.controllerStore = store;
+          if (this.visible && this.activeTab === "settings") {
+            this.render(this.lastSnapshot);
+          }
+        }
+      });
+      void ipc.getDriverStatus().then((drv) => {
+        if (drv) {
+          this.driverStatus = drv;
+          if (this.visible && this.activeTab === "settings") {
+            this.render(this.lastSnapshot);
+          }
+        }
+      });
+    }
+    commitControllerStore(nextStore, toastMsg) {
+      this.controllerStore = nextStore;
+      this.studioSaving = true;
+      if (this.visible) {
+        this.render(this.lastSnapshot);
+      }
+      void ipc.saveControllerStudioStore(nextStore).then((saved) => {
+        this.studioSaving = false;
+        if (saved) {
+          this.controllerStore = saved;
+          if (toastMsg) {
+            this.pushToast("Controller Studio", toastMsg, "green");
+          }
+        } else {
+          this.pushToast("Save Failed", ipc.getLastError() || "Could not save controller profile", "rose");
+        }
+        window.setTimeout(() => {
+          void ipc.getDriverStatus().then((drv) => {
+            if (drv) {
+              this.driverStatus = drv;
+              if (this.visible && this.activeTab === "settings") {
+                this.render(this.lastSnapshot);
+              }
+            }
+          });
+        }, 180);
+        if (this.visible) {
+          this.render(this.lastSnapshot);
+        }
+      });
+    }
+    getActiveStudioProfile() {
+      if (!this.controllerStore || this.controllerStore.profiles.length === 0) return null;
+      return this.controllerStore.profiles.find((p) => p.id === this.controllerStore.activeProfileId) || this.controllerStore.profiles[0];
+    }
+    mutateActiveProfile(mutator, toastMsg) {
+      if (!this.controllerStore) return;
+      const nextStore = structuredClone(this.controllerStore);
+      const target = nextStore.profiles.find((p) => p.id === nextStore.activeProfileId) || nextStore.profiles[0];
+      if (!target) return;
+      mutator(target);
+      this.commitControllerStore(nextStore, toastMsg);
+    }
+    adjustStudioField(field, delta) {
+      const clamp = (v, lo, hi, prec = 2) => {
+        const m = Math.pow(10, prec);
+        return Math.round(Math.max(lo, Math.min(hi, v)) * m) / m;
+      };
+      this.mutateActiveProfile((p) => {
+        if (field.startsWith("stick.")) {
+          const [, side, key] = field.split(".");
+          const st = side === "left" ? p.leftStick : p.rightStick;
+          if (key === "innerDeadzone") st.innerDeadzone = clamp(st.innerDeadzone + delta, 0, 0.35);
+          else if (key === "outerCap") st.outerCap = clamp(st.outerCap + delta, 0.6, 1);
+          else if (key === "antiDeadzone") st.antiDeadzone = clamp(st.antiDeadzone + delta, 0, 0.3);
+          else if (key === "axialSnap") st.axialSnap = clamp(st.axialSnap + delta, 0, 0.25);
+          else if (key === "sensitivity") st.sensitivity = clamp(st.sensitivity + delta, 0.5, 2);
+        } else if (field.startsWith("l2.") || field.startsWith("r2.")) {
+          const [side, key] = field.split(".");
+          const tr = side === "l2" ? p.l2 : p.r2;
+          if (key === "deadzone") tr.deadzone = clamp(tr.deadzone + delta, 0, 0.35);
+          else if (key === "maxCap") tr.maxCap = clamp(tr.maxCap + delta, 0.35, 1);
+          else if (key === "sensitivity") tr.sensitivity = clamp(tr.sensitivity + delta, 0.5, 2);
+        } else if (field === "touchpad.sensitivity") {
+          p.touchpad.sensitivity = clamp(p.touchpad.sensitivity + delta, 0.4, 3);
+        } else if (field === "gyro.sensitivity") {
+          p.gyro.sensitivity = clamp(p.gyro.sensitivity + delta, 0.3, 3);
+        } else if (field === "lightbar.r") {
+          p.lightbar.r = Math.round(clamp(p.lightbar.r + delta, 0, 255, 0));
+        } else if (field === "lightbar.g") {
+          p.lightbar.g = Math.round(clamp(p.lightbar.g + delta, 0, 255, 0));
+        } else if (field === "lightbar.b") {
+          p.lightbar.b = Math.round(clamp(p.lightbar.b + delta, 0, 255, 0));
+        } else if (field === "rumbleLeftPct") {
+          p.rumbleLeftPct = Math.round(clamp(p.rumbleLeftPct + delta, 0, 150, 0));
+        } else if (field === "rumbleRightPct") {
+          p.rumbleRightPct = Math.round(clamp(p.rumbleRightPct + delta, 0, 150, 0));
+        }
+      });
+    }
+    toggleStudioField(field) {
+      this.mutateActiveProfile((p) => {
+        if (field === "hidePhysicalPad") p.hidePhysicalPad = !p.hidePhysicalPad;
+        else if (field === "stick.left.invertY") p.leftStick.invertY = !p.leftStick.invertY;
+        else if (field === "stick.right.invertY") p.rightStick.invertY = !p.rightStick.invertY;
+        else if (field === "l2.hairTrigger") p.l2.hairTrigger = !p.l2.hairTrigger;
+        else if (field === "r2.hairTrigger") p.r2.hairTrigger = !p.r2.hairTrigger;
+        else if (field === "touchpad.tapToClick") p.touchpad.tapToClick = !p.touchpad.tapToClick;
+        else if (field === "touchpad.twoFingerScroll") p.touchpad.twoFingerScroll = !p.touchpad.twoFingerScroll;
+        else if (field === "gyro.invertY") p.gyro.invertY = !p.gyro.invertY;
+        else if (field === "lightbar.batteryIndicator") p.lightbar.batteryIndicator = !p.lightbar.batteryIndicator;
+        else if (field === "lightbar.chargingPulse") p.lightbar.chargingPulse = !p.lightbar.chargingPulse;
+        else if (field === "lightbar.playerLeds") p.lightbar.playerLeds = !p.lightbar.playerLeds;
+      });
+    }
+    applyStudioBinding(kind, value) {
+      const src = this.studioCaptureSource;
+      if (!src) return;
+      this.studioCaptureSource = null;
+      sfx.select();
+      this.mutateActiveProfile((p) => {
+        p.mappings = p.mappings.filter((m) => m.source !== src);
+        p.mappings.push({
+          source: src,
+          targetKind: kind,
+          targetValue: value,
+          macroId: kind === "macro" ? value : null
+        });
+      }, `Bound ${src}`);
+    }
+    openDs4ImportModal() {
+      sfx.select();
+      this.preModalFocusKey = this.lastFocusedKey;
+      this.ds4ImportModalOpen = true;
+      this.ds4ScanLoading = true;
+      this.ds4ScanItems = [];
+      this.ds4SelectedPaths.clear();
+      this.lastFocusedKey = "ds4-imp-cancel";
+      this.render(this.lastSnapshot);
+      void ipc.scanDs4WindowsProfiles().then((items) => {
+        this.ds4ScanLoading = false;
+        this.ds4ScanItems = items || [];
+        this.ds4SelectedPaths = new Set(this.ds4ScanItems.map((x) => x.filePath));
+        if (this.ds4ScanItems.length > 0) {
+          this.lastFocusedKey = "ds4-imp-0";
+        }
+        if (this.ds4ImportModalOpen) {
+          this.render(this.lastSnapshot);
+        }
+      });
+    }
+    openUninstallModal() {
+      sfx.select();
+      this.preModalFocusKey = this.lastFocusedKey;
+      this.uninstallModalOpen = true;
+      this.uninstallLoading = true;
+      this.uninstallPlan = null;
+      this.uninstallRemoveDrivers = false;
+      this.uninstallBusy = false;
+      this.lastFocusedKey = "uninstall-cancel";
+      this.render(this.lastSnapshot);
+      void ipc.inspectUninstallPlan().then((plan) => {
+        this.uninstallLoading = false;
+        this.uninstallPlan = plan;
+        if (this.uninstallModalOpen) {
+          this.render(this.lastSnapshot);
+        }
+      });
+    }
+    patchLiveGuideTelemetry() {
+      if (!this.visible || !this.guideModalOpen || !this.nativePad) return;
+      const modal = this.modalSlotEl.querySelector("#couchcord-guide-modal");
+      if (!modal) return;
+      const pad = this.nativePad;
+      const metaEl = modal.querySelector("[data-cc-pad-meta]");
+      if (metaEl) {
+        const bat = typeof pad.batteryPercent === "number" ? `${pad.charging ? "\u26A1 " : "\u{1F50B} "}${pad.batteryPercent}%` : pad.transport || "Ready";
+        metaEl.textContent = pad.connected ? `${pad.name || pad.kind} \u2022 ${pad.transport} \u2022 ${bat}` : "Press any button on your DualSense, DualShock 4, or Xbox controller";
+      }
+      const btns = pad.buttons >>> 0;
+      modal.querySelectorAll("[data-cc-pad-btn]").forEach((el) => {
+        const bit = Number(el.getAttribute("data-cc-pad-btn") || "-1");
+        const active = bit >= 0 && Boolean(btns & 1 << bit);
+        el.classList.toggle("is-lit", active);
+      });
+      const lsEl = modal.querySelector('[data-cc-pad-stick="left"]');
+      if (lsEl) {
+        lsEl.textContent = `L (${pad.lx.toFixed(2)}, ${pad.ly.toFixed(2)})`;
+        lsEl.classList.toggle("is-lit", Math.hypot(pad.lx, pad.ly) > 0.25);
+      }
+      const rsEl = modal.querySelector('[data-cc-pad-stick="right"]');
+      if (rsEl) {
+        rsEl.textContent = `R (${pad.rx.toFixed(2)}, ${pad.ry.toFixed(2)})`;
+        rsEl.classList.toggle("is-lit", Math.hypot(pad.rx, pad.ry) > 0.25);
+      }
+      const trigEl = modal.querySelector("[data-cc-pad-triggers]");
+      if (trigEl) {
+        trigEl.textContent = `L2 ${Math.round(pad.l2 * 100)}% \u2022 R2 ${Math.round(pad.r2 * 100)}%`;
+        trigEl.classList.toggle("is-lit", pad.l2 > 0.1 || pad.r2 > 0.1);
+      }
+      const gyroEl = modal.querySelector("[data-cc-pad-gyro]");
+      if (gyroEl) {
+        gyroEl.textContent = pad.hasGyro ? `Gyro IMU: X ${pad.gyroX} \u2022 Y ${pad.gyroY} \u2022 Z ${pad.gyroZ}` : "XInput Pad: Right-Stick Precision Fallback Ready";
+      }
     }
     setBgOpacity(next) {
       this.bgOpacity = Math.round(Math.max(0.15, Math.min(0.95, next)) * 100) / 100;
@@ -5471,7 +7400,7 @@
       });
     }
     syncSystemRefreshLoop() {
-      const desiredMs = !this.visible ? 0 : this.activeTab === "system" || this.activeTab === "settings" ? 4e3 : 1e4;
+      const desiredMs = !this.visible ? 0 : this.activeTab === "system" || this.activeTab === "settings" || this.activeTab === "games" ? 4e3 : 1e4;
       if (desiredMs === 0) {
         if (this.systemRefreshTimer !== null) {
           window.clearInterval(this.systemRefreshTimer);
@@ -5631,6 +7560,118 @@
       this.preModalFocusKey = null;
       this.render(this.lastSnapshot);
     }
+    openGameManageModal(gameId) {
+      const game = this.gameLibrary.find((g) => g.id === gameId);
+      if (!game) return;
+      sfx.select();
+      this.preModalFocusKey = this.lastFocusedKey;
+      this.quickPingTarget = null;
+      this.groupModalTargetId = null;
+      this.dmActionTargetId = null;
+      this.groupPickerMode = null;
+      this.soundboardModalOpen = false;
+      this.activeMessageTarget = null;
+      this.lightboxImageUrl = null;
+      this.customGameModalOpen = false;
+      this.gameManageTargetId = game.id;
+      this.lastFocusedKey = "gm-play";
+      this.render(this.lastSnapshot);
+    }
+    closeGameManageModal() {
+      if (!this.gameManageTargetId) return;
+      this.gameManageTargetId = null;
+      this.lastFocusedKey = this.preModalFocusKey;
+      this.preModalFocusKey = null;
+      this.render(this.lastSnapshot);
+    }
+    openCustomGameModal() {
+      sfx.select();
+      this.preModalFocusKey = this.lastFocusedKey;
+      this.quickPingTarget = null;
+      this.groupModalTargetId = null;
+      this.dmActionTargetId = null;
+      this.groupPickerMode = null;
+      this.soundboardModalOpen = false;
+      this.activeMessageTarget = null;
+      this.lightboxImageUrl = null;
+      this.gameManageTargetId = null;
+      this.customGameModalOpen = true;
+      this.customGameTitle = "";
+      this.customGameExePath = "";
+      this.customGameError = "";
+      this.customGameSubmitting = false;
+      this.lastFocusedKey = "cg-entry-0";
+      this.render(this.lastSnapshot);
+      this.loadDirectoryForModal(this.customGameListing?.currentPath || null);
+    }
+    closeCustomGameModal() {
+      if (!this.customGameModalOpen) return;
+      this.customGameModalOpen = false;
+      this.customGameError = "";
+      this.customGameSubmitting = false;
+      this.lastFocusedKey = this.preModalFocusKey;
+      this.preModalFocusKey = null;
+      this.render(this.lastSnapshot);
+    }
+    deriveTitleFromPath(path) {
+      const parts = path.replace(/\\/g, "/").split("/").filter(Boolean);
+      const file = parts[parts.length - 1] || "";
+      return file.replace(/\.(exe|lnk|url|bat|cmd)$/i, "").replace(/[._-]+/g, " ").replace(/\b(win64|win32|x64|x86|shipping|launcher)\b/gi, "").replace(/\s+/g, " ").trim();
+    }
+    loadDirectoryForModal(path) {
+      this.customGameBrowseLoading = true;
+      this.customGameError = "";
+      this.render(this.lastSnapshot);
+      void ipc.browseGameDirectory(path ?? null).then((listing) => {
+        this.customGameBrowseLoading = false;
+        if (listing) {
+          this.customGameListing = listing;
+          this.lastFocusedKey = listing.entries.length > 0 ? "cg-entry-0" : listing.parentPath ? "cg-parent" : "cg-osk-path";
+        } else {
+          this.customGameError = ipc.getLastError() || "Unable to read folder";
+        }
+        if (this.customGameModalOpen) {
+          this.render(this.lastSnapshot);
+        }
+      });
+    }
+    submitCustomGameModal() {
+      const exePath = this.customGameExePath.trim();
+      if (!exePath) {
+        this.customGameError = "Browse for a game executable or enter its path first.";
+        sfx.nav();
+        this.render(this.lastSnapshot);
+        return;
+      }
+      if (this.customGameSubmitting) return;
+      this.customGameSubmitting = true;
+      this.customGameError = "";
+      sfx.select();
+      this.render(this.lastSnapshot);
+      const titleVal = this.customGameTitle.trim() || null;
+      void ipc.addCustomGame(titleVal, exePath).then((added) => {
+        this.customGameSubmitting = false;
+        if (!added) {
+          this.customGameError = ipc.getLastError() || "Could not add game executable";
+          if (this.customGameModalOpen) {
+            this.render(this.lastSnapshot);
+          }
+          return;
+        }
+        this.customGameModalOpen = false;
+        this.lastFocusedKey = `games-tab-go-${added.id}`;
+        this.preModalFocusKey = null;
+        this.pushToast(
+          "Custom Game Added",
+          added.hasCover ? `${added.title} \u2022 Cover Art Cached` : added.title,
+          "green"
+        );
+        this.attemptedWebCovers.delete(added.id);
+        this.gameCovers.delete(added.id);
+        this.loadGameLibrary(false);
+        this.render(this.lastSnapshot);
+      });
+    }
     onTabActivated() {
       if (this.activeTab !== "settings" && (this.confirmModal?.kind === "update-available" || this.confirmModal?.kind === "update-voice-confirm")) {
         this.closeConfirmModal();
@@ -5655,22 +7696,27 @@
           if (sp) this.setSpotifySnapshot(sp);
         });
       } else if (this.activeTab === "settings") {
+        this.loadControllerStudioData();
         if (this.availableUpdate && this.updatePromptRequested && !this.updatePromptDismissed && !this.confirmModal) {
           this.openUpdatePrompt();
         } else {
           void this.checkForUpdates();
         }
       }
-      if (this.activeTab === "hub" || this.activeTab === "system") {
+      if (this.activeTab === "games" || this.activeTab === "hub" || this.isControllerStudioActive()) {
         if (this.gameLibrary.length === 0) {
           this.loadGameLibrary(false);
-        } else if (this.gameCovers.size === 0) {
+        } else if (this.activeTab === "games") {
           this.loadMissingGameCovers();
         }
       }
       this.syncSystemRefreshLoop();
+      this.syncControllerStream();
       sfx.tab();
       this.lastFocusedKey = null;
+      if (this.mainEl) {
+        this.mainEl.scrollTop = 0;
+      }
       this.render(this.lastSnapshot);
     }
     async checkForUpdates(manual = false) {
@@ -5691,6 +7737,15 @@
       this.updateError = "";
       this.render(this.lastSnapshot);
       try {
+        if (window.__COUCHCORD_WEB_MOCK__) {
+          this.availableUpdate = null;
+          this.updateState = "up-to-date";
+          this.updatePromptRequested = false;
+          this.updatePromptDismissed = false;
+          this.updateCheckManual = false;
+          this.render(this.lastSnapshot);
+          return;
+        }
         const update = await check({ timeout: 15e3 });
         if (this.availableUpdate && this.availableUpdate !== update) {
           await this.availableUpdate.close();
@@ -5804,14 +7859,26 @@
       }
     }
     switchTab(dir) {
-      const order = ["hub", "friends", "servers", "music", "system", "settings"];
+      const order = [
+        "hub",
+        "friends",
+        "servers",
+        "games",
+        "music",
+        "system",
+        "settings"
+      ];
       const idx = order.indexOf(this.activeTab);
       this.activeTab = order[(idx + dir + order.length) % order.length];
       this.onTabActivated();
     }
     setTab(tab) {
-      if (this.activeTab === tab) return;
-      this.activeTab = tab;
+      const normalized = tab === "controller" ? "settings" : tab;
+      if (tab === "controller") {
+        this.settingsCategory = "controller";
+      }
+      if (this.activeTab === normalized && tab !== "controller") return;
+      this.activeTab = normalized;
       this.onTabActivated();
     }
     setGamepadStatus(status) {
@@ -5849,9 +7916,10 @@
       this.lastSnapshot = snap;
       if (!visible) {
         this.syncSystemRefreshLoop();
+        this.syncControllerStream();
         this.lastRenderSig = "";
         this.hadIncomingCall = false;
-        document.documentElement.classList.remove("cc-stream-theater");
+        document.documentElement.classList.remove("cc-stream-theater", "cc-overscan-guide");
         this.theaterBarEl.innerHTML = "";
         this.lastTheaterKey = "";
         if (this.enterAnimTimer !== null) {
@@ -5917,10 +7985,14 @@
         }, 160);
       }
       this.syncSystemRefreshLoop();
-      if (this.activeTab === "hub" || this.activeTab === "system") {
+      this.syncControllerStream();
+      if (this.activeTab === "settings") {
+        this.loadControllerStudioData();
+      }
+      if (this.activeTab === "games" || this.activeTab === "hub" || this.isControllerStudioActive()) {
         if (this.gameLibrary.length === 0) {
           this.loadGameLibrary(false);
-        } else if (this.gameCovers.size === 0) {
+        } else if (this.activeTab === "games") {
           this.loadMissingGameCovers();
         }
       }
@@ -5930,6 +8002,7 @@
     loadGameLibrary(forceRefresh = false) {
       if (forceRefresh) {
         this.gameCovers.clear();
+        this.attemptedWebCovers.clear();
       }
       if (this.gameLibraryLoading && !forceRefresh) return;
       this.gameLibraryLoading = true;
@@ -5938,7 +8011,7 @@
         if (Array.isArray(games)) {
           this.gameLibrary = games;
           this.loadMissingGameCovers();
-          if (this.visible && (this.activeTab === "hub" || this.activeTab === "system")) {
+          if (this.visible && (this.activeTab === "games" || this.activeTab === "hub")) {
             this.render(this.lastSnapshot);
           }
         }
@@ -5958,22 +8031,39 @@
           this.gameCovers.clear();
           return;
         }
-        if (!covers || typeof covers !== "object") return;
         let added = false;
-        for (const [id, dataUrl] of Object.entries(covers)) {
-          if (typeof dataUrl === "string" && dataUrl.startsWith("data:image/")) {
-            if (!this.gameCovers.has(id) && this.gameCovers.size >= 24) {
-              const oldestKey = this.gameCovers.keys().next().value;
-              if (oldestKey !== void 0) {
-                this.gameCovers.delete(oldestKey);
+        if (covers && typeof covers === "object") {
+          for (const [id, dataUrl] of Object.entries(covers)) {
+            if (typeof dataUrl === "string" && dataUrl.startsWith("data:image/")) {
+              if (!this.gameCovers.has(id) && this.gameCovers.size >= 24) {
+                const oldestKey = this.gameCovers.keys().next().value;
+                if (oldestKey !== void 0) {
+                  this.gameCovers.delete(oldestKey);
+                }
               }
+              this.gameCovers.set(id, dataUrl);
+              added = true;
             }
-            this.gameCovers.set(id, dataUrl);
-            added = true;
           }
         }
-        if (added && this.visible && (this.activeTab === "hub" || this.activeTab === "system")) {
+        if (added && this.visible && this.activeTab === "games") {
           this.render(this.lastSnapshot);
+        }
+        if (this.activeTab === "games") {
+          const webCandidates = prioritized.filter(
+            (g) => g.id && g.store !== "Running" && !this.gameCovers.has(g.id) && !this.attemptedWebCovers.has(g.id)
+          ).slice(0, 4);
+          for (const candidate of webCandidates) {
+            this.attemptedWebCovers.add(candidate.id);
+            void ipc.refreshGameCover(candidate.id).then((url) => {
+              if (url && url.startsWith("data:image/") && this.visible) {
+                this.gameCovers.set(candidate.id, url);
+                if (this.activeTab === "games") {
+                  this.render(this.lastSnapshot);
+                }
+              }
+            });
+          }
         }
       });
     }
@@ -6021,7 +8111,7 @@
         mix: this.gameChatBalance,
         cm: this.confirmModal,
         gd: this.guideModalOpen,
-        sys: this.activeTab === "system" || this.activeTab === "settings" ? {
+        sys: this.activeTab === "system" || this.activeTab === "settings" || this.activeTab === "games" ? {
           sys: this.systemSnap ? {
             ...this.systemSnap,
             cpuPercent: 0,
@@ -6041,11 +8131,30 @@
           ds4: this.systemSnap?.ds4Synced,
           auto: this.systemSnap?.autostartEnabled
         },
-        sp: this.activeTab === "music" ? this.spotifySnap ? { ...this.spotifySnap, elapsedText: "", progressPct: 0, activeLyricIndex: null } : null : this.spotifySnap?.active ? { active: true, p: this.spotifySnap.isPlaying, t: this.spotifySnap.trackTitle } : null,
+        sp: this.activeTab === "music" ? this.spotifySnap ? { ...this.spotifySnap, elapsedText: "", progressPct: 0, activeLyricIndex: null } : null : this.spotifySnap?.active ? {
+          active: true,
+          nl: this.spotifySnap.needsLogin,
+          p: this.spotifySnap.isPlaying,
+          t: this.spotifySnap.trackTitle,
+          a: this.spotifySnap.artistName,
+          c: this.spotifySnap.coverUrl
+        } : null,
         spf: this.activeTab === "music" ? this.spotifyFilter : null,
         spr: this.activeTab === "music" ? this.spotifyRecentSearches : null,
-        games: this.activeTab === "hub" || this.activeTab === "system" ? this.gameLibrary : null,
-        covers: this.activeTab === "hub" || this.activeTab === "system" ? Array.from(this.gameCovers.keys()) : null,
+        games: this.activeTab === "games" ? this.gameLibrary : null,
+        gcr: this.activeTab === "games" ? this.gameCoverRefreshingId : null,
+        covers: this.activeTab === "games" ? Array.from(this.gameCovers.keys()) : null,
+        cgm: this.customGameModalOpen ? {
+          open: true,
+          title: this.customGameTitle,
+          exe: this.customGameExePath,
+          cur: this.customGameListing?.currentPath ?? "",
+          len: this.customGameListing?.entries.length ?? 0,
+          ld: this.customGameBrowseLoading,
+          sub: this.customGameSubmitting,
+          err: this.customGameError
+        } : null,
+        gmm: this.gameManageTargetId,
         op: this.bgOpacity,
         ram: this.ramSaver,
         eco: this.ecoSuspendMinutes,
@@ -6055,13 +8164,52 @@
         vd: this.voiceDucking,
         spt: this.spotifyNowPlayingToast,
         spu: this.spotifyAutoUnloadMinutes,
+        shell: this.couchShellMode,
+        sz: this.tvSafeZonePct,
+        sc: this.uiScalePct,
+        oobe: this.oobeStep,
+        gy: { s: this.gyroSensitivity, inv: this.gyroInvertY, b: this.gyroBias, cal: this.gyroCalibrating, msg: this.gyroStatusMsg },
         gp: this.gamepadStatus,
+        scCat: this.activeTab === "settings" ? this.settingsCategory : null,
+        st: this.isControllerStudioActive() ? {
+          sub: this.studioSubTab,
+          side: this.studioStickSide,
+          cap: this.studioCaptureSource,
+          mac: this.studioMacroEditId,
+          sav: this.studioSaving,
+          bus: this.driverInstallBusy,
+          rmb: this.rumbleTestActive,
+          drv: this.driverStatus,
+          store: this.controllerStore
+        } : this.activeTab === "settings" ? {
+          mode: this.getActiveStudioProfile()?.outputMode ?? null,
+          upd: this.updateState,
+          updPct: this.updateDownloadPercent,
+          updErr: this.updateError,
+          updOptOut: this.disableUpdatePrompts,
+          availVer: this.availableUpdate?.version ?? null
+        } : null,
+        d4: this.ds4ImportModalOpen ? {
+          ld: this.ds4ScanLoading,
+          imp: this.ds4Importing,
+          items: this.ds4ScanItems.length,
+          sel: Array.from(this.ds4SelectedPaths).sort().join(",")
+        } : null,
+        un: this.uninstallModalOpen ? {
+          ld: this.uninstallLoading,
+          busy: this.uninstallBusy,
+          drv: this.uninstallRemoveDrivers,
+          has: this.uninstallPlan?.hasInstaller ?? false
+        } : null,
         sfx: sfx.enabled,
         snap
       });
       if (renderSig === this.lastRenderSig) {
         this.patchSpotifyProgress();
         this.patchSystemTelemetry();
+        if (this.isControllerStudioActive()) {
+          patchControllerStudioLiveDom(this.mainEl, this.nativePad);
+        }
         return;
       }
       this.lastRenderSig = renderSig;
@@ -6106,10 +8254,11 @@
         this.lastHeaderSig = headerSig;
       }
       const incomingBannerHtml = snap.incomingCall ? this.renderIncomingCallBanner(snap.incomingCall) : "";
-      const bodyHtml = this.activeTab === "hub" ? this.renderHubTab(snap) : this.activeTab === "friends" ? this.renderFriendsTab(snap) : this.activeTab === "servers" ? this.renderServersTab(snap) : this.activeTab === "music" ? this.renderMusicTab() : this.activeTab === "system" ? this.renderSystemTab() : this.renderSettingsTab(snap);
-      const musicSubKey = this.activeTab === "music" ? this.spotifySnap?.active ? this.spotifySnap.needsLogin ? "login" : this.spotifySnap.authenticated ? this.spotifySnap.activeView || "home" : "boot" : "standby" : "";
+      const bodyHtml = this.activeTab === "hub" ? this.renderHubTab(snap) : this.activeTab === "friends" ? this.renderFriendsTab(snap) : this.activeTab === "servers" ? this.renderServersTab(snap) : this.activeTab === "games" ? this.renderGamesTab() : this.activeTab === "music" ? this.renderMusicTab() : this.activeTab === "system" ? this.renderSystemTab() : this.renderSettingsTab(snap);
+      const musicSubKey = this.activeTab === "music" ? this.spotifySnap?.active ? this.spotifySnap.needsLogin ? "login" : this.spotifySnap.authenticated ? this.spotifySnap.activeView || "home" : "boot" : "standby" : this.activeTab === "settings" ? `${this.settingsCategory}:${this.settingsCategory === "controller" ? this.studioSubTab : ""}` : "";
       const tabStageKey = `${this.activeTab}:${this.dmChatTargetId ?? ""}:${this.activeTab === "friends" ? this.friendsFilter : ""}:${musicSubKey}`;
       const mainSig = `${tabStageKey}::${incomingBannerHtml}::${bodyHtml}`;
+      this.mainEl.classList.toggle("is-settings-fullbleed", this.activeTab === "settings");
       if (mainSig !== this.lastMainSig) {
         const stageChanged = tabStageKey !== this.lastTabStageKey;
         this.lastTabStageKey = tabStageKey;
@@ -6176,6 +8325,33 @@
         const updateState = m.kind === "update-available" ? `${this.disableUpdatePrompts ? 1 : 0}:${m.releaseNotes ?? ""}` : "";
         modalKey = `confirm:${m.kind}:${m.hwnd ?? ""}:${m.powerAction ?? ""}:${m.title}:${updateState}`;
         modalHtml = this.renderConfirmModal(m);
+      } else if (this.uninstallModalOpen) {
+        modalKey = `uninst:${this.uninstallLoading ? 1 : 0}:${this.uninstallBusy ? 1 : 0}:${this.uninstallRemoveDrivers ? 1 : 0}:${this.uninstallPlan?.dataDirs.length ?? 0}`;
+        modalHtml = renderUninstallModalHtml({
+          loading: this.uninstallLoading,
+          busy: this.uninstallBusy,
+          plan: this.uninstallPlan,
+          removeDrivers: this.uninstallRemoveDrivers
+        });
+      } else if (this.ds4ImportModalOpen) {
+        modalKey = `ds4imp:${this.ds4ScanLoading ? 1 : 0}:${this.ds4Importing ? 1 : 0}:${this.ds4ScanItems.length}:${Array.from(this.ds4SelectedPaths).sort().join(",")}`;
+        modalHtml = renderDs4ImportModalHtml({
+          loading: this.ds4ScanLoading,
+          importing: this.ds4Importing,
+          items: this.ds4ScanItems,
+          selectedPaths: this.ds4SelectedPaths
+        });
+      } else if (this.customGameModalOpen) {
+        modalKey = `cgm:${this.customGameTitle}:${this.customGameExePath}:${this.customGameListing?.currentPath ?? ""}:${this.customGameListing?.entries.length ?? 0}:${this.customGameBrowseLoading ? 1 : 0}:${this.customGameSubmitting ? 1 : 0}:${this.customGameError}`;
+        modalHtml = this.renderCustomGameModal();
+      } else if (this.gameManageTargetId) {
+        const targetGame = this.gameLibrary.find((g) => g.id === this.gameManageTargetId) || null;
+        if (targetGame) {
+          const hasCov = this.gameCovers.has(targetGame.id) ? 1 : 0;
+          const ref = this.gameCoverRefreshingId === targetGame.id ? 1 : 0;
+          modalKey = `gmm:${targetGame.id}:${hasCov}:${ref}:${targetGame.isRunning ? 1 : 0}`;
+          modalHtml = this.renderGameManageModal(targetGame);
+        }
       } else if (this.lightboxImageUrl) {
         modalKey = `lightbox:${this.lightboxImageUrl}`;
         modalHtml = this.renderLightboxModal(this.lightboxImageUrl);
@@ -6191,11 +8367,13 @@
         modalKey = `gpick:${this.groupPickerMode}:${Array.from(this.groupPickerSelected).sort().join(",")}:${snap.friendsDirectory.length}:${snap.friends.length}`;
         modalHtml = this.renderGroupPickerModal(snap);
       } else if (this.guideModalOpen) {
-        const ctrlReady = this.gamepadStatus.connected || this.getControllers().length > 0;
+        const ctrlReady = this.gamepadStatus.connected || this.getControllers().length > 0 || Boolean(this.nativePad?.connected);
         const ds4Ready = Boolean(this.systemSnap?.ds4Synced);
         const tvReady = Boolean(this.systemSnap?.preferredAudioOutputId ?? this.preferredAudioOutputId);
         const bootReady = Boolean(this.systemSnap?.autostartEnabled);
-        modalKey = `guide:${ctrlReady ? 1 : 0}:${ds4Ready ? 1 : 0}:${tvReady ? 1 : 0}:${bootReady ? 1 : 0}`;
+        const spReady = Boolean(this.spotifySnap?.authenticated);
+        document.documentElement.classList.toggle("cc-overscan-guide", this.oobeStep === 1);
+        modalKey = `guide:${this.oobeStep}:${ctrlReady ? 1 : 0}:${ds4Ready ? 1 : 0}:${tvReady ? 1 : 0}:${bootReady ? 1 : 0}:${spReady ? 1 : 0}:${this.tvSafeZonePct}:${this.uiScalePct}:${this.couchShellMode ? 1 : 0}:${this.gyroSensitivity}:${this.gyroInvertY ? 1 : 0}:${this.gyroBias.x}:${this.gyroBias.y}:${this.gyroBias.z}:${this.gyroCalibrating ? 1 : 0}:${this.gyroStatusMsg}:${this.audioHijackGuard ? 1 : 0}:${this.systemSnap?.display?.width ?? 0}`;
         modalHtml = this.renderGuideModal();
       } else if (this.quickPingTarget) {
         modalKey = `quick:${this.quickPingTarget.id}`;
@@ -6207,9 +8385,15 @@
         modalKey = `dm:${dmTarget.id}:${dmTarget.groupMembers.length}:${Boolean(dmTarget.activeCall)}`;
         modalHtml = this.renderDmActionModal(dmTarget);
       }
+      if (!this.guideModalOpen) {
+        document.documentElement.classList.remove("cc-overscan-guide");
+      }
       if (modalKey !== this.lastModalKey) {
         this.modalSlotEl.innerHTML = modalHtml;
         this.lastModalKey = modalKey;
+        if (this.guideModalOpen) {
+          this.patchLiveGuideTelemetry();
+        }
       }
       this.onFocusRestore?.(this.lastFocusedKey);
     }
@@ -6219,7 +8403,7 @@
       const hasBat = Boolean(primaryCtrl && typeof primaryCtrl.percent === "number");
       const batPct = hasBat ? primaryCtrl.percent : 0;
       const isLowBat = Boolean(primaryCtrl && hasBat && batPct <= 15 && !primaryCtrl.charging);
-      const batHtml = primaryCtrl && hasBat ? `<span class="cc-gp-bat ${isLowBat ? "is-low" : ""}">${primaryCtrl.charging ? "\u26A1" : "\u{1F50B}"} ${Math.round(batPct)}%</span>` : "";
+      const compactGpLabel = hasBat ? `${primaryCtrl.charging ? "\u26A1" : ""}${Math.round(batPct)}%` : isConnected ? "Pad" : "Ready";
       return `
       <div class="cc-header-left">
         <div class="cc-mac-controls" role="group" aria-label="Window Controls">
@@ -6236,35 +8420,32 @@
 
         <div class="cc-brand">
           <div class="cc-brand-badge">${ICONS.gamepad}</div>
-          <div>
-            <div class="cc-brand-title">CouchCord</div>
-            <div class="cc-brand-sub">Console Party OS</div>
-          </div>
+          <span class="cc-brand-title">CouchCord</span>
         </div>
-
-        <nav class="cc-tabs" aria-label="Console Tabs">
-          <button type="button" class="cc-bumper-btn" data-cc-action="tab-prev" title="Previous Tab (L1 / Q)">L1</button>
-          <button type="button" class="cc-tab ${this.activeTab === "hub" ? "is-active" : ""}" data-cc-focusable="true" data-cc-focus-key="tab-hub" data-cc-tab="hub">${ICONS.radio}<span>Voice Hub</span></button>
-          <button type="button" class="cc-tab ${this.activeTab === "friends" ? "is-active" : ""}" data-cc-focusable="true" data-cc-focus-key="tab-friends" data-cc-tab="friends">${ICONS.users}<span>Friends &amp; DMs</span></button>
-          <button type="button" class="cc-tab ${this.activeTab === "servers" ? "is-active" : ""}" data-cc-focusable="true" data-cc-focus-key="tab-servers" data-cc-tab="servers">${ICONS.grid}<span>Servers</span></button>
-          <button type="button" class="cc-tab ${this.activeTab === "music" ? "is-active" : ""}" data-cc-focusable="true" data-cc-focus-key="tab-music" data-cc-tab="music">${ICONS.music}<span>Music</span>${this.spotifySnap?.isPlaying ? '<span class="cc-sp-tab-dot" title="Playing"></span>' : ""}</button>
-          <button type="button" class="cc-tab ${this.activeTab === "system" ? "is-active" : ""}" data-cc-focusable="true" data-cc-focus-key="tab-system" data-cc-tab="system">${ICONS.cpu}<span>System</span></button>
-          <button type="button" class="cc-tab ${this.activeTab === "settings" ? "is-active" : ""}" data-cc-focusable="true" data-cc-focus-key="tab-settings" data-cc-tab="settings">${ICONS.sliders}<span>Settings</span></button>
-          <button type="button" class="cc-bumper-btn" data-cc-action="tab-next" title="Next Tab (R1 / E)">R1</button>
-        </nav>
       </div>
 
+      <nav class="cc-tabs" aria-label="Console Tabs">
+        <button type="button" class="cc-bumper-btn" data-cc-action="tab-prev" title="Previous Tab (L1 / Q)">L1</button>
+        <button type="button" class="cc-tab ${this.activeTab === "hub" ? "is-active" : ""}" data-cc-focusable="true" data-cc-focus-key="tab-hub" data-cc-tab="hub">${ICONS.radio}<span>Voice Hub</span></button>
+        <button type="button" class="cc-tab ${this.activeTab === "friends" ? "is-active" : ""}" data-cc-focusable="true" data-cc-focus-key="tab-friends" data-cc-tab="friends">${ICONS.users}<span>Friends</span></button>
+        <button type="button" class="cc-tab ${this.activeTab === "servers" ? "is-active" : ""}" data-cc-focusable="true" data-cc-focus-key="tab-servers" data-cc-tab="servers">${ICONS.grid}<span>Servers</span></button>
+        <button type="button" class="cc-tab ${this.activeTab === "games" ? "is-active" : ""}" data-cc-focusable="true" data-cc-focus-key="tab-games" data-cc-tab="games">${ICONS.gamepad}<span>Games</span></button>
+        <button type="button" class="cc-tab ${this.activeTab === "music" ? "is-active" : ""}" data-cc-focusable="true" data-cc-focus-key="tab-music" data-cc-tab="music">${ICONS.music}<span>Music</span>${this.spotifySnap?.isPlaying ? '<span class="cc-sp-tab-dot" title="Playing"></span>' : ""}</button>
+        <button type="button" class="cc-tab ${this.activeTab === "system" ? "is-active" : ""}" data-cc-focusable="true" data-cc-focus-key="tab-system" data-cc-tab="system">${ICONS.cpu}<span>System</span></button>
+        <button type="button" class="cc-tab ${this.activeTab === "settings" ? "is-active" : ""}" data-cc-focusable="true" data-cc-focus-key="tab-settings" data-cc-tab="settings">${ICONS.settings}<span>Settings</span></button>
+        <button type="button" class="cc-bumper-btn" data-cc-action="tab-next" title="Next Tab (R1 / E)">R1</button>
+      </nav>
+
       <div class="cc-header-right">
-        <button type="button" class="cc-icon-btn" data-cc-focusable="true" data-cc-focus-key="hdr-sfx" data-cc-action="toggle-sfx">
-          ${ICONS.volume}
-          <span>${sfx.enabled ? "SFX On" : "SFX Off"}</span>
-        </button>
-        <div class="cc-gp-pill ${isConnected ? "is-connected" : ""} ${isLowBat ? "is-low-bat" : ""}" title="${escapeAttr(gpName)}">
-          <span class="cc-gp-dot"></span>
+        <button type="button"
+                class="cc-gp-badge ${isConnected ? "is-connected" : ""} ${isLowBat ? "is-low-bat" : ""}"
+                data-cc-focusable="true"
+                data-cc-focus-key="hdr-pad"
+                data-cc-settings-jump="controller"
+                title="${escapeAttr(gpName)}${hasBat ? ` (${Math.round(batPct)}%)` : ""} \u2014 Open Controller Settings">
           ${ICONS.gamepad}
-          <span class="cc-gp-pill-label">${escapeHtml(gpName)}</span>
-          ${batHtml}
-        </div>
+          <span class="cc-gp-badge-val">${escapeHtml(compactGpLabel)}</span>
+        </button>
         <button type="button" class="cc-classic-btn" data-cc-focusable="true" data-cc-focus-key="hdr-classic" data-cc-action="classic-ui">
           ${ICONS.monitor}
           <span>Classic UI</span>
@@ -6278,7 +8459,7 @@
       <div class="cc-prompts">
         <span><b class="cc-glyph cc-cross">\u2715</b> ${snap.incomingCall ? "Answer" : "Select"}</span>
         <span><b class="cc-glyph cc-circle">\u25CB</b> Back</span>
-        <span><b class="cc-glyph cc-square">\u25A1</b> ${snap.selfMuted ? "Unmute" : "Mute"}</span>
+        <span><b class="cc-glyph cc-square">${SVG_SQUARE}</b> ${snap.selfMuted ? "Unmute" : "Mute"}</span>
         <span><b class="cc-glyph cc-triangle">\u25B3</b> ${snap.selfDeafened ? "Undeafen" : "Deafen"}</span>
         <span><b class="cc-bumper">L1 / R1</b> Tabs</span>
         ${this.activeTab === "music" && this.isSpotifyActive() ? '<span><b class="cc-bumper">L2 / R2</b> Views</span>' : this.isSpotifyActive() ? '<span><b class="cc-bumper">L2 / R2</b> \u266A Play/Next</span>' : ""}
@@ -6437,7 +8618,7 @@
 
           <div class="cc-dock-actions">
             <button type="button" class="cc-btn ${snap.selfMuted ? "is-active-danger" : ""}" data-cc-focusable="true" data-cc-focus-key="dock-mute" data-cc-action="toggle-mute">
-              <b class="cc-glyph cc-square">\u25A1</b> ${snap.selfMuted ? "Unmute" : "Mute"}
+              <b class="cc-glyph cc-square">${SVG_SQUARE}</b> ${snap.selfMuted ? "Unmute" : "Mute"}
             </button>
             <button type="button" class="cc-btn ${snap.selfDeafened ? "is-active-danger" : ""}" data-cc-focusable="true" data-cc-focus-key="dock-deafen" data-cc-action="toggle-deafen">
               <b class="cc-glyph cc-triangle">\u25B3</b> ${snap.selfDeafened ? "Undeafen" : "Deafen"}
@@ -6651,11 +8832,13 @@
           </div>
         `;
       }).join("") : `<div class="cc-empty-inline">Open Direct Messages in Discord to populate your online friends rail.</div>`;
+      const hubMusicHtml = this.renderHubMusicMiniPlayer();
       return `
       <div class="cc-hub-grid">
         <section class="cc-col-left">
           <div class="cc-section-title">${snap.inVoice ? "Live Party Dock" : "Audio & Quick Resume"}</div>
           ${dockHtml}
+          ${hubMusicHtml}
         </section>
 
         <section class="cc-col-right">
@@ -6672,24 +8855,63 @@
           ${friendsRailHtml}
         </div>
       </section>
-
-      <section class="cc-games-shelf-section">
-        <div class="cc-games-shelf-head">
-          <div class="cc-section-title">Jump Back In \u2014 Games &amp; Quick Switcher</div>
+    `;
+    }
+    renderHubMusicMiniPlayer() {
+      const sp = this.spotifySnap;
+      if (!sp || !this.isSpotifyActive()) return "";
+      return `
+      <div class="cc-card cc-hub-music-card">
+        <div class="cc-hub-music-top">
+          <div class="cc-hub-music-left">
+            <div class="cc-hub-music-art">
+              <span class="cc-sp-tile-fallback">\u266A</span>
+              ${sp.coverUrl ? `<img src="${escapeAttr(sp.coverUrl)}" alt="" />` : ""}
+            </div>
+            <div class="cc-hub-music-meta">
+              <div class="cc-hub-music-kicker">
+                ${sp.isPlaying ? '<span class="cc-sp-eq" aria-hidden="true"><i></i><i></i><i></i></span>' : ""}
+                <span>Spotify \u2022 ${sp.isPlaying ? "Playing" : "Paused"}</span>
+              </div>
+              <div class="cc-hub-music-title">${escapeHtml(sp.trackTitle || "Spotify Ready")}</div>
+              <div class="cc-hub-music-sub">${escapeHtml(sp.artistName || "Tap Music to browse")}</div>
+            </div>
+          </div>
+          <button type="button"
+                  class="cc-btn cc-btn-sm cc-hub-music-open"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="hub-sp-open"
+                  data-cc-tab="music">
+            Music
+          </button>
+        </div>
+        <div class="cc-hub-music-actions">
           <button type="button"
                   class="cc-btn cc-btn-sm"
                   data-cc-focusable="true"
-                  data-cc-focus-key="hub-air-mouse"
-                  data-cc-action="toggle-air-mouse">
-            \u{1F5B1}\uFE0F Air Mouse
+                  data-cc-focus-key="hub-sp-prev"
+                  data-cc-sp-cmd="prev"
+                  title="Previous Track">
+            \u23EE Prev
+          </button>
+          <button type="button"
+                  class="cc-btn cc-btn-sm cc-sp-green-pill"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="hub-sp-play"
+                  data-cc-sp-cmd="toggle-play"
+                  title="${sp.isPlaying ? "Pause" : "Play"}">
+            ${sp.isPlaying ? "\u23F8 Pause" : "\u25B6 Play"}
+          </button>
+          <button type="button"
+                  class="cc-btn cc-btn-sm"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="hub-sp-next"
+                  data-cc-sp-cmd="next"
+                  title="Next Track">
+            Next \u23ED
           </button>
         </div>
-        ${this.gameLibrary.length > 0 ? `
-          <div class="cc-games-shelf">
-            ${[...this.gameLibrary].sort((a, b) => Number(b.isRunning) - Number(a.isRunning)).slice(0, 6).map((g) => this.renderGameCard(g, "hub-game", true)).join("")}
-          </div>
-        ` : `<div class="cc-empty-inline">Scanning Steam &amp; Epic libraries... Open System \u2192 Scan to refresh installed games.</div>`}
-      </section>
+      </div>
     `;
     }
     getGamePosterPalette(title) {
@@ -6745,15 +8967,16 @@
     renderGameCard(g, keyPrefix, compact = false) {
       const rawStore = (g.store || "PC").trim().toUpperCase();
       const storeLabel = escapeHtml(
-        rawStore.includes("STEAM") ? "STEAM" : rawStore.includes("EPIC") ? "EPIC" : rawStore || "PC"
+        rawStore.includes("STEAM") ? "STEAM" : rawStore.includes("EPIC") ? "EPIC" : rawStore.includes("CUSTOM") ? "CUSTOM" : rawStore || "PC"
       );
-      const storeTone = rawStore.includes("STEAM") ? "is-steam" : rawStore.includes("EPIC") ? "is-epic" : "is-pc";
+      const storeTone = rawStore.includes("STEAM") ? "is-steam" : rawStore.includes("EPIC") ? "is-epic" : rawStore.includes("CUSTOM") ? "is-custom" : "is-pc";
       const safeId = escapeAttr(g.id);
       const isRunning = Boolean(g.isRunning && g.hwnd);
       const coverUrl = this.gameCovers.get(g.id) || null;
       const poster = this.getGamePosterPalette(g.title || "Game");
       const subtitle = escapeHtml(this.formatGameSubtitle(g, isRunning));
-      const actionAttrs = isRunning ? `data-cc-focus-hwnd="${g.hwnd}" data-cc-square-close-hwnd="${g.hwnd}" data-cc-square-close-title="${escapeAttr(g.title)}"` : `data-cc-launch-game="${escapeAttr(g.launchUri)}" data-cc-game-title="${escapeAttr(g.title)}"`;
+      const canManage = !compact && !isRunning && g.store !== "Running";
+      const actionAttrs = isRunning ? `data-cc-focus-hwnd="${g.hwnd}" data-cc-square-close-hwnd="${g.hwnd}" data-cc-square-close-title="${escapeAttr(g.title)}"` : `data-cc-launch-game="${escapeAttr(g.launchUri)}" data-cc-game-title="${escapeAttr(g.title)}"${canManage ? ` data-cc-square-manage-id="${safeId}"` : ""}`;
       return `
       <div class="cc-game-card ${compact ? "is-compact" : ""} ${g.isRunning ? "is-running" : ""} ${coverUrl ? "has-cover" : "is-poster"}"
            role="button"
@@ -6763,13 +8986,13 @@
            ${actionAttrs}
            title="${escapeAttr(g.title)}">
         <div class="cc-game-art" ${coverUrl ? "" : `style="background:${poster.glow}, ${poster.gradient};"`}>
-          ${coverUrl ? `<img class="cc-game-cover-img" src="${escapeAttr(coverUrl)}" alt="" loading="lazy" decoding="async" />` : `<div class="cc-game-poster-crest" aria-hidden="true">
+          ${coverUrl ? `<img class="cc-game-cover-img" src="${escapeAttr(coverUrl)}" alt="${escapeAttr(g.title)}" referrerpolicy="no-referrer" loading="lazy" decoding="async" />` : `<div class="cc-game-poster-crest" aria-hidden="true">
                    <span class="cc-game-poster-glyph">${ICONS.gamepad}</span>
                    <span class="cc-game-poster-mono">${escapeHtml(poster.monogram)}</span>
                  </div>`}
           <div class="cc-game-art-scrim"></div>
           <div class="cc-game-badges">
-            ${g.isRunning ? '<span class="cc-game-badge is-running"><span class="cc-game-live-dot"></span>\u25CF PLAYING</span>' : "<span></span>"}
+            ${g.isRunning ? '<span class="cc-game-badge is-running"><span class="cc-game-live-dot"></span>PLAYING</span>' : "<span></span>"}
             <span class="cc-game-badge ${storeTone}">${storeLabel}</span>
           </div>
           <div class="cc-game-overlay-info">
@@ -6782,11 +9005,304 @@
                                class="cc-game-close-chip"
                                data-cc-close-hwnd="${g.hwnd}"
                                data-cc-close-title="${escapeAttr(g.title)}"
-                               title="Close ${escapeAttr(g.title)} (\u25A1)">
-                         <b class="cc-game-key is-square">\u25A1</b> CLOSE
-                       </button>` : `<span class="cc-game-prompt is-play"><b class="cc-game-key is-cross">\u2715</b> PLAY</span>`}
+                               title="Close ${escapeAttr(g.title)}">
+                         <b class="cc-game-key is-square">${SVG_SQUARE}</b> CLOSE
+                       </button>` : `<span class="cc-game-prompt is-play"><b class="cc-game-key is-cross">\u2715</b> PLAY</span>${canManage ? `<button type="button"
+                                     class="cc-game-manage-chip"
+                                     data-cc-manage-game="${safeId}"
+                                     title="Cover Art &amp; Options">
+                               <b class="cc-game-key is-square">${SVG_SQUARE}</b> Options
+                             </button>` : ""}`}
               </div>
             </div>
+          </div>
+        </div>
+      </div>
+    `;
+    }
+    renderGamesTab() {
+      const sys = this.systemSnap;
+      const activeGame = this.getActiveGame();
+      const detectedLaunchers = sys?.launchers || [];
+      const sortedGames = [...this.gameLibrary].sort(
+        (a, b) => Number(b.isRunning) - Number(a.isRunning)
+      );
+      const customCount = sortedGames.filter((g) => g.removable).length;
+      const metaParts = [
+        `${sortedGames.length} ${sortedGames.length === 1 ? "Game" : "Games"}`,
+        customCount > 0 ? `${customCount} Custom` : null,
+        "Auto Web Cover Art"
+      ].filter(Boolean);
+      return `
+      <div class="cc-games-page">
+        <section class="cc-card cc-games-hero">
+          <div class="cc-games-hero-head">
+            <div class="cc-games-hero-copy">
+              <h2 class="cc-h2">Game Library</h2>
+              <div class="cc-games-meta-line">${escapeHtml(metaParts.join(" \xB7 "))}</div>
+            </div>
+            <div class="cc-games-tab-actions">
+              <button type="button"
+                      class="cc-btn cc-btn-primary"
+                      data-cc-focusable="true"
+                      data-cc-focus-key="games-add-custom"
+                      data-cc-action="open-add-custom-game">
+                + Add Custom Game
+              </button>
+              <button type="button"
+                      class="cc-btn"
+                      data-cc-focusable="true"
+                      data-cc-focus-key="games-refresh"
+                      data-cc-action="refresh-games">
+                ${this.gameLibraryLoading ? "Scanning..." : "Scan Library"}
+              </button>
+              <button type="button"
+                      class="cc-btn"
+                      data-cc-focusable="true"
+                      data-cc-focus-key="games-air-mouse"
+                      data-cc-action="toggle-air-mouse">
+                Air Mouse
+              </button>
+            </div>
+          </div>
+
+          ${activeGame ? `
+            <div class="cc-games-active-bar">
+              <div class="cc-games-active-info">
+                <span class="cc-games-active-kicker">Active Session</span>
+                <span class="cc-games-active-name">${escapeHtml(activeGame.title)}</span>
+              </div>
+              <div class="cc-dock-actions-inline">
+                <button type="button"
+                        class="cc-btn cc-btn-sm cc-btn-primary"
+                        data-cc-focusable="true"
+                        data-cc-focus-key="games-return-active"
+                        data-cc-action="refocus-game">
+                  Return to Game
+                </button>
+                <button type="button"
+                        class="cc-btn cc-btn-sm cc-btn-danger"
+                        data-cc-focusable="true"
+                        data-cc-focus-key="games-force-kill"
+                        data-cc-action="force-kill-game">
+                  Force Kill
+                </button>
+              </div>
+            </div>
+          ` : ""}
+
+          <div class="cc-games-launchers-strip">
+            <span class="cc-games-strip-label">Launchers</span>
+            <div class="cc-games-launchers-row">
+              ${detectedLaunchers.length > 0 ? detectedLaunchers.map(
+        (launcher) => `
+                      <button type="button"
+                              class="cc-btn cc-btn-sm ${launcher.running ? "cc-btn-active-green" : ""}"
+                              data-cc-focusable="true"
+                              data-cc-focus-key="games-launcher-${escapeAttr(launcher.id)}"
+                              data-cc-launcher-id="${escapeAttr(launcher.id)}"
+                              data-cc-launcher-name="${escapeAttr(launcher.name)}">
+                        ${launcher.running ? `Return to ${escapeHtml(launcher.name)}` : escapeHtml(launcher.name)}
+                      </button>
+                    `
+      ).join("") : `
+                    <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="games-playnite" data-cc-action="sys-playnite">
+                      ${sys?.playniteRunning ? "Return to Playnite" : "Launch Playnite"}
+                    </button>
+                  `}
+            </div>
+          </div>
+        </section>
+
+        <section class="cc-games-library-section">
+          <div class="cc-games-grid-head">
+            <div class="cc-section-title" style="margin-bottom:0;">Installed &amp; Custom Games (${sortedGames.length})</div>
+            <div class="cc-games-grid-hint">\u2715 Launch \xB7 \u25A1 Cover &amp; Options</div>
+          </div>
+          ${sortedGames.length > 0 ? `
+            <div class="cc-games-grid is-dedicated">
+              ${sortedGames.map((g) => this.renderGameCard(g, "games-tab", false)).join("")}
+            </div>
+            ${sortedGames.length > 6 ? `
+              <div class="cc-games-bottom-bar">
+                <button type="button"
+                        class="cc-btn cc-btn-sm"
+                        data-cc-focusable="true"
+                        data-cc-focus-key="games-scroll-top"
+                        data-cc-action="games-scroll-top">
+                  \u2191 Back to Top
+                </button>
+              </div>
+            ` : ""}
+          ` : `
+            <div class="cc-empty-card">
+              <h3 class="cc-h3">No installed games detected yet</h3>
+              <p class="cc-body-text">
+                Select Add Custom Game above to browse folders for any executable, or press Scan Library to search Steam and Epic installs.
+              </p>
+            </div>
+          `}
+        </section>
+      </div>
+    `;
+    }
+    renderGameManageModal(game) {
+      const safeId = escapeAttr(game.id);
+      const hasCover = this.gameCovers.has(game.id);
+      const isRefreshing = this.gameCoverRefreshingId === game.id;
+      return `
+      <div id="couchcord-game-manage-modal" class="cc-modal-backdrop" role="dialog" aria-label="Game Options">
+        <div class="cc-modal cc-game-manage-modal">
+          <div class="cc-modal-title">${escapeHtml(game.title)}</div>
+          <div class="cc-modal-sub">${escapeHtml(game.store)} \xB7 ${escapeHtml(game.launchUri)}</div>
+          <div class="cc-modal-actions cc-game-manage-actions">
+            <button type="button"
+                    class="cc-btn cc-btn-primary"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="gm-play"
+                    data-cc-action="gm-play">
+              ${game.isRunning ? "Return to Game" : "Play Game"}
+            </button>
+            <button type="button"
+                    class="cc-btn"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="gm-cover"
+                    data-cc-refresh-cover="${safeId}"
+                    data-cc-game-title="${escapeAttr(game.title)}"
+                    ${isRefreshing ? "disabled" : ""}>
+              ${isRefreshing ? "Searching Online..." : hasCover ? "Refresh Cover Art" : "Fetch Cover Art"}
+            </button>
+            ${game.removable ? `<button type="button"
+                           class="cc-btn cc-btn-danger"
+                           data-cc-focusable="true"
+                           data-cc-focus-key="gm-remove"
+                           data-cc-remove-game="${safeId}"
+                           data-cc-game-title="${escapeAttr(game.title)}">
+                     Remove Custom Game
+                   </button>` : ""}
+            <button type="button"
+                    class="cc-btn"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="gm-close"
+                    data-cc-action="gm-close">
+              Close (\u25CB)
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+    }
+    renderCustomGameModal() {
+      const listing = this.customGameListing;
+      const roots = listing?.quickRoots || [];
+      const entries = listing?.entries || [];
+      return `
+      <div id="couchcord-custom-game-modal" class="cc-modal-backdrop" role="dialog" aria-label="Add Custom Game">
+        <div class="cc-modal cc-custom-game-modal">
+          <div class="cc-custom-game-head">
+            <div>
+              <div class="cc-modal-title">Add Custom Game</div>
+              <div class="cc-modal-sub">Browse folders with D-Pad / \u2715 or enter an executable path with the Controller Keyboard</div>
+            </div>
+            <button type="button"
+                    class="cc-btn cc-btn-sm"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="cg-close"
+                    data-cc-action="cg-close">
+              Close (\u25CB)
+            </button>
+          </div>
+
+          <div class="cc-cg-roots-row">
+            ${listing?.parentPath ? `<button type="button"
+                           class="cc-btn cc-btn-sm"
+                           data-cc-focusable="true"
+                           data-cc-focus-key="cg-parent"
+                           data-cc-action="cg-parent">
+                     \u2B06 Up Folder
+                   </button>` : ""}
+            ${roots.slice(0, 7).map(
+        (r, idx) => `
+              <button type="button"
+                      class="cc-channel-pill cc-cg-root-pill ${listing?.currentPath === r.path ? "is-active" : ""}"
+                      data-cc-focusable="true"
+                      data-cc-focus-key="cg-root-${idx}"
+                      data-cc-cg-root="${escapeAttr(r.path)}">
+                \u{1F4C1} ${escapeHtml(r.label)}
+              </button>
+            `
+      ).join("")}
+          </div>
+
+          <div class="cc-cg-path-bar">
+            <span class="cc-cg-path-label">Current Folder:</span>
+            <span class="cc-cg-path-val">${escapeHtml(listing?.currentPath || "Loading drives & folders...")}</span>
+          </div>
+
+          <div class="cc-file-browser-list" data-cc-scroll-key="cg-browser-list">
+            ${this.customGameBrowseLoading ? '<div class="cc-empty-inline">Reading folder contents...</div>' : entries.length > 0 ? entries.map(
+        (entry, idx) => entry.isDir ? `
+                    <button type="button"
+                            class="cc-file-row is-dir"
+                            data-cc-focusable="true"
+                            data-cc-focus-key="cg-entry-${idx}"
+                            data-cc-cg-dir="${escapeAttr(entry.path)}">
+                      <span class="cc-file-icon">\u{1F4C1}</span>
+                      <span class="cc-file-name">${escapeHtml(entry.name)}</span>
+                      <span class="cc-file-tag">Open Folder \u2192</span>
+                    </button>
+                  ` : `
+                    <button type="button"
+                            class="cc-file-row is-exe ${this.customGameExePath === entry.path ? "is-selected" : ""}"
+                            data-cc-focusable="true"
+                            data-cc-focus-key="cg-entry-${idx}"
+                            data-cc-cg-file="${escapeAttr(entry.path)}">
+                      <span class="cc-file-icon">\u{1F3AE}</span>
+                      <span class="cc-file-name">${escapeHtml(entry.name)}</span>
+                      <span class="cc-file-tag is-exe">${this.customGameExePath === entry.path ? "Selected \u2713" : "Pick .exe"}</span>
+                    </button>
+                  `
+      ).join("") : '<div class="cc-empty-inline">No subfolders or launchable executables found here. Choose another drive/folder above or type the path with OSK below.</div>'}
+          </div>
+
+          <div class="cc-cg-inputs-grid">
+            <button type="button"
+                    class="cc-chat-composer cc-cg-input-btn"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="cg-osk-path"
+                    data-cc-action="cg-osk-path">
+              <span class="cc-chat-composer-placeholder">${this.customGameExePath ? escapeHtml(this.customGameExePath) : "Game executable path (.exe / .lnk / .url)..."}</span>
+              <span class="cc-join-pill">\u2715 Type Path</span>
+            </button>
+
+            <button type="button"
+                    class="cc-chat-composer cc-cg-input-btn"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="cg-osk-title"
+                    data-cc-action="cg-osk-title">
+              <span class="cc-chat-composer-placeholder">${this.customGameTitle ? escapeHtml(this.customGameTitle) : "Game Title (optional \u2014 auto-detected for cover lookup)"}</span>
+              <span class="cc-join-pill">\u2715 Edit Title</span>
+            </button>
+          </div>
+
+          ${this.customGameError ? `<div class="cc-cg-error">${escapeHtml(this.customGameError)}</div>` : ""}
+
+          <div class="cc-modal-actions">
+            <button type="button"
+                    class="cc-btn cc-btn-primary"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="cg-submit"
+                    data-cc-action="cg-submit"
+                    ${!this.customGameExePath || this.customGameSubmitting ? "disabled" : ""}>
+              ${this.customGameSubmitting ? "Adding & Fetching Cover Art..." : "\u2713 Add Game & Fetch Cover"}
+            </button>
+            <button type="button"
+                    class="cc-btn"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="cg-cancel"
+                    data-cc-action="cg-close">
+              Cancel (\u25CB)
+            </button>
           </div>
         </div>
       </div>
@@ -7382,11 +9898,11 @@
             <div class="cc-sp-hero-copy">
               <h2 class="cc-sp-hero-title">Sign in to Spotify</h2>
               <p class="cc-sp-hero-sub">
-                Open the Spotify login window once to sign in. Cookies are remembered automatically, and Spotify runs hidden cleanly in the background afterward.
+                Open the Spotify sign-in page directly to log in. Your session cookies are saved automatically, and Spotify runs cleanly in the background afterward.
               </p>
               <div class="cc-sp-standby-actions">
-                <button type="button" class="cc-btn cc-sp-launch-btn" data-cc-focusable="true" data-cc-focus-key="sp-open-classic" data-cc-action="sp-open-classic">
-                  Open Spotify Sign-In Window
+                <button type="button" class="cc-btn cc-sp-launch-btn" data-cc-focusable="true" data-cc-focus-key="sp-open-login" data-cc-action="sp-open-login">
+                  Sign In on Spotify
                 </button>
                 <button type="button" class="cc-btn cc-btn-danger cc-sp-secondary-btn" data-cc-focusable="true" data-cc-focus-key="sp-unload" data-cc-action="sp-unload">
                   Unload Spotify (0 MB)
@@ -7397,8 +9913,8 @@
 
           <div class="cc-sp-standby-features">
             <div class="cc-sp-feature-tile">
-              <div class="cc-sp-feature-title">One-Time Login</div>
-              <div class="cc-sp-feature-sub">Sign in via Classic Spotify once; future launches stay in the Console HUD.</div>
+              <div class="cc-sp-feature-title">Direct Sign-In Page</div>
+              <div class="cc-sp-feature-sub">Opens accounts.spotify.com straight to email &amp; password with Controller Keyboard support.</div>
             </div>
             <div class="cc-sp-feature-tile">
               <div class="cc-sp-feature-title">Automatic Handoff</div>
@@ -7744,28 +10260,6 @@
           </div>
         </section>
 
-        <section class="cc-card cc-games-library-card">
-          <div class="cc-dock-head">
-            <div>
-              <div class="cc-section-title">Installed Games &amp; Switcher (${this.gameLibrary.length})</div>
-              <h2 class="cc-h2">Console Game Library</h2>
-              <div class="cc-sys-sub">Press \u2715 to Launch or Resume \u2022 Press \u25A1 on active games to Close</div>
-            </div>
-            <button type="button"
-                    class="cc-btn cc-btn-sm"
-                    data-cc-focusable="true"
-                    data-cc-focus-key="sys-games-refresh"
-                    data-cc-action="refresh-games">
-              \u21BB Scan
-            </button>
-          </div>
-          ${this.gameLibrary.length > 0 ? `
-            <div class="cc-games-grid" data-cc-scroll-key="sys-games">
-              ${[...this.gameLibrary].sort((a, b) => Number(b.isRunning) - Number(a.isRunning)).map((g) => this.renderGameCard(g, "sys-game", false)).join("")}
-            </div>
-          ` : '<div class="cc-empty-inline" style="margin-top:12px;">No installed Steam or Epic games found yet. Press \u21BB Scan to check again.</div>'}
-        </section>
-
         <section class="cc-card">
           <div class="cc-dock-head">
             <div>
@@ -7850,7 +10344,23 @@
         </section>
 
         <section class="cc-card">
-          <div class="cc-section-title">PC Power Controls</div>
+          <div class="cc-section-title">Couch Shell &amp; PC Power</div>
+          <div class="cc-action-grid is-two" style="margin-bottom:12px;">
+            <button type="button"
+                    class="cc-btn cc-btn-primary"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="sys-exit-desktop"
+                    data-cc-action="exit-to-desktop">
+              \u{1F5A5} Exit to Windows Desktop
+            </button>
+            <button type="button"
+                    class="cc-btn ${this.couchShellMode ? "cc-btn-active-green" : ""}"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="sys-shell-toggle"
+                    data-cc-action="set-toggle-shell-mode">
+              \u{1F6CB} Couch Shell Boot: ${this.couchShellMode ? "On" : "Off"}
+            </button>
+          </div>
           <div class="cc-action-grid is-three" style="margin-bottom:18px;">
             <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="sys-pwr-sleep" data-cc-power="sleep">
               Sleep PC
@@ -8117,7 +10627,7 @@
       const opacityPct = Math.round(this.bgOpacity * 100);
       const ecoLabel = this.ecoSuspendMinutes === 0 ? "OFF" : `${this.ecoSuspendMinutes} MIN`;
       const spUnloadLabel = this.spotifyAutoUnloadMinutes === 0 ? "OFF" : `${this.spotifyAutoUnloadMinutes} MIN`;
-      const updateStatusText = this.updateState === "checking" ? "Checking GitHub for updates..." : this.updateState === "up-to-date" ? "You're up to date." : this.updateState === "available" ? `Version ${this.availableUpdate?.version || ""} is ready.` : this.updateState === "downloading" ? this.updateDownloadPercent === null ? "Downloading update..." : `Downloading update... ${this.updateDownloadPercent}%` : this.updateState === "installing" ? "Installing update and restarting CouchCord..." : this.updateState === "error" ? `Update check failed: ${this.updateError}` : "Check for a newer stable version on GitHub.";
+      const updateStatusText = this.updateState === "checking" ? "Checking GitHub for updates..." : this.updateState === "up-to-date" ? "You're up to date." : this.updateState === "available" ? `Version ${this.availableUpdate?.version || ""} is ready.` : this.updateState === "downloading" ? this.updateDownloadPercent === null ? "Downloading update..." : `Downloading update... ${this.updateDownloadPercent}%` : this.updateState === "installing" ? "Installing update and restarting CouchCord..." : this.updateState === "error" ? `Update check failed: ${this.updateError}` : "Check for a newer stable release on GitHub.";
       const updateActionLabel = this.updateState === "checking" ? "Checking..." : this.updateState === "downloading" || this.updateState === "installing" ? "Updating..." : this.updateState === "available" ? "Review update" : this.updateState === "error" ? "Try again" : "Check for updates";
       const updateActionDisabled = this.updateState === "checking" || this.updateState === "downloading" || this.updateState === "installing";
       const controllers = this.getControllers();
@@ -8128,90 +10638,165 @@
       const disp = sys?.display ?? null;
       const resTier = disp ? disp.width >= 3840 ? "4K UHD" : disp.height >= 1440 ? "1440p QHD" : disp.height >= 1080 ? "1080p FHD" : `${disp.width}\xD7${disp.height}` : "Auto Display";
       const hdrActive = Boolean(disp?.hdrEnabled ?? disp?.hdr);
-      const displayText = disp ? `${resTier} \u2022 ${disp.refreshHz} Hz \u2022 ${hdrActive ? "HDR" : "SDR"}` : "4K / 1080p \u2022 Auto Hz \u2022 SDR";
-      const memText = sys ? `${sys.ramMb} MB \u2022 ${this.ramSaver ? "Eco Guard" : "Standard"}` : `Measuring... \u2022 ${this.ramSaver ? "Eco Guard" : "Standard"}`;
+      const displayText = disp ? `${resTier} \xB7 ${disp.refreshHz} Hz \xB7 ${hdrActive ? "HDR" : "SDR"}` : "4K / 1080p \xB7 Auto Hz";
+      const memText = sys ? `${sys.ramMb} MB \xB7 ${this.ramSaver ? "Eco Guard" : "Standard"}` : `Measuring...`;
+      const activeProf = this.getActiveStudioProfile();
+      const studioModeShort = activeProf?.outputMode === "virtual_x360" ? "Xbox 360" : activeProf?.outputMode === "virtual_ds4" ? "DS4" : "Passthrough";
+      const categories = [
+        {
+          id: "controller",
+          icon: ICONS.gamepad,
+          label: "Controller & Input",
+          meta: `${studioModeShort} \xB7 ${ctrlBatText}`,
+          title: "Controller & Input",
+          subtitle: "Virtual Xbox 360 / DS4 emulation, HidHide device hiding, stick curves, remapping, macros, and per-game auto-profiles."
+        },
+        {
+          id: "display",
+          icon: ICONS.monitor,
+          label: "Display & Shell",
+          meta: `${this.uiScalePct}% Scale \xB7 ${this.couchShellMode ? "Shell On" : "Windowed"}`,
+          title: "Display & Shell",
+          subtitle: "Windows startup shell behavior, TV overscan safe-zone, 10-foot scaling, and overlay translucency."
+        },
+        {
+          id: "audio",
+          icon: ICONS.headphones,
+          label: "Sound & Party Audio",
+          meta: `${sfx.enabled ? "SFX On" : "SFX Off"} \xB7 ${this.audioHijackGuard ? "Audio Shield" : "Standard"}`,
+          title: "Sound & Party Audio",
+          subtitle: "Console navigation SFX, controller headphone hijack guard, smart voice ducking, and Spotify overlay preferences."
+        },
+        {
+          id: "memory",
+          icon: ICONS.cpu,
+          label: "Memory & Eco",
+          meta: memText,
+          title: "Memory & Performance",
+          subtitle: "Keep background memory lean while gaming by trimming WebView2 working set and suspending idle tabs."
+        },
+        {
+          id: "profile",
+          icon: ICONS.user,
+          label: "Profile & Device",
+          meta: snap.selfName || "Discord Player",
+          title: "Profile & Connected Hardware",
+          subtitle: "Signed-in Discord account, connected controller hardware status, and live output display summary."
+        },
+        {
+          id: "system",
+          icon: ICONS.shield,
+          label: "System & Updates",
+          meta: this.availableUpdate ? `v${this.availableUpdate.version} ready` : "v0.3.1 \xB7 Uninstall",
+          title: "System, Updates & Clean Uninstall",
+          subtitle: "Manage CouchCord software updates, DS4Windows profile synchronization, or completely uninstall CouchCord."
+        }
+      ];
+      const currentCat = categories.find((c) => c.id === this.settingsCategory) || categories[0];
       const statusLabels = {
-        online: "ONLINE",
-        idle: "IDLE",
-        dnd: "DO NOT DISTURB",
-        invisible: "INVISIBLE"
+        online: "Online",
+        idle: "Idle",
+        dnd: "Do Not Disturb",
+        invisible: "Invisible"
       };
-      return `
-      <div class="cc-settings-grid">
-        <section class="cc-card cc-console-hero">
-          <div class="cc-hero-profile">
-            <div class="cc-hero-avatar-wrap">
-              <div class="cc-hero-avatar">
-                ${snap.selfAvatarUrl ? `<img src="${escapeAttr(snap.selfAvatarUrl)}" alt="" />` : escapeHtml(snap.selfInitials || "CC")}
-              </div>
-              <span class="cc-status-dot status-${snap.selfStatus}"></span>
-            </div>
-            <div class="cc-hero-profile-text">
-              <span class="cc-hero-kicker">CONSOLE PLAYER \u2022 ${statusLabels[snap.selfStatus]}</span>
-              <div class="cc-hero-name">${escapeHtml(snap.selfName || "Discord Player")}</div>
-            </div>
-          </div>
-
-          <div class="cc-hero-metrics">
-            <div class="cc-hero-pill ${ctrlConnected ? "is-active" : ""}">
-              <span class="cc-hero-pill-icon">${ICONS.gamepad}</span>
-              <div class="cc-hero-pill-body">
-                <span class="cc-hero-pill-label">CONTROLLER</span>
-                <span class="cc-hero-pill-val">${escapeHtml(ctrlName)} \u2022 ${escapeHtml(ctrlBatText)}</span>
-              </div>
-            </div>
-
-            <div class="cc-hero-pill ${hdrActive ? "is-cyan" : ""}">
-              <span class="cc-hero-pill-icon">${ICONS.monitor}</span>
-              <div class="cc-hero-pill-body">
-                <span class="cc-hero-pill-label">LIVE DISPLAY</span>
-                <span class="cc-hero-pill-val">${escapeHtml(displayText)}</span>
-              </div>
-            </div>
-
-            <div class="cc-hero-pill is-active">
-              <span class="cc-hero-pill-icon">${ICONS.cpu}</span>
-              <div class="cc-hero-pill-body">
-                <span class="cc-hero-pill-label">COUCHCORD MEMORY</span>
-                <span class="cc-hero-pill-val" data-cc-hero-ram="true">${escapeHtml(memText)}</span>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <section class="cc-card cc-settings-module">
-          <div class="cc-module-head">
-            <div class="cc-module-icon">${ICONS.monitor}</div>
-            <div class="cc-module-titles">
-              <div class="cc-module-kicker">DISPLAY &amp; SHELL</div>
-              <h3 class="cc-module-title">Startup &amp; Overlay Appearance</h3>
-            </div>
-          </div>
-
-          <div class="cc-setting-row">
-            <div>
-              <div class="cc-sys-title">Start on Windows Boot</div>
-              <div class="cc-sys-sub">Registers silent logon task (\\CouchCordLogon)</div>
+      let detailBodyHtml = "";
+      if (this.settingsCategory === "controller") {
+        detailBodyHtml = renderControllerStudioTab({
+          store: this.controllerStore,
+          driverStatus: this.driverStatus,
+          driverInstallBusy: this.driverInstallBusy,
+          subTab: this.studioSubTab,
+          stickSide: this.studioStickSide,
+          captureSource: this.studioCaptureSource,
+          macroEditId: this.studioMacroEditId,
+          studioSaving: this.studioSaving,
+          nativePad: this.nativePad,
+          gameLibrary: this.gameLibrary,
+          runningApps: this.systemSnap?.apps || [],
+          rumbleTestActive: this.rumbleTestActive
+        });
+      } else if (this.settingsCategory === "display") {
+        detailBodyHtml = `
+        <div class="cc-ps-list">
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Start on Windows Boot</div>
+              <div class="cc-ps-row-sub">Launch CouchCord silently at Windows sign-in</div>
             </div>
             ${this.renderConsoleToggle({
-        isOn: Boolean(sys?.autostartEnabled),
-        focusKey: "set-autostart",
-        action: "set-toggle-autostart",
-        extraAttrs: `data-cc-autostart-next="${sys?.autostartEnabled ? "false" : "true"}"`
-      })}
+          isOn: Boolean(sys?.autostartEnabled),
+          focusKey: "set-autostart",
+          action: "set-toggle-autostart",
+          extraAttrs: `data-cc-autostart-next="${sys?.autostartEnabled ? "false" : "true"}"`
+        })}
           </div>
 
-          <div class="cc-setting-row cc-setting-row-meter"
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Couch Shell Mode (Fullscreen Boot)</div>
+              <div class="cc-ps-row-sub">Boot straight into the TV console overlay while keeping Desktop 1-click away</div>
+            </div>
+            ${this.renderConsoleToggle({
+          isOn: this.couchShellMode,
+          focusKey: "set-couch-shell",
+          action: "set-toggle-shell-mode"
+        })}
+          </div>
+
+          <div class="cc-ps-row cc-ps-row-meter"
+               data-cc-focusable="true"
+               data-cc-focus-key="set-safe-zone-slider"
+               data-cc-setting-slider="safe-zone"
+               title="D-Pad Left / Right adjusts TV overscan margin">
+            <div class="cc-meter-header">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">TV Safe-Zone Margin</div>
+                <div class="cc-ps-row-sub">Inset the overlay inside TV overscan edges (${this.tvSafeZonePct.toFixed(1)}%)</div>
+              </div>
+              <span class="cc-ps-hint">\u25C4 D-Pad \u25BA</span>
+            </div>
+            <div class="cc-meter-bar-row">
+              <button type="button" class="cc-mini-btn" data-cc-action="safe-zone-down" aria-label="Decrease safe zone">\u2212</button>
+              <div class="cc-console-meter" aria-hidden="true">
+                <div class="cc-console-meter-fill" style="width:${Math.round(this.tvSafeZonePct / 6 * 100)}%"></div>
+                <div class="cc-console-meter-ticks"></div>
+              </div>
+              <span class="cc-slider-pill">${this.tvSafeZonePct.toFixed(1)}%</span>
+              <button type="button" class="cc-mini-btn" data-cc-action="safe-zone-up" aria-label="Increase safe zone">+</button>
+            </div>
+          </div>
+
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">10-Foot UI Scale</div>
+              <div class="cc-ps-row-sub">Adjust interface scale for living-room TV viewing distance</div>
+            </div>
+            <div class="cc-sys-row-actions">
+              ${[90, 100, 115, 130].map(
+          (pct) => `
+                <button type="button"
+                        class="cc-btn cc-btn-sm ${this.uiScalePct === pct ? "cc-btn-active-green" : ""}"
+                        data-cc-focusable="true"
+                        data-cc-focus-key="set-scale-${pct}"
+                        data-cc-oobe-scale="${pct}">
+                  ${pct}%
+                </button>
+              `
+        ).join("")}
+            </div>
+          </div>
+
+          <div class="cc-ps-row cc-ps-row-meter"
                data-cc-focusable="true"
                data-cc-focus-key="set-opacity-slider"
                data-cc-setting-slider="bg-opacity"
                title="D-Pad Left / Right adjusts transparency">
             <div class="cc-meter-header">
-              <div>
-                <div class="cc-sys-title">Background Transparency</div>
-                <div class="cc-sys-sub">Lower % reveals more of your game behind CouchCord</div>
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Background Transparency</div>
+                <div class="cc-ps-row-sub">Lower percentage reveals more of your running game behind the overlay</div>
               </div>
-              <span class="cc-dpad-hint">\u25C4 D-Pad \u25BA</span>
+              <span class="cc-ps-hint">\u25C4 D-Pad \u25BA</span>
             </div>
             <div class="cc-meter-bar-row">
               <button type="button" class="cc-mini-btn" data-cc-action="opacity-down" aria-label="Decrease transparency">\u2212</button>
@@ -8224,174 +10809,88 @@
             </div>
           </div>
 
-          <div class="cc-setting-row">
-            <div>
-              <div class="cc-sys-title">Controller Navigation SFX</div>
-              <div class="cc-sys-sub">Play subtle console UI sounds on D-pad and actions</div>
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Auto-Open Controller Keyboard</div>
+              <div class="cc-ps-row-sub">Show transparent on-screen keyboard on text inputs when navigating by controller</div>
             </div>
             ${this.renderConsoleToggle({
-        isOn: sfx.enabled,
-        focusKey: "set-sfx",
-        action: "toggle-sfx"
-      })}
-          </div>
-        </section>
-
-        <section class="cc-card cc-settings-module">
-          <div class="cc-module-head">
-            <div class="cc-module-icon">${ICONS.cpu}</div>
-            <div class="cc-module-titles">
-              <div class="cc-module-kicker">MEMORY &amp; ECO ENGINE</div>
-              <h3 class="cc-module-title">RAM &amp; Performance Optimization</h3>
-            </div>
+          isOn: this.autoOsk,
+          focusKey: "set-auto-osk",
+          action: "set-toggle-auto-osk"
+        })}
           </div>
 
-          <div class="cc-setting-row">
-            <div>
-              <div class="cc-sys-title">Live Memory Footprint</div>
-              <div class="cc-sys-sub">CouchCord + WebView2 total working set</div>
-            </div>
-            <div class="cc-sys-row-actions">
-              <span class="cc-badge-pill is-good" data-cc-ram-pill="true">${sys ? `${sys.ramMb} MB` : "Measuring..."}</span>
-              <button type="button" class="cc-btn cc-btn-sm cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="set-trim-now" data-cc-action="set-trim-ram">
-                Trim Now
-              </button>
-            </div>
-          </div>
-
-          <div class="cc-setting-row">
-            <div>
-              <div class="cc-sys-title">Auto RAM Saver</div>
-              <div class="cc-sys-sub">Trim working set automatically when hidden or in Voice PiP</div>
-            </div>
-            ${this.renderConsoleToggle({
-        isOn: this.ramSaver,
-        focusKey: "set-ram-saver",
-        action: "set-toggle-ramsaver"
-      })}
-          </div>
-
-          <div class="cc-setting-row">
-            <div>
-              <div class="cc-sys-title">Idle WebView2 Eco-Suspend</div>
-              <div class="cc-sys-sub">Deep-sleep renderer after idle hide (when not in voice)</div>
-            </div>
-            <button type="button"
-                    class="cc-btn cc-console-cycle-btn ${this.ecoSuspendMinutes > 0 ? "is-active" : ""}"
-                    data-cc-focusable="true"
-                    data-cc-focus-key="set-eco-suspend"
-                    data-cc-action="set-cycle-ecosuspend">
-              <span class="cc-cycle-dot"></span>
-              <span>${ecoLabel}</span>
-            </button>
-          </div>
-        </section>
-
-        <section class="cc-card cc-settings-module">
-          <div class="cc-module-head">
-            <div class="cc-module-icon">${ICONS.gamepad}</div>
-            <div class="cc-module-titles">
-              <div class="cc-module-kicker">DUALSENSE &amp; INPUT</div>
-              <h3 class="cc-module-title">Controller &amp; DS4Windows Integration</h3>
-            </div>
-          </div>
-
-          <div class="cc-setting-row">
-            <div>
-              <div class="cc-sys-title">DS4Windows Game Isolation</div>
-              <div class="cc-sys-sub">Cuts analog sticks/triggers from game when HUD opens</div>
-            </div>
-            <span class="cc-badge-pill ${sys?.ds4Synced ? "is-good" : ""}">
-              ${sys?.ds4Synced ? "Active & Synced" : "Standby"}
-            </span>
-          </div>
-
-          <div class="cc-setting-row">
-            <div>
-              <div class="cc-sys-title">Re-sync DS4Windows Profiles</div>
-              <div class="cc-sys-sub">Rebuilds CouchCord.xml and Auto Profiles.xml bindings</div>
-            </div>
-            <button type="button" class="cc-btn cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="set-resync-ds4" data-cc-action="set-resync-ds4">
-              Re-sync
-            </button>
-          </div>
-
-          <div class="cc-setting-row">
-            <div>
-              <div class="cc-sys-title">Auto-Open Controller Keyboard</div>
-              <div class="cc-sys-sub">Show transparent OSK on text inputs when using controller</div>
-            </div>
-            ${this.renderConsoleToggle({
-        isOn: this.autoOsk,
-        focusKey: "set-auto-osk",
-        action: "set-toggle-auto-osk"
-      })}
-          </div>
-
-          <div class="cc-setting-row">
-            <div>
-              <div class="cc-sys-title">Console Quick Guide</div>
-              <div class="cc-sys-sub">Controller shortcuts (PS+\u25B3, L3+R3, PS+\u25A1) and setup readiness</div>
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Console Setup &amp; Calibration Wizard</div>
+              <div class="cc-ps-row-sub">Run the 5-step controller, TV safe-zone, HDMI audio &amp; gyro setup guide</div>
             </div>
             <button type="button"
                     class="cc-btn cc-btn-primary"
                     data-cc-focusable="true"
                     data-cc-focus-key="set-open-guide"
                     data-cc-action="open-guide">
-              Controller Guide (\u24D8)
+              Open Setup Guide
             </button>
           </div>
-        </section>
-
-        <section class="cc-card cc-settings-module">
-          <div class="cc-module-head">
-            <div class="cc-module-icon">${ICONS.headphones}</div>
-            <div class="cc-module-titles">
-              <div class="cc-module-kicker">PARTY &amp; AUDIO SHIELD</div>
-              <h3 class="cc-module-title">Discord Audio &amp; App Shortcuts</h3>
-            </div>
-          </div>
-
-          <div class="cc-setting-row">
-            <div>
-              <div class="cc-sys-title">Prevent Controller Audio Hijack</div>
-              <div class="cc-sys-sub">Restore pinned TV audio if a controller headphone jack steals output</div>
+        </div>
+      `;
+      } else if (this.settingsCategory === "audio") {
+        detailBodyHtml = `
+        <div class="cc-ps-list">
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Controller Navigation SFX</div>
+              <div class="cc-ps-row-sub">Play subtle console UI tones on D-pad movement, selections, and tab changes</div>
             </div>
             ${this.renderConsoleToggle({
-        isOn: this.audioHijackGuard,
-        focusKey: "set-audio-hijack-guard",
-        action: "set-audio-hijack-guard"
-      })}
+          isOn: sfx.enabled,
+          focusKey: "set-sfx",
+          action: "toggle-sfx"
+        })}
           </div>
 
-          <div class="cc-setting-row">
-            <div>
-              <div class="cc-sys-title">Voice PiP Perf Strip</div>
-              <div class="cc-sys-sub">Show compact CPU, GPU, temp, RAM &amp; battery footer inside Voice PiP</div>
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Prevent Controller Audio Hijack</div>
+              <div class="cc-ps-row-sub">Restore your pinned TV or headset audio if a DualSense jack steals Windows default output</div>
             </div>
             ${this.renderConsoleToggle({
-        isOn: this.pipPerfOverlay,
-        focusKey: "set-pip-perf",
-        action: "set-toggle-pip-perf"
-      })}
+          isOn: this.audioHijackGuard,
+          focusKey: "set-audio-hijack-guard",
+          action: "set-audio-hijack-guard"
+        })}
           </div>
 
-          <div class="cc-setting-row">
-            <div>
-              <div class="cc-sys-title">Smart Voice Auto-Ducking (-28%)</div>
-              <div class="cc-sys-sub">Gently lowers other apps when teammates speak in voice chat</div>
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Voice PiP Perf Strip</div>
+              <div class="cc-ps-row-sub">Show compact CPU, GPU, temperature, RAM &amp; battery footer inside Voice PiP</div>
             </div>
             ${this.renderConsoleToggle({
-        isOn: this.voiceDucking,
-        focusKey: "set-voice-ducking",
-        action: "set-toggle-voice-ducking"
-      })}
+          isOn: this.pipPerfOverlay,
+          focusKey: "set-pip-perf",
+          action: "set-toggle-pip-perf"
+        })}
           </div>
 
-          <div class="cc-setting-row">
-            <div>
-              <div class="cc-sys-title">Voice Mic &amp; Output Quick State</div>
-              <div class="cc-sys-sub">Signed in as ${escapeHtml(snap.selfName || "Discord User")}</div>
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Smart Voice Auto-Ducking (-28%)</div>
+              <div class="cc-ps-row-sub">Gently lowers other desktop audio when party members speak in voice chat</div>
+            </div>
+            ${this.renderConsoleToggle({
+          isOn: this.voiceDucking,
+          focusKey: "set-voice-ducking",
+          action: "set-toggle-voice-ducking"
+        })}
+          </div>
+
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Voice Mic &amp; Output Quick State</div>
+              <div class="cc-ps-row-sub">Signed in as ${escapeHtml(snap.selfName || "Discord User")}</div>
             </div>
             <div class="cc-sys-row-actions">
               <button type="button" class="cc-btn cc-btn-sm ${snap.selfMuted ? "cc-btn-danger" : ""}" data-cc-focusable="true" data-cc-focus-key="set-mic-mute" data-cc-action="toggle-mute">
@@ -8403,32 +10902,22 @@
             </div>
           </div>
 
-          <div class="cc-setting-row">
-            <div>
-              <div class="cc-sys-title">Discord User Settings</div>
-              <div class="cc-sys-sub">Opens full Discord settings (Audio, Keybinds, Appearance)</div>
-            </div>
-            <button type="button" class="cc-btn cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="set-discord-settings" data-cc-action="open-discord-settings">
-              Open Discord Settings
-            </button>
-          </div>
-
-          <div class="cc-setting-row">
-            <div>
-              <div class="cc-sys-title">Top-Right Song Change Overlay</div>
-              <div class="cc-sys-sub">Shows album cover &amp; title in top-right when Spotify changes songs</div>
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Top-Right Song Change Overlay</div>
+              <div class="cc-ps-row-sub">Show album art and track title briefly when Spotify switches songs</div>
             </div>
             ${this.renderConsoleToggle({
-        isOn: this.spotifyNowPlayingToast,
-        focusKey: "set-sp-toast",
-        action: "set-sp-toast"
-      })}
+          isOn: this.spotifyNowPlayingToast,
+          focusKey: "set-sp-toast",
+          action: "set-sp-toast"
+        })}
           </div>
 
-          <div class="cc-setting-row">
-            <div>
-              <div class="cc-sys-title">Auto-Unload Paused Spotify</div>
-              <div class="cc-sys-sub">Automatically closes Spotify WebView after idle pause to free RAM</div>
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Auto-Unload Paused Spotify</div>
+              <div class="cc-ps-row-sub">Automatically closes the Spotify WebView after idle pause to reclaim memory</div>
             </div>
             <div class="cc-sys-row-actions">
               <button type="button"
@@ -8443,10 +10932,131 @@
             </div>
           </div>
 
-          <div class="cc-setting-row">
-            <div>
-              <div class="cc-sys-title">CouchCord Updates</div>
-              <div class="cc-sys-sub">${escapeHtml(updateStatusText)}</div>
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Discord User Settings</div>
+              <div class="cc-ps-row-sub">Open native Discord settings for mic devices, keybinds, and account preferences</div>
+            </div>
+            <button type="button" class="cc-btn cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="set-discord-settings" data-cc-action="open-discord-settings">
+              Open Discord Settings
+            </button>
+          </div>
+        </div>
+      `;
+      } else if (this.settingsCategory === "memory") {
+        detailBodyHtml = `
+        <div class="cc-ps-list">
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Live Memory Footprint</div>
+              <div class="cc-ps-row-sub">Combined CouchCord native + WebView2 working set</div>
+            </div>
+            <div class="cc-sys-row-actions">
+              <span class="cc-ps-value-mono" data-cc-ram-pill="true">${sys ? `${sys.ramMb} MB` : "Measuring..."}</span>
+              <button type="button" class="cc-btn cc-btn-sm cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="set-trim-now" data-cc-action="set-trim-ram">
+                Trim Now
+              </button>
+            </div>
+          </div>
+
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Auto RAM Saver</div>
+              <div class="cc-ps-row-sub">Trim working set automatically when hidden to tray or in Voice PiP</div>
+            </div>
+            ${this.renderConsoleToggle({
+          isOn: this.ramSaver,
+          focusKey: "set-ram-saver",
+          action: "set-toggle-ramsaver"
+        })}
+          </div>
+
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Idle WebView2 Eco-Suspend</div>
+              <div class="cc-ps-row-sub">Deep-sleep renderer after idle hide while not in voice chat</div>
+            </div>
+            <button type="button"
+                    class="cc-btn cc-console-cycle-btn ${this.ecoSuspendMinutes > 0 ? "is-active" : ""}"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="set-eco-suspend"
+                    data-cc-action="set-cycle-ecosuspend">
+              <span class="cc-cycle-dot"></span>
+              <span>${ecoLabel}</span>
+            </button>
+          </div>
+        </div>
+      `;
+      } else if (this.settingsCategory === "profile") {
+        detailBodyHtml = `
+        <div class="cc-ps-profile-summary">
+          <div class="cc-hero-avatar-wrap">
+            <div class="cc-hero-avatar">
+              ${snap.selfAvatarUrl ? `<img src="${escapeAttr(snap.selfAvatarUrl)}" alt="" />` : escapeHtml(snap.selfInitials || "CC")}
+            </div>
+            <span class="cc-status-dot status-${snap.selfStatus}"></span>
+          </div>
+          <div class="cc-ps-profile-meta">
+            <div class="cc-ps-profile-name">${escapeHtml(snap.selfName || "Discord Player")}</div>
+            <div class="cc-ps-profile-sub">
+              <span>${statusLabels[snap.selfStatus]}</span>
+              <span aria-hidden="true">\xB7</span>
+              <span>Discord Desktop Session</span>
+            </div>
+          </div>
+          <button type="button" class="cc-btn cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="set-profile-discord" data-cc-action="open-discord-settings">
+            Discord Account
+          </button>
+        </div>
+
+        <div class="cc-ps-list">
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Primary Controller</div>
+              <div class="cc-ps-row-sub">${escapeHtml(ctrlName)}</div>
+            </div>
+            <div class="cc-ps-row-value">${escapeHtml(ctrlBatText)}</div>
+          </div>
+
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Active Output Display</div>
+              <div class="cc-ps-row-sub">Detected Windows desktop display configuration</div>
+            </div>
+            <div class="cc-ps-row-value">${escapeHtml(displayText)}</div>
+          </div>
+
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Gyro Air Mouse Calibration</div>
+              <div class="cc-ps-row-sub">${this.gyroSensitivity.toFixed(1)}x Sensitivity \xB7 ${this.gyroInvertY ? "Y Inverted" : "Standard Y"}</div>
+            </div>
+            <div class="cc-sys-row-actions">
+              <button type="button"
+                      class="cc-btn cc-btn-sm cc-btn-primary"
+                      data-cc-focusable="true"
+                      data-cc-focus-key="set-open-gyro"
+                      data-cc-action="open-gyro-calibration">
+                Calibrate Gyro
+              </button>
+              <button type="button"
+                      class="cc-btn cc-btn-sm"
+                      data-cc-focusable="true"
+                      data-cc-focus-key="set-test-air-mouse"
+                      data-cc-action="toggle-air-mouse">
+                Air Mouse
+              </button>
+            </div>
+          </div>
+        </div>
+      `;
+      } else {
+        detailBodyHtml = `
+        <div class="cc-ps-list">
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">CouchCord Updates</div>
+              <div class="cc-ps-row-sub">${escapeHtml(updateStatusText)}</div>
             </div>
             <button type="button"
                     class="cc-btn cc-btn-primary"
@@ -8458,16 +11068,74 @@
             </button>
           </div>
 
-          <div class="cc-setting-row">
-            <div>
-              <div class="cc-sys-title">Don't Ask Automatically</div>
-              <div class="cc-sys-sub">Stop update prompts when Settings opens. You can still check manually.</div>
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Don't Check Automatically on Open</div>
+              <div class="cc-ps-row-sub">Suppress automatic update prompts when opening Settings; manual checks remain available</div>
             </div>
             ${this.renderConsoleToggle({
-        isOn: this.disableUpdatePrompts,
-        focusKey: "set-update-opt-out",
-        action: "toggle-update-prompts"
-      })}
+          isOn: this.disableUpdatePrompts,
+          focusKey: "set-update-opt-out",
+          action: "toggle-update-prompts"
+        })}
+          </div>
+
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Re-sync Legacy DS4Windows Profiles</div>
+              <div class="cc-ps-row-sub">Regenerate CouchCord.xml and Auto Profiles.xml bindings if using external DS4Windows (${sys?.ds4Synced ? "Synced" : "Native Only"})</div>
+            </div>
+            <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="set-resync-ds4" data-cc-action="set-resync-ds4">
+              Re-sync
+            </button>
+          </div>
+
+          <div class="cc-ps-row is-danger">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Uninstall CouchCord Completely</div>
+              <div class="cc-ps-row-sub">Remove CouchCord app, profiles, WebView cache, startup task, HidHide cloaks, and optionally ViGEmBus/HidHide drivers</div>
+            </div>
+            <button type="button"
+                    class="cc-btn cc-btn-danger"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="set-uninstall-complete"
+                    data-cc-action="open-uninstall-modal">
+              Uninstall Completely...
+            </button>
+          </div>
+        </div>
+      `;
+      }
+      return `
+      <div class="cc-settings-shell">
+        <aside class="cc-settings-sidebar" data-cc-scroll-key="settings-sidebar" aria-label="Settings Categories">
+          <div class="cc-settings-sidebar-title">Settings</div>
+          <nav class="cc-settings-cat-list">
+            ${categories.map(
+        (cat) => `
+              <button type="button"
+                      class="cc-settings-cat-btn ${this.settingsCategory === cat.id ? "is-active" : ""}"
+                      data-cc-focusable="true"
+                      data-cc-focus-key="set-cat-${cat.id}"
+                      data-cc-settings-cat="${cat.id}">
+                <span class="cc-settings-cat-icon">${cat.icon}</span>
+                <span class="cc-settings-cat-text">
+                  <strong>${escapeHtml(cat.label)}</strong>
+                  <span>${escapeHtml(cat.meta)}</span>
+                </span>
+              </button>
+            `
+      ).join("")}
+          </nav>
+        </aside>
+
+        <section class="cc-settings-detail" data-cc-scroll-key="settings-detail">
+          <header class="cc-settings-detail-head">
+            <h2 class="cc-settings-detail-title">${escapeHtml(currentCat.title)}</h2>
+            <p class="cc-settings-detail-sub">${escapeHtml(currentCat.subtitle)}</p>
+          </header>
+          <div class="cc-settings-detail-body">
+            ${detailBodyHtml}
           </div>
         </section>
       </div>
@@ -8693,48 +11361,326 @@
     `;
     }
     renderGuideModal() {
-      const ctrlReady = this.gamepadStatus.connected || this.getControllers().length > 0;
-      const ds4Ready = Boolean(this.systemSnap?.ds4Synced);
-      const tvAudioReady = Boolean(this.systemSnap?.preferredAudioOutputId ?? this.preferredAudioOutputId);
-      const autoBootReady = Boolean(this.systemSnap?.autostartEnabled);
-      return `
-      <div id="couchcord-guide-modal" class="cc-modal-backdrop" role="dialog" aria-label="CouchCord Console Quick Guide">
-        <div class="cc-modal cc-guide-modal">
-          <div class="cc-modal-title">CouchCord Console Quick Guide</div>
-          <div class="cc-modal-sub">Zero-keyboard living-room controls and setup readiness</div>
-
-          <div class="cc-guide-grid">
-            <div class="cc-guide-tile">
-              <div class="cc-guide-tile-head"><span class="cc-bumper">PS + \u25B3</span> Toggle Console HUD</div>
-              <div class="cc-guide-tile-sub">Summon or hide CouchCord anytime over fullscreen games and launchers.</div>
+      const sys = this.systemSnap;
+      const ctrlReady = this.gamepadStatus.connected || this.getControllers().length > 0 || Boolean(this.nativePad?.connected);
+      const ds4Ready = Boolean(sys?.ds4Synced);
+      const tvAudioReady = Boolean(sys?.preferredAudioOutputId ?? this.preferredAudioOutputId);
+      const autoBootReady = Boolean(sys?.autostartEnabled);
+      const disp = sys?.display ?? null;
+      const outputs = (sys?.audioOutputs || []).slice(0, 4);
+      const prefOutId = sys?.preferredAudioOutputId ?? this.preferredAudioOutputId;
+      const steps = ["1 Controller", "2 TV & Scale", "3 Audio", "4 Gyro", "5 Accounts"];
+      const stepTitles = [
+        "Controller & Global Chords",
+        "TV Safe-Zone & 10-Foot Scale",
+        "HDMI / Headset Audio Pinning",
+        "Gyro Air Mouse Calibration",
+        "Accounts & Couch Shell"
+      ];
+      const padButtons = [
+        [0, "\u2715 / A"],
+        [1, "\u25CB / B"],
+        [2, "\u25A1 / X"],
+        [3, "\u25B3 / Y"],
+        [4, "L1 / LB"],
+        [5, "R1 / RB"],
+        [6, "L2 / LT"],
+        [7, "R2 / RT"],
+        [12, "\u25B2"],
+        [13, "\u25BC"],
+        [14, "\u25C0"],
+        [15, "\u25B6"],
+        [10, "L3"],
+        [11, "R3"],
+        [16, "PS / Guide"]
+      ];
+      let stepBody = "";
+      if (this.oobeStep === 0) {
+        const pad = this.nativePad;
+        const metaText = pad?.connected ? `${pad.name || pad.kind} \u2022 ${pad.transport}${typeof pad.batteryPercent === "number" ? ` \u2022 ${pad.charging ? "\u26A1 " : "\u{1F50B} "}${pad.batteryPercent}%` : ""}` : ctrlReady ? `${this.gamepadStatus.name || this.getControllers()[0]?.name || "Controller Connected"}` : "Press any button on DualSense, DualShock 4, or Xbox pad";
+        stepBody = `
+        <div class="cc-oobe-panel">
+          <div class="cc-oobe-pad-head">
+            <span class="cc-badge-pill ${ctrlReady ? "is-good" : "is-warn"}" data-cc-pad-meta="true">${escapeHtml(metaText)}</span>
+            <span class="cc-badge-pill ${ds4Ready ? "is-good" : ""}">${ds4Ready ? "\u2713 DS4Windows Synced" : "\u2713 Native HID/XInput Active"}</span>
+          </div>
+          <div class="cc-oobe-pad-grid">
+            ${padButtons.map(
+          ([bit, label]) => `
+              <span class="cc-oobe-btn-chip" data-cc-pad-btn="${bit}">${label}</span>
+            `
+        ).join("")}
+          </div>
+          <div class="cc-oobe-sticks-row">
+            <span class="cc-oobe-btn-chip" data-cc-pad-stick="left">L (0.00, 0.00)</span>
+            <span class="cc-oobe-btn-chip" data-cc-pad-stick="right">R (0.00, 0.00)</span>
+            <span class="cc-oobe-btn-chip" data-cc-pad-triggers="true">L2 0% \u2022 R2 0%</span>
+          </div>
+        </div>
+        <div class="cc-guide-grid" style="margin-top:12px;">
+          <div class="cc-guide-tile">
+            <div class="cc-guide-tile-head"><span class="cc-bumper">PS + \u25B3</span> or Hold PS</div>
+            <div class="cc-guide-tile-sub">Toggle Console HUD anytime over fullscreen games and launchers.</div>
+          </div>
+          <div class="cc-guide-tile">
+            <div class="cc-guide-tile-head"><span class="cc-bumper">PS + \u25A1</span> System OSK</div>
+            <div class="cc-guide-tile-sub">Open the controller keyboard inside Discord or any Windows app.</div>
+          </div>
+          <div class="cc-guide-tile">
+            <div class="cc-guide-tile-head"><span class="cc-bumper">PS + L1 + R1</span> Air Mouse</div>
+            <div class="cc-guide-tile-sub">Control Windows cursor with DualSense Gyro or Right Stick (\u25CB exits).</div>
+          </div>
+          <div class="cc-guide-tile">
+            <div class="cc-guide-tile-head"><span class="cc-bumper">L3 + R3</span> Voice PiP \u2022 <span class="cc-bumper">L1 / R1</span> Tabs</div>
+            <div class="cc-guide-tile-sub">Collapse into compact Voice PiP during games or switch HUD tabs.</div>
+          </div>
+        </div>
+      `;
+      } else if (this.oobeStep === 1) {
+        stepBody = `
+        <div class="cc-oobe-panel">
+          <div class="cc-oobe-pad-head">
+            <span class="cc-badge-pill is-good">${disp ? `${disp.width}\xD7${disp.height} @ ${disp.refreshHz} Hz` : "1080p / 4K Auto Display"}</span>
+            <span class="cc-badge-pill">Safe Zone: ${this.tvSafeZonePct.toFixed(1)}% \u2022 Scale: ${this.uiScalePct}%</span>
+          </div>
+          <div class="cc-setting-row">
+            <div>
+              <div class="cc-sys-title">TV Overscan Safe-Zone Margin</div>
+              <div class="cc-sys-sub">Match the glowing corner brackets cleanly inside your TV borders</div>
             </div>
-            <div class="cc-guide-tile">
-              <div class="cc-guide-tile-head"><span class="cc-bumper">L3 + R3</span> Compact Voice PiP</div>
-              <div class="cc-guide-tile-sub">Collapse to the minimal top-left speaking roster while in voice, or hide to tray.</div>
-            </div>
-            <div class="cc-guide-tile">
-              <div class="cc-guide-tile-head"><span class="cc-bumper">PS + \u25A1</span> System Keyboard (OSK)</div>
-              <div class="cc-guide-tile-sub">Open the transparent controller keyboard in Discord or any Windows game/app.</div>
-            </div>
-            <div class="cc-guide-tile">
-              <div class="cc-guide-tile-head"><span class="cc-bumper">L1 / R1</span> Tabs \u2022 <span class="cc-bumper">OPTIONS</span> Classic</div>
-              <div class="cc-guide-tile-sub">Switch HUD tabs with bumpers or jump to full controller-navigable Discord UI.</div>
+            <div class="cc-meter-bar-row">
+              <button type="button" class="cc-mini-btn" data-cc-focusable="true" data-cc-focus-key="oobe-safe-down" data-cc-action="safe-zone-down">\u2212</button>
+              <span class="cc-slider-pill">${this.tvSafeZonePct.toFixed(1)}%</span>
+              <button type="button" class="cc-mini-btn" data-cc-focusable="true" data-cc-focus-key="oobe-safe-up" data-cc-action="safe-zone-up">+</button>
             </div>
           </div>
-
-          <div class="cc-guide-readiness">
-            <span class="cc-badge-pill ${ctrlReady ? "is-good" : ""}">${ctrlReady ? "\u2713 Controller Ready" : "\u25CB Controller Standby"}</span>
-            <span class="cc-badge-pill ${ds4Ready ? "is-good" : ""}">${ds4Ready ? "\u2713 DS4Windows Synced" : "\u25CB DS4Windows Standby"}</span>
-            <span class="cc-badge-pill ${tvAudioReady ? "is-good" : ""}">${tvAudioReady ? "\u2713 TV Audio Pinned" : "\u25CB Pin TV in System"}</span>
-            <span class="cc-badge-pill ${autoBootReady ? "is-good" : ""}">${autoBootReady ? "\u2713 Auto-Boot On" : "\u25CB Auto-Boot Off"}</span>
+          <div class="cc-setting-row">
+            <div>
+              <div class="cc-sys-title">10-Foot UI Text &amp; Card Scale</div>
+              <div class="cc-sys-sub">Enlarge text and touch targets for couch distance on 4K TVs</div>
+            </div>
+            <div class="cc-sys-row-actions">
+              ${[90, 100, 115, 130].map(
+          (pct) => `
+                <button type="button"
+                        class="cc-btn cc-btn-sm ${this.uiScalePct === pct ? "cc-btn-active-green" : ""}"
+                        data-cc-focusable="true"
+                        data-cc-focus-key="oobe-scale-${pct}"
+                        data-cc-oobe-scale="${pct}">
+                  ${pct}%
+                </button>
+              `
+        ).join("")}
+            </div>
           </div>
-
-          <div class="cc-modal-actions">
-            <button type="button" class="cc-btn cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="guide-close" data-cc-guide-close="true">
-              Got It (\u2715)
+        </div>
+      `;
+      } else if (this.oobeStep === 2) {
+        stepBody = `
+        <div class="cc-oobe-panel">
+          <div class="cc-oobe-pad-head">
+            <span class="cc-badge-pill ${tvAudioReady ? "is-good" : "is-warn"}">${tvAudioReady ? "\u2713 Preferred TV Audio Pinned" : "Select your TV / Headset Speaker"}</span>
+            <button type="button"
+                    class="cc-btn cc-btn-sm cc-btn-primary"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="oobe-audio-chime"
+                    data-cc-action="oobe-audio-chime">
+              \u{1F50A} Test Chime
             </button>
-            <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="guide-go-system" data-cc-guide-system="true">
-              Open System Setup
+          </div>
+          <div class="cc-oobe-audio-list">
+            ${outputs.length > 0 ? outputs.map((dev, idx) => {
+          const isPinned = Boolean(prefOutId && prefOutId === dev.id);
+          return `
+                  <div class="cc-audio-row-wrap">
+                    <button type="button"
+                            class="cc-sys-row ${dev.isDefault ? "is-active" : ""}"
+                            data-cc-focusable="true"
+                            data-cc-focus-key="oobe-out-${idx}"
+                            data-cc-audio-id="${escapeAttr(dev.id)}"
+                            data-cc-audio-name="${escapeAttr(dev.name)}">
+                      <div class="cc-sys-meta cc-text-left">
+                        <div class="cc-sys-title">\u{1F50A} ${escapeHtml(dev.name)}</div>
+                        <div class="cc-sys-sub">${dev.isDefault ? "Active Windows Default" : "Click to set active output"}</div>
+                      </div>
+                      <span class="cc-badge-pill ${dev.isDefault ? "is-good" : ""}">${dev.isDefault ? "Active" : "Use"}</span>
+                    </button>
+                    <button type="button"
+                            class="cc-btn cc-btn-sm cc-pin-audio-btn ${isPinned ? "cc-btn-active-green" : ""}"
+                            data-cc-focusable="true"
+                            data-cc-focus-key="oobe-out-pin-${idx}"
+                            data-cc-pin-audio="output"
+                            data-cc-pin-audio-id="${escapeAttr(dev.id)}"
+                            data-cc-pin-audio-name="${escapeAttr(dev.name)}"
+                            data-cc-pin-active="${isPinned ? "true" : "false"}">
+                      ${isPinned ? "\u2605 Pinned" : "\u2605 Pin TV"}
+                    </button>
+                  </div>
+                `;
+        }).join("") : '<div class="cc-empty-inline">Scanning audio playback outputs...</div>'}
+          </div>
+          <div class="cc-setting-row" style="margin-top:10px;">
+            <div>
+              <div class="cc-sys-title">Controller Audio Hijack Guard</div>
+              <div class="cc-sys-sub">Automatically restores TV audio if DualSense speaker/jack steals default output</div>
+            </div>
+            ${this.renderConsoleToggle({
+          isOn: this.audioHijackGuard,
+          focusKey: "oobe-hijack-guard",
+          action: "set-audio-hijack-guard"
+        })}
+          </div>
+        </div>
+      `;
+      } else if (this.oobeStep === 3) {
+        const pad = this.nativePad;
+        const gyroLine = pad?.hasGyro ? `Gyro IMU: X ${pad.gyroX} \u2022 Y ${pad.gyroY} \u2022 Z ${pad.gyroZ}` : pad?.connected ? "XInput Pad: Right-Stick Precision Air Mouse Active" : "Waiting for controller IMU telemetry...";
+        stepBody = `
+        <div class="cc-oobe-panel">
+          <div class="cc-oobe-pad-head">
+            <span class="cc-badge-pill is-good" data-cc-pad-gyro="true">${escapeHtml(gyroLine)}</span>
+            <span class="cc-badge-pill">Zero Bias: (${this.gyroBias.x}, ${this.gyroBias.y}, ${this.gyroBias.z})</span>
+          </div>
+          <div class="cc-setting-row">
+            <div>
+              <div class="cc-sys-title">Rest-State Drift Calibration</div>
+              <div class="cc-sys-sub">${escapeHtml(this.gyroStatusMsg || "Set controller flat on a table or lap and hold still before calibrating.")}</div>
+            </div>
+            <div class="cc-sys-row-actions">
+              <button type="button"
+                      class="cc-btn cc-btn-primary"
+                      data-cc-focusable="true"
+                      data-cc-focus-key="oobe-gyro-calibrate"
+                      data-cc-action="oobe-gyro-calibrate"
+                      ${this.gyroCalibrating ? "disabled" : ""}>
+                ${this.gyroCalibrating ? "Calibrating..." : "Calibrate Zero"}
+              </button>
+              <button type="button"
+                      class="cc-btn"
+                      data-cc-focusable="true"
+                      data-cc-focus-key="oobe-gyro-test"
+                      data-cc-action="toggle-air-mouse">
+                \u{1F5B1}\uFE0F Test Air Mouse
+              </button>
+            </div>
+          </div>
+          <div class="cc-setting-row">
+            <div>
+              <div class="cc-sys-title">Gyro Sensitivity</div>
+              <div class="cc-sys-sub">Controls pointer travel speed during Air Mouse</div>
+            </div>
+            <div class="cc-meter-bar-row">
+              <button type="button" class="cc-mini-btn" data-cc-focusable="true" data-cc-focus-key="oobe-gyro-sens-down" data-cc-action="oobe-gyro-sens-down">\u2212</button>
+              <span class="cc-slider-pill">${this.gyroSensitivity.toFixed(1)}x</span>
+              <button type="button" class="cc-mini-btn" data-cc-focusable="true" data-cc-focus-key="oobe-gyro-sens-up" data-cc-action="oobe-gyro-sens-up">+</button>
+            </div>
+          </div>
+          <div class="cc-setting-row">
+            <div>
+              <div class="cc-sys-title">Invert Vertical Gyro Axis (Y)</div>
+              <div class="cc-sys-sub">Flip up/down pitch direction for Air Mouse movement</div>
+            </div>
+            ${this.renderConsoleToggle({
+          isOn: this.gyroInvertY,
+          focusKey: "oobe-gyro-invert",
+          action: "oobe-gyro-invert"
+        })}
+          </div>
+        </div>
+      `;
+      } else {
+        const spAuthed = Boolean(this.spotifySnap?.authenticated);
+        stepBody = `
+        <div class="cc-oobe-panel">
+          <div class="cc-setting-row">
+            <div>
+              <div class="cc-sys-title">Discord Account</div>
+              <div class="cc-sys-sub">${this.lastSnapshot.authenticated ? `Signed in as ${escapeHtml(this.lastSnapshot.selfName || "Discord Player")}` : "Discord sign-in opens automatically behind the console HUD"}</div>
+            </div>
+            <span class="cc-badge-pill ${this.lastSnapshot.authenticated ? "is-good" : "is-warn"}">
+              ${this.lastSnapshot.authenticated ? "\u2713 Signed In" : "Sign-In Ready"}
+            </span>
+          </div>
+          <div class="cc-setting-row">
+            <div>
+              <div class="cc-sys-title">Spotify Web Player</div>
+              <div class="cc-sys-sub">${spAuthed ? "Authenticated & synced for Voice Hub playback" : "Optional sign-in directly to accounts.spotify.com"}</div>
+            </div>
+            <button type="button"
+                    class="cc-btn cc-btn-sm ${spAuthed ? "cc-btn-active-green" : "cc-btn-primary"}"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="oobe-sp-login"
+                    data-cc-action="sp-open-login">
+              ${spAuthed ? "\u2713 Re-Open Spotify" : "Sign In to Spotify"}
+            </button>
+          </div>
+          <div class="cc-setting-row">
+            <div>
+              <div class="cc-sys-title">Start on Windows Boot</div>
+              <div class="cc-sys-sub">Launch CouchCord silently or in Console Shell when signing into Windows</div>
+            </div>
+            ${this.renderConsoleToggle({
+          isOn: autoBootReady,
+          focusKey: "oobe-autostart",
+          action: "set-toggle-autostart",
+          extraAttrs: `data-cc-autostart-next="${autoBootReady ? "false" : "true"}"`
+        })}
+          </div>
+          <div class="cc-setting-row">
+            <div>
+              <div class="cc-sys-title">Couch Shell Mode (Fullscreen Console Boot)</div>
+              <div class="cc-sys-sub">Boot straight into TV fullscreen HUD with 1-click Exit to Desktop anytime</div>
+            </div>
+            ${this.renderConsoleToggle({
+          isOn: this.couchShellMode,
+          focusKey: "oobe-shell-mode",
+          action: "set-toggle-shell-mode"
+        })}
+          </div>
+        </div>
+      `;
+      }
+      const overscanBrackets = this.oobeStep === 1 ? `
+      <div class="cc-overscan-frame" aria-hidden="true">
+        <span class="cc-corner tl"></span>
+        <span class="cc-corner tr"></span>
+        <span class="cc-corner bl"></span>
+        <span class="cc-corner br"></span>
+      </div>
+    ` : "";
+      return `
+      <div id="couchcord-guide-modal" class="cc-modal-backdrop" role="dialog" aria-label="CouchCord Console Setup Wizard">
+        ${overscanBrackets}
+        <div class="cc-modal cc-guide-modal cc-oobe-modal">
+          <div class="cc-oobe-head">
+            <div>
+              <div class="cc-modal-title">Console Setup &amp; Calibration</div>
+              <div class="cc-modal-sub">${escapeHtml(stepTitles[this.oobeStep])}</div>
+            </div>
+            <span class="cc-badge-pill">Step ${this.oobeStep + 1} / 5</span>
+          </div>
+
+          <div class="cc-oobe-stepper">
+            ${steps.map(
+        (label, idx) => `
+              <button type="button"
+                      class="cc-btn cc-btn-sm cc-oobe-step-btn ${this.oobeStep === idx ? "cc-btn-primary" : ""}"
+                      data-cc-focusable="true"
+                      data-cc-focus-key="guide-step-${idx}"
+                      data-cc-oobe-step="${idx}">
+                ${label}
+              </button>
+            `
+      ).join("")}
+          </div>
+
+          ${stepBody}
+
+          <div class="cc-modal-actions cc-oobe-actions">
+            ${this.oobeStep > 0 ? `<button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="guide-prev" data-cc-oobe-prev="true">\u2190 Back</button>` : ""}
+            ${this.oobeStep < 4 ? `<button type="button" class="cc-btn cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="guide-next" data-cc-oobe-next="true">Next Step \u2192</button>` : `<button type="button" class="cc-btn cc-btn-active-green" data-cc-focusable="true" data-cc-focus-key="guide-close" data-cc-guide-close="true">Finish Setup (\u2715)</button>`}
+            <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="guide-skip" data-cc-guide-close="true">
+              Close (\u25CB)
             </button>
           </div>
         </div>
@@ -9097,6 +12043,14 @@
         this.closeConfirmModal();
         return;
       }
+      if (target.id === "couchcord-custom-game-modal") {
+        this.closeCustomGameModal();
+        return;
+      }
+      if (target.id === "couchcord-game-manage-modal") {
+        this.closeGameManageModal();
+        return;
+      }
       if (target.id === "couchcord-guide-modal") {
         this.closeGuideModal();
         return;
@@ -9123,6 +12077,326 @@
       }
       if (target.id === "couchcord-msg-modal" || target.id === "couchcord-lightbox-modal") {
         this.closeMessageModal();
+        return;
+      }
+      if (target.id === "couchcord-ds4-import-modal") {
+        this.closeDs4ImportModal();
+        return;
+      }
+      if (target.id === "couchcord-uninstall-modal") {
+        this.closeUninstallModal();
+        return;
+      }
+      const settingsJump = target.closest("[data-cc-settings-jump]");
+      if (settingsJump) {
+        const cat = settingsJump.getAttribute("data-cc-settings-jump") || "controller";
+        this.settingsCategory = cat;
+        this.activeTab = "settings";
+        this.onTabActivated();
+        return;
+      }
+      const settingsCatBtn = target.closest("[data-cc-settings-cat]");
+      if (settingsCatBtn) {
+        const cat = settingsCatBtn.getAttribute("data-cc-settings-cat") || "controller";
+        if (this.settingsCategory !== cat) {
+          this.settingsCategory = cat;
+          this.studioCaptureSource = null;
+          sfx.tab();
+          this.lastFocusedKey = `set-cat-${cat}`;
+          if (cat === "controller") {
+            this.loadControllerStudioData();
+            if (this.gameLibrary.length === 0) {
+              this.loadGameLibrary(false);
+            }
+          }
+          this.syncControllerStream();
+          this.render(this.lastSnapshot);
+        }
+        return;
+      }
+      const stSubBtn = target.closest("[data-cc-studio-subtab]");
+      if (stSubBtn) {
+        const sub = stSubBtn.getAttribute("data-cc-studio-subtab") || "curves";
+        if (this.studioSubTab !== sub) {
+          this.studioSubTab = sub;
+          this.studioCaptureSource = null;
+          sfx.tab();
+          this.render(this.lastSnapshot);
+        }
+        return;
+      }
+      const stSideBtn = target.closest("[data-cc-studio-stick]");
+      if (stSideBtn) {
+        const side = stSideBtn.getAttribute("data-cc-studio-stick") === "right" ? "right" : "left";
+        if (this.studioStickSide !== side) {
+          this.studioStickSide = side;
+          sfx.nav();
+          this.render(this.lastSnapshot);
+        }
+        return;
+      }
+      const stCurveBtn = target.closest("[data-cc-studio-curve]");
+      if (stCurveBtn) {
+        const curve = stCurveBtn.getAttribute("data-cc-studio-curve") || "linear";
+        sfx.select();
+        this.mutateActiveProfile((p) => {
+          if (this.studioStickSide === "left") p.leftStick.curve = curve;
+          else p.rightStick.curve = curve;
+        });
+        return;
+      }
+      const stFieldBtn = target.closest("[data-cc-studio-field]");
+      if (stFieldBtn) {
+        const field = stFieldBtn.getAttribute("data-cc-studio-field") || "";
+        const delta = Number(stFieldBtn.getAttribute("data-cc-studio-delta") || "0");
+        if (field && Number.isFinite(delta)) {
+          sfx.nav();
+          this.adjustStudioField(field, delta);
+        }
+        return;
+      }
+      const stToggleBtn = target.closest("[data-cc-studio-toggle]");
+      if (stToggleBtn) {
+        const field = stToggleBtn.getAttribute("data-cc-studio-toggle") || "";
+        if (field) {
+          sfx.select();
+          this.toggleStudioField(field);
+        }
+        return;
+      }
+      const stModeBtn = target.closest("[data-cc-studio-output-mode]");
+      if (stModeBtn) {
+        const mode = stModeBtn.getAttribute("data-cc-studio-output-mode") || "passthrough";
+        sfx.select();
+        this.mutateActiveProfile((p) => {
+          p.outputMode = mode;
+          p.hidePhysicalPad = mode !== "passthrough";
+        }, `Output mode: ${mode === "passthrough" ? "Native Passthrough" : mode === "virtual_x360" ? "Virtual Xbox 360" : "Virtual DS4"}`);
+        return;
+      }
+      const stProfBtn = target.closest("[data-cc-studio-select-profile]");
+      if (stProfBtn && this.controllerStore) {
+        const id = stProfBtn.getAttribute("data-cc-studio-select-profile") || "";
+        if (id && id !== this.controllerStore.activeProfileId) {
+          sfx.select();
+          this.studioCaptureSource = null;
+          this.commitControllerStore({ ...this.controllerStore, activeProfileId: id });
+        }
+        return;
+      }
+      const stCapBtn = target.closest("[data-cc-studio-capture]");
+      if (stCapBtn) {
+        const src = stCapBtn.getAttribute("data-cc-studio-capture") || "";
+        if (src) {
+          sfx.select();
+          this.studioCaptureSource = this.studioCaptureSource === src ? null : src;
+          this.render(this.lastSnapshot);
+        }
+        return;
+      }
+      const stBindChip = target.closest("[data-cc-studio-bind-kind]");
+      if (stBindChip) {
+        const kind = stBindChip.getAttribute("data-cc-studio-bind-kind") || "unbound";
+        const val = stBindChip.getAttribute("data-cc-studio-bind-val") || "";
+        this.applyStudioBinding(kind, val);
+        return;
+      }
+      const stClearRule = target.closest("[data-cc-studio-clear-rule]");
+      if (stClearRule) {
+        const src = stClearRule.getAttribute("data-cc-studio-clear-rule") || "";
+        if (src) {
+          sfx.nav();
+          this.studioCaptureSource = null;
+          this.mutateActiveProfile((p) => {
+            p.mappings = p.mappings.filter((m) => m.source !== src);
+          }, "Reset to Native Default");
+        }
+        return;
+      }
+      const stMacroSel = target.closest("[data-cc-studio-macro-sel]");
+      if (stMacroSel) {
+        const id = stMacroSel.getAttribute("data-cc-studio-macro-sel") || "";
+        if (id) {
+          sfx.nav();
+          this.studioMacroEditId = id;
+          this.render(this.lastSnapshot);
+        }
+        return;
+      }
+      const stMacroDel = target.closest("[data-cc-studio-macro-del]");
+      if (stMacroDel) {
+        const id = stMacroDel.getAttribute("data-cc-studio-macro-del") || "";
+        if (id) {
+          sfx.select();
+          this.mutateActiveProfile((p) => {
+            p.macros = p.macros.filter((m) => m.id !== id);
+            p.mappings = p.mappings.filter((m) => m.macroId !== id);
+          }, "Macro deleted");
+        }
+        return;
+      }
+      const stMacroMode = target.closest("[data-cc-studio-macro-mode]");
+      if (stMacroMode) {
+        const id = stMacroMode.getAttribute("data-cc-studio-macro-mode") || "";
+        const order = ["on_press", "while_held", "toggle"];
+        sfx.select();
+        this.mutateActiveProfile((p) => {
+          const m = p.macros.find((item) => item.id === id);
+          if (m) m.mode = order[(order.indexOf(m.mode) + 1) % order.length];
+        });
+        return;
+      }
+      const stStepDel = target.closest("[data-cc-studio-step-del]");
+      if (stStepDel) {
+        const [id, idxRaw] = (stStepDel.getAttribute("data-cc-studio-step-del") || "").split(":");
+        const idx = Number(idxRaw);
+        if (id && Number.isFinite(idx)) {
+          sfx.nav();
+          this.mutateActiveProfile((p) => {
+            const m = p.macros.find((item) => item.id === id);
+            if (m) m.steps.splice(idx, 1);
+          });
+        }
+        return;
+      }
+      const stStepAdd = target.closest("[data-cc-studio-mstep]");
+      if (stStepAdd) {
+        const [id, kind] = (stStepAdd.getAttribute("data-cc-studio-mstep") || "").split(":");
+        if (!id || !kind) return;
+        if (kind === "key_tap") {
+          sfx.select();
+          this.osk.open(null, {
+            targetLabel: "Macro Key Name (e.g. F10, Space, Enter, E)",
+            onFocusReset: (key) => this.onFocusRestore?.(key ?? "osk-start"),
+            onClose: () => this.onFocusRestore?.("studio-mstep-key"),
+            onSubmitText: (txt) => {
+              const clean = txt.trim();
+              if (!clean) return;
+              this.mutateActiveProfile((p) => {
+                const m = p.macros.find((item) => item.id === id);
+                if (m) m.steps.push({ action: "key_tap", value: clean, delayMs: 40 });
+              });
+            }
+          });
+        } else if (kind === "mouse_click") {
+          sfx.select();
+          this.mutateActiveProfile((p) => {
+            const m = p.macros.find((item) => item.id === id);
+            if (m) m.steps.push({ action: "mouse_click", value: "LEFT", delayMs: 40 });
+          });
+        } else if (kind === "wait_ms") {
+          sfx.select();
+          this.mutateActiveProfile((p) => {
+            const m = p.macros.find((item) => item.id === id);
+            if (m) m.steps.push({ action: "wait_ms", value: "50", delayMs: 50 });
+          });
+        }
+        return;
+      }
+      const stRgbBtn = target.closest("[data-cc-studio-rgb]");
+      if (stRgbBtn) {
+        const [r, g, b] = (stRgbBtn.getAttribute("data-cc-studio-rgb") || "").split(",").map(Number);
+        if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+          sfx.select();
+          this.mutateActiveProfile((p) => {
+            p.lightbar.r = r;
+            p.lightbar.g = g;
+            p.lightbar.b = b;
+          });
+        }
+        return;
+      }
+      const stRuleCycle = target.closest("[data-cc-studio-rule-cycle]");
+      if (stRuleCycle && this.controllerStore) {
+        const id = stRuleCycle.getAttribute("data-cc-studio-rule-cycle") || "";
+        const nextStore = structuredClone(this.controllerStore);
+        const rule = nextStore.autoRules.find((r) => r.id === id);
+        if (rule && nextStore.profiles.length > 0) {
+          const idx = nextStore.profiles.findIndex((p) => p.id === rule.profileId);
+          rule.profileId = nextStore.profiles[(idx + 1) % nextStore.profiles.length].id;
+          sfx.select();
+          this.commitControllerStore(nextStore);
+        }
+        return;
+      }
+      const stRuleToggle = target.closest("[data-cc-studio-rule-toggle]");
+      if (stRuleToggle && this.controllerStore) {
+        const id = stRuleToggle.getAttribute("data-cc-studio-rule-toggle") || "";
+        const nextStore = structuredClone(this.controllerStore);
+        const rule = nextStore.autoRules.find((r) => r.id === id);
+        if (rule) {
+          rule.enabled = !rule.enabled;
+          sfx.select();
+          this.commitControllerStore(nextStore);
+        }
+        return;
+      }
+      const stRuleDel = target.closest("[data-cc-studio-rule-del]");
+      if (stRuleDel && this.controllerStore) {
+        const id = stRuleDel.getAttribute("data-cc-studio-rule-del") || "";
+        const nextStore = structuredClone(this.controllerStore);
+        nextStore.autoRules = nextStore.autoRules.filter((r) => r.id !== id);
+        sfx.select();
+        this.commitControllerStore(nextStore, "Auto-profile rule removed");
+        return;
+      }
+      const stQuickRule = target.closest("[data-cc-studio-quick-rule]");
+      if (stQuickRule && this.controllerStore) {
+        const [exe, title] = (stQuickRule.getAttribute("data-cc-studio-quick-rule") || "").split("::");
+        if (exe) {
+          const nextStore = structuredClone(this.controllerStore);
+          nextStore.autoRules.push({
+            id: `rule-${Date.now()}`,
+            matchExe: exe,
+            title: title || exe,
+            profileId: nextStore.activeProfileId,
+            enabled: true
+          });
+          sfx.select();
+          this.commitControllerStore(nextStore, `Bound ${exe} to active profile`);
+        }
+        return;
+      }
+      const ds4TogglePath = target.closest("[data-cc-ds4-toggle-path]");
+      if (ds4TogglePath) {
+        const path = ds4TogglePath.getAttribute("data-cc-ds4-toggle-path") || "";
+        if (path) {
+          sfx.nav();
+          if (this.ds4SelectedPaths.has(path)) this.ds4SelectedPaths.delete(path);
+          else this.ds4SelectedPaths.add(path);
+          this.render(this.lastSnapshot);
+        }
+        return;
+      }
+      const oobeStepBtn = target.closest("[data-cc-oobe-step]");
+      if (oobeStepBtn) {
+        const nextStep = Math.max(0, Math.min(4, Number(oobeStepBtn.getAttribute("data-cc-oobe-step") || "0")));
+        sfx.tab();
+        this.oobeStep = nextStep;
+        this.lastFocusedKey = `guide-step-${nextStep}`;
+        this.render(this.lastSnapshot);
+        return;
+      }
+      if (target.closest("[data-cc-oobe-prev]")) {
+        sfx.nav();
+        this.oobeStep = Math.max(0, this.oobeStep - 1);
+        this.lastFocusedKey = this.oobeStep === 0 ? "guide-next" : "guide-prev";
+        this.render(this.lastSnapshot);
+        return;
+      }
+      if (target.closest("[data-cc-oobe-next]")) {
+        sfx.select();
+        this.oobeStep = Math.min(4, this.oobeStep + 1);
+        this.lastFocusedKey = this.oobeStep === 4 ? "guide-close" : "guide-next";
+        this.render(this.lastSnapshot);
+        return;
+      }
+      const oobeScaleBtn = target.closest("[data-cc-oobe-scale]");
+      if (oobeScaleBtn) {
+        const scalePct = Number(oobeScaleBtn.getAttribute("data-cc-oobe-scale") || "100");
+        sfx.select();
+        this.setDisplayCalibration(this.tvSafeZonePct, scalePct);
+        this.pushToast("10-Foot UI Scale", `${scalePct}% applied`, "green");
         return;
       }
       if (target.closest("[data-cc-guide-close]")) {
@@ -9824,6 +13098,14 @@
         }
         return;
       }
+      const manageGameBtn = target.closest("[data-cc-manage-game]");
+      if (manageGameBtn) {
+        const id = manageGameBtn.getAttribute("data-cc-manage-game") || "";
+        if (id) {
+          this.openGameManageModal(id);
+        }
+        return;
+      }
       const launchGameBtn = target.closest("[data-cc-launch-game]");
       if (launchGameBtn) {
         const launchUri = launchGameBtn.getAttribute("data-cc-launch-game") || "";
@@ -9841,6 +13123,80 @@
               this.loadGameLibrary(false);
             }, 1200);
           });
+        }
+        return;
+      }
+      const refreshCoverBtn = target.closest("[data-cc-refresh-cover]");
+      if (refreshCoverBtn) {
+        const id = refreshCoverBtn.getAttribute("data-cc-refresh-cover") || "";
+        const title = refreshCoverBtn.getAttribute("data-cc-game-title") || "Game";
+        if (id && !this.gameCoverRefreshingId) {
+          sfx.select();
+          this.gameCoverRefreshingId = id;
+          this.render(this.lastSnapshot);
+          void ipc.refreshGameCover(id).then((url) => {
+            this.gameCoverRefreshingId = null;
+            if (url && url.startsWith("data:image/")) {
+              this.gameCovers.set(id, url);
+              this.pushToast("Cover Art Updated", title, "green");
+            } else {
+              this.pushToast("Cover Art Not Found", `No cover image matched "${title}" online`, "rose");
+            }
+            this.render(this.lastSnapshot);
+          });
+        }
+        return;
+      }
+      const removeGameBtn = target.closest("[data-cc-remove-game]");
+      if (removeGameBtn) {
+        const id = removeGameBtn.getAttribute("data-cc-remove-game") || "";
+        const title = removeGameBtn.getAttribute("data-cc-game-title") || "Game";
+        if (id) {
+          sfx.nav();
+          if (this.gameManageTargetId === id) {
+            this.gameManageTargetId = null;
+            this.lastFocusedKey = this.preModalFocusKey ?? "games-add-custom";
+            this.preModalFocusKey = null;
+          }
+          void ipc.removeCustomGame(id).then(() => {
+            this.gameLibrary = this.gameLibrary.filter((g) => g.id !== id);
+            this.gameCovers.delete(id);
+            this.pushToast("Removed Custom Game", title, "rose");
+            this.render(this.lastSnapshot);
+          });
+        }
+        return;
+      }
+      const cgRootBtn = target.closest("[data-cc-cg-root]");
+      if (cgRootBtn) {
+        const dirPath = cgRootBtn.getAttribute("data-cc-cg-root") || "";
+        if (dirPath) {
+          sfx.select();
+          this.loadDirectoryForModal(dirPath);
+        }
+        return;
+      }
+      const cgDirBtn = target.closest("[data-cc-cg-dir]");
+      if (cgDirBtn) {
+        const dirPath = cgDirBtn.getAttribute("data-cc-cg-dir") || "";
+        if (dirPath) {
+          sfx.select();
+          this.loadDirectoryForModal(dirPath);
+        }
+        return;
+      }
+      const cgFileBtn = target.closest("[data-cc-cg-file]");
+      if (cgFileBtn) {
+        const exePath = cgFileBtn.getAttribute("data-cc-cg-file") || "";
+        if (exePath) {
+          sfx.select();
+          this.customGameExePath = exePath;
+          if (!this.customGameTitle.trim()) {
+            this.customGameTitle = this.deriveTitleFromPath(exePath);
+          }
+          this.customGameError = "";
+          this.lastFocusedKey = "cg-submit";
+          this.render(this.lastSnapshot);
         }
         return;
       }
@@ -10215,10 +13571,95 @@
               this.refreshSystemSnapshot();
             });
             return;
+          case "open-add-custom-game":
+            this.openCustomGameModal();
+            return;
+          case "cg-close":
+            sfx.nav();
+            this.closeCustomGameModal();
+            return;
+          case "cg-parent":
+            if (this.customGameListing?.parentPath) {
+              sfx.select();
+              this.loadDirectoryForModal(this.customGameListing.parentPath);
+            }
+            return;
+          case "cg-osk-path":
+            sfx.select();
+            this.osk.open(null, {
+              targetLabel: "Enter Game Executable Path (e.g. C:\\Games\\Game.exe)",
+              initialText: this.customGameExePath,
+              onFocusReset: (key) => this.onFocusRestore?.(key ?? "osk-start"),
+              onClose: () => this.onFocusRestore?.("cg-osk-path"),
+              onSubmitText: (text) => {
+                const cleaned = text.trim().replace(/^"|"$/g, "");
+                if (!cleaned) return;
+                this.customGameExePath = cleaned;
+                if (!this.customGameTitle.trim()) {
+                  this.customGameTitle = this.deriveTitleFromPath(cleaned);
+                }
+                this.customGameError = "";
+                this.render(this.lastSnapshot);
+              }
+            });
+            return;
+          case "cg-osk-title":
+            sfx.select();
+            this.osk.open(null, {
+              targetLabel: "Enter Game Title (Used for Cover Art Lookup)",
+              initialText: this.customGameTitle,
+              onFocusReset: (key) => this.onFocusRestore?.(key ?? "osk-start"),
+              onClose: () => this.onFocusRestore?.("cg-osk-title"),
+              onSubmitText: (text) => {
+                this.customGameTitle = text.trim();
+                this.render(this.lastSnapshot);
+              }
+            });
+            return;
+          case "cg-submit":
+            this.submitCustomGameModal();
+            return;
+          case "gm-close":
+            sfx.nav();
+            this.closeGameManageModal();
+            return;
+          case "gm-play": {
+            const game = this.gameManageTargetId ? this.gameLibrary.find((g) => g.id === this.gameManageTargetId) || null : null;
+            this.closeGameManageModal();
+            if (game) {
+              sfx.select();
+              if (game.isRunning && game.hwnd) {
+                void ipc.focusAppWindow(game.hwnd).then((msg) => {
+                  if (msg) this.pushToast("Returning to Game", msg, "green");
+                });
+              } else if (game.launchUri) {
+                void ipc.launchGame(game.launchUri).then((msg) => {
+                  if (msg !== null) {
+                    this.pushToast("Launching Game", msg || game.title, "green");
+                  } else {
+                    this.pushToast("Launch Failed", ipc.getLastError() || `Could not launch ${game.title}`, "rose");
+                  }
+                  window.setTimeout(() => {
+                    this.refreshSystemSnapshot();
+                    this.loadGameLibrary(false);
+                  }, 1200);
+                });
+              }
+            }
+            return;
+          }
+          case "games-scroll-top":
+            sfx.nav();
+            if (this.mainEl) {
+              this.mainEl.scrollTo({ top: 0, behavior: "auto" });
+            }
+            this.lastFocusedKey = "games-add-custom";
+            this.onFocusRestore?.("games-add-custom");
+            return;
           case "refresh-games":
             sfx.select();
             this.loadGameLibrary(true);
-            this.pushToast("Scanning Game Library", "Checking Steam & Epic games...", "blurple");
+            this.pushToast("Scanning Game Library", "Checking Steam, Epic & Custom games...", "blurple");
             return;
           case "toggle-air-mouse":
             sfx.select();
@@ -10429,7 +13870,80 @@
             this.toggleUpdatePrompts();
             return;
           case "open-guide":
-            this.openGuideModal();
+            this.openGuideModal(0);
+            return;
+          case "open-gyro-calibration":
+            this.openGuideModal(3);
+            return;
+          case "set-toggle-shell-mode": {
+            const nextShell = !this.couchShellMode;
+            this.couchShellMode = nextShell;
+            sfx.select();
+            void ipc.setCouchShellMode(nextShell).then((saved) => {
+              if (typeof saved === "boolean") {
+                this.couchShellMode = saved;
+              }
+              this.pushToast(
+                "Couch Shell Mode",
+                this.couchShellMode ? "Fullscreen console boot enabled" : "Standard tray startup enabled",
+                this.couchShellMode ? "green" : "blurple"
+              );
+              this.render(this.lastSnapshot);
+            });
+            this.render(this.lastSnapshot);
+            return;
+          }
+          case "exit-to-desktop":
+            sfx.select();
+            this.pushToast("Windows Desktop", "CouchCord minimized to tray in background", "blurple");
+            if (this.onRequestDismiss) {
+              this.onRequestDismiss();
+            } else {
+              void ipc.exitToDesktop();
+            }
+            return;
+          case "safe-zone-down":
+            sfx.nav();
+            this.setDisplayCalibration(this.tvSafeZonePct - 0.5, this.uiScalePct);
+            return;
+          case "safe-zone-up":
+            sfx.nav();
+            this.setDisplayCalibration(this.tvSafeZonePct + 0.5, this.uiScalePct);
+            return;
+          case "oobe-audio-chime":
+            sfx.joinVoice();
+            this.pushToast("Audio Chime", `Testing ${this.getPreferredAudioOutputName()}`, "green");
+            return;
+          case "oobe-gyro-calibrate":
+            if (this.gyroCalibrating) return;
+            sfx.select();
+            this.gyroCalibrating = true;
+            this.gyroStatusMsg = "Sampling stationary IMU for 300ms... Keep controller still.";
+            this.render(this.lastSnapshot);
+            void ipc.calibrateGyroZero().then((cfg) => {
+              this.gyroCalibrating = false;
+              if (cfg) {
+                this.gyroBias = { x: cfg.biasX, y: cfg.biasY, z: cfg.biasZ };
+                this.gyroStatusMsg = `Calibrated! Bias locked at (${cfg.biasX}, ${cfg.biasY}, ${cfg.biasZ}).`;
+                this.pushToast("Gyro Calibrated", "Zero-drift baseline saved", "green");
+              } else {
+                this.gyroStatusMsg = ipc.getLastError() || "No gyroscope active; Right-Stick Air Mouse ready.";
+                this.pushToast("Gyro Calibration", this.gyroStatusMsg, "rose");
+              }
+              this.render(this.lastSnapshot);
+            });
+            return;
+          case "oobe-gyro-sens-down":
+            sfx.nav();
+            this.adjustGyroSettings(this.gyroSensitivity - 0.2, this.gyroInvertY);
+            return;
+          case "oobe-gyro-sens-up":
+            sfx.nav();
+            this.adjustGyroSettings(this.gyroSensitivity + 0.2, this.gyroInvertY);
+            return;
+          case "oobe-gyro-invert":
+            sfx.select();
+            this.adjustGyroSettings(this.gyroSensitivity, !this.gyroInvertY);
             return;
           case "open-discord-settings":
             sfx.tab();
@@ -10479,6 +13993,17 @@
               });
               this.pushToast("Spotify Unloaded", "Reclaimed Spotify WebView RAM", "blurple");
               this.refreshSystemSnapshot();
+            });
+            return;
+          case "sp-open-login":
+            sfx.tab();
+            void ipc.spotifyOpenLogin().then((sp) => {
+              if (sp) {
+                this.setSpotifySnapshot(sp);
+              } else {
+                const err = ipc.getLastError();
+                this.pushToast("Spotify Sign-In Error", err || "Could not open Spotify sign-in", "rose");
+              }
             });
             return;
           case "sp-open-classic":
@@ -10537,6 +14062,233 @@
             sfx.select();
             void ipc.setSpotifySettings(this.spotifyNowPlayingToast, this.spotifyAutoUnloadMinutes);
             this.render(this.lastSnapshot);
+            return;
+          }
+          case "studio-install-drivers": {
+            if (this.driverInstallBusy) return;
+            this.driverInstallBusy = true;
+            sfx.select();
+            this.render(this.lastSnapshot);
+            void ipc.installVirtualDrivers("both").then((msg) => {
+              this.driverInstallBusy = false;
+              if (msg) {
+                this.pushToast("Virtual Drivers Installed", msg, "green");
+              } else {
+                this.pushToast("Driver Install Failed", ipc.getLastError() || "winget install failed", "rose");
+              }
+              this.loadControllerStudioData();
+            });
+            return;
+          }
+          case "studio-reset-stick":
+            sfx.select();
+            this.mutateActiveProfile((p) => {
+              const d = {
+                innerDeadzone: 0.08,
+                outerCap: 1,
+                antiDeadzone: 0,
+                axialSnap: 0,
+                curve: "linear",
+                sensitivity: 1,
+                invertY: false
+              };
+              if (this.studioStickSide === "left") p.leftStick = d;
+              else p.rightStick = d;
+            }, `Reset ${this.studioStickSide} stick curve`);
+            return;
+          case "studio-prof-new":
+            sfx.select();
+            this.osk.open(null, {
+              targetLabel: "New Controller Profile Name",
+              onFocusReset: (key) => this.onFocusRestore?.(key ?? "osk-start"),
+              onClose: () => this.onFocusRestore?.("studio-prof-new"),
+              onSubmitText: (name) => {
+                const clean = name.trim();
+                if (!clean || !this.controllerStore) return;
+                const base = this.getActiveStudioProfile();
+                if (!base) return;
+                const nextStore = structuredClone(this.controllerStore);
+                const copy = structuredClone(base);
+                copy.id = `prof-${Date.now()}`;
+                copy.name = clean;
+                nextStore.profiles.push(copy);
+                nextStore.activeProfileId = copy.id;
+                this.commitControllerStore(nextStore, `Created profile "${clean}"`);
+              }
+            });
+            return;
+          case "studio-prof-dup": {
+            if (!this.controllerStore) return;
+            const base = this.getActiveStudioProfile();
+            if (!base) return;
+            const nextStore = structuredClone(this.controllerStore);
+            const copy = structuredClone(base);
+            copy.id = `prof-${Date.now()}`;
+            copy.name = `${base.name} Copy`;
+            nextStore.profiles.push(copy);
+            nextStore.activeProfileId = copy.id;
+            sfx.select();
+            this.commitControllerStore(nextStore, `Duplicated "${base.name}"`);
+            return;
+          }
+          case "studio-prof-set-desktop": {
+            if (!this.controllerStore) return;
+            const nextStore = structuredClone(this.controllerStore);
+            nextStore.desktopProfileId = nextStore.activeProfileId;
+            sfx.select();
+            this.commitControllerStore(nextStore, "Updated Desktop Default profile");
+            return;
+          }
+          case "studio-prof-del": {
+            if (!this.controllerStore || this.controllerStore.profiles.length <= 1) return;
+            const nextStore = structuredClone(this.controllerStore);
+            const delId = nextStore.activeProfileId;
+            nextStore.profiles = nextStore.profiles.filter((p) => p.id !== delId);
+            nextStore.activeProfileId = nextStore.profiles[0].id;
+            if (nextStore.desktopProfileId === delId) {
+              nextStore.desktopProfileId = nextStore.profiles[0].id;
+            }
+            sfx.select();
+            this.commitControllerStore(nextStore, "Profile deleted");
+            return;
+          }
+          case "studio-macro-add":
+            sfx.select();
+            this.osk.open(null, {
+              targetLabel: "New Macro Name (e.g. Quick Loot)",
+              onFocusReset: (key) => this.onFocusRestore?.(key ?? "osk-start"),
+              onClose: () => this.onFocusRestore?.("studio-macro-add"),
+              onSubmitText: (name) => {
+                const clean = name.trim();
+                if (!clean) return;
+                const id = `macro-${Date.now()}`;
+                this.studioMacroEditId = id;
+                this.mutateActiveProfile((p) => {
+                  p.macros.push({
+                    id,
+                    name: clean,
+                    mode: "on_press",
+                    steps: [{ action: "key_tap", value: "Space", delayMs: 40 }]
+                  });
+                }, `Added macro "${clean}"`);
+              }
+            });
+            return;
+          case "studio-cycle-tp-mode": {
+            const order = ["touch_mouse", "zone_buttons", "passthrough"];
+            sfx.select();
+            this.mutateActiveProfile((p) => {
+              p.touchpad.mode = order[(order.indexOf(p.touchpad.mode) + 1) % order.length];
+            });
+            return;
+          }
+          case "studio-cycle-gyro-trigger": {
+            const order = ["air_mouse_only", "always_on", "hold_l2", "hold_r1"];
+            sfx.select();
+            this.mutateActiveProfile((p) => {
+              p.gyro.trigger = order[(order.indexOf(p.gyro.trigger) + 1) % order.length];
+            });
+            return;
+          }
+          case "studio-toggle-gyro-target":
+            sfx.select();
+            this.mutateActiveProfile((p) => {
+              p.gyro.outputTarget = p.gyro.outputTarget === "mouse" ? "right_stick" : "mouse";
+            });
+            return;
+          case "studio-test-rumble": {
+            const prof = this.getActiveStudioProfile();
+            const left = Math.min(255, Math.round(200 * (prof?.rumbleLeftPct ?? 100) / 100));
+            const right = Math.min(255, Math.round(200 * (prof?.rumbleRightPct ?? 100) / 100));
+            this.rumbleTestActive = true;
+            sfx.select();
+            this.render(this.lastSnapshot);
+            void ipc.testControllerRumble(left, right);
+            window.setTimeout(() => {
+              this.rumbleTestActive = false;
+              if (this.visible && this.isControllerStudioActive()) {
+                this.render(this.lastSnapshot);
+              }
+            }, 420);
+            return;
+          }
+          case "studio-auto-add-osk":
+            sfx.select();
+            this.osk.open(null, {
+              targetLabel: "Process Executable Name (e.g. Helldivers2.exe)",
+              onFocusReset: (key) => this.onFocusRestore?.(key ?? "osk-start"),
+              onClose: () => this.onFocusRestore?.("studio-auto-add-osk"),
+              onSubmitText: (exeRaw) => {
+                const exe = exeRaw.trim();
+                if (!exe || !this.controllerStore) return;
+                const nextStore = structuredClone(this.controllerStore);
+                nextStore.autoRules.push({
+                  id: `rule-${Date.now()}`,
+                  matchExe: exe.toLowerCase().endsWith(".exe") ? exe : `${exe}.exe`,
+                  title: exe.replace(/\.exe$/i, ""),
+                  profileId: nextStore.activeProfileId,
+                  enabled: true
+                });
+                this.commitControllerStore(nextStore, `Added auto-profile rule for ${exe}`);
+              }
+            });
+            return;
+          case "open-ds4-import":
+            this.openDs4ImportModal();
+            return;
+          case "close-ds4-import":
+            sfx.nav();
+            this.closeDs4ImportModal();
+            return;
+          case "confirm-ds4-import": {
+            if (this.ds4Importing || this.ds4SelectedPaths.size === 0) return;
+            this.ds4Importing = true;
+            sfx.select();
+            this.render(this.lastSnapshot);
+            const selected = Array.from(this.ds4SelectedPaths);
+            void ipc.importDs4WindowsProfiles(selected).then((res) => {
+              this.ds4Importing = false;
+              this.closeDs4ImportModal();
+              if (res) {
+                this.pushToast(
+                  "DS4Windows Import Complete",
+                  `Imported ${res.importedProfiles.length} profile(s) & ${res.importedAutoRules.length} auto rule(s)`,
+                  "green"
+                );
+                this.loadControllerStudioData();
+              } else {
+                this.pushToast("Import Failed", ipc.getLastError() || "Could not import XML profiles", "rose");
+              }
+            });
+            return;
+          }
+          case "open-uninstall-modal":
+            this.openUninstallModal();
+            return;
+          case "close-uninstall-modal":
+            sfx.nav();
+            this.closeUninstallModal();
+            return;
+          case "toggle-uninstall-drivers":
+            sfx.select();
+            this.uninstallRemoveDrivers = !this.uninstallRemoveDrivers;
+            this.render(this.lastSnapshot);
+            return;
+          case "execute-complete-uninstall": {
+            if (this.uninstallBusy) return;
+            this.uninstallBusy = true;
+            sfx.select();
+            this.render(this.lastSnapshot);
+            void ipc.executeCompleteUninstall(this.uninstallRemoveDrivers).then((msg) => {
+              this.uninstallBusy = false;
+              this.uninstallModalOpen = false;
+              if (msg) {
+                this.pushToast("Uninstalling CouchCord", msg, "rose");
+              } else {
+                this.pushToast("Uninstall Error", ipc.getLastError() || "Could not launch clean uninstall", "rose");
+              }
+              this.render(this.lastSnapshot);
+            });
             return;
           }
           default:
@@ -10642,7 +14394,7 @@
     open(textbox, opts) {
       this.standalone = false;
       this.targetTextbox = opts?.onSubmitText ? null : textbox || this.bridge.findActiveTextbox();
-      this.buffer = "";
+      this.buffer = opts?.initialText ?? "";
       this.layout = "lower";
       this.openState = true;
       this.onCloseCb = opts?.onClose ?? null;
@@ -11019,6 +14771,2002 @@
     return escapeHtml3(value).replace(/'/g, "&#39;");
   }
 
+  // src/web_runtime.ts
+  var SETTINGS_KEY = "couchcord.web.settings.v1";
+  function readPersistedSettings() {
+    const defaults = {
+      ramSaver: true,
+      ecoSuspendMinutes: 3,
+      bgOpacity: 0.58,
+      autoOsk: true,
+      spotifyNowPlayingToast: true,
+      spotifyAutoUnloadMinutes: 10,
+      preferredAudioOutputId: "out-hdmi",
+      preferredAudioInputId: "in-headset",
+      audioHijackGuard: true,
+      onboardingCompleted: true,
+      pipPerfOverlay: false,
+      voiceDucking: false,
+      disableUpdatePrompts: false,
+      couchShellMode: false,
+      tvSafeZonePct: 0,
+      uiScalePct: 100,
+      gyroSensitivity: 1,
+      gyroInvertY: false,
+      gyroBiasX: 0,
+      gyroBiasY: 0,
+      gyroBiasZ: 0
+    };
+    try {
+      const raw = window.localStorage.getItem(SETTINGS_KEY);
+      if (!raw) return defaults;
+      return { ...defaults, ...JSON.parse(raw) };
+    } catch {
+      return defaults;
+    }
+  }
+  function savePersistedSettings(settings) {
+    try {
+      window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    } catch {
+    }
+  }
+  function makeCoverDataUrl(title, c1, c2) {
+    const safe = title.replace(/[<>&"']/g, "");
+    const initials = safe.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]?.toUpperCase() || "").join("");
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="400" viewBox="0 0 300 400"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${c1}"/><stop offset="100%" stop-color="${c2}"/></linearGradient></defs><rect width="300" height="400" rx="20" fill="url(#g)"/><circle cx="240" cy="64" r="70" fill="rgba(255,255,255,0.08)"/><text x="26" y="210" fill="rgba(255,255,255,0.92)" font-family="Segoe UI,system-ui,sans-serif" font-size="64" font-weight="900">${initials}</text><text x="26" y="346" fill="#ffffff" font-family="Segoe UI,system-ui,sans-serif" font-size="22" font-weight="800">${safe}</text></svg>`;
+    return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+  }
+  function initWebRuntime() {
+    if (window.__TAURI_INTERNALS__ || window.__TAURI__) return;
+    window.__COUCHCORD_WEB_MOCK__ = true;
+    let settings = readPersistedSettings();
+    let hudState = {
+      mode: "HUD_ACTIVE",
+      inVoice: false,
+      classicUi: false,
+      isMaximized: true,
+      paintGeneration: 1
+    };
+    let controllerStreamActive = false;
+    let controllerStreamTimer = null;
+    let simGyroBiasX = settings.gyroBiasX ?? 0;
+    let simGyroBiasY = settings.gyroBiasY ?? 0;
+    let simGyroBiasZ = settings.gyroBiasZ ?? 0;
+    let simRumbleUntil = 0;
+    let simRumbleLeft = 0;
+    let simRumbleRight = 0;
+    const evalCurve = (x, kind) => {
+      const t = Math.max(0, Math.min(1, x));
+      if (kind === "enhanced_precision") {
+        return t < 0.35 ? t * 0.52 : 0.182 + ((t - 0.35) / 0.65) ** 1.35 * 0.818;
+      }
+      if (kind === "quadratic") return t * t;
+      if (kind === "cubic") return t * t * t;
+      if (kind === "ease_out") return 1 - (1 - t) * (1 - t);
+      return t;
+    };
+    const shapeStickPair = (lx, ly, st) => {
+      const mag = Math.hypot(lx, ly);
+      if (mag <= st.innerDeadzone || mag < 1e-4) return [0, 0];
+      const outer = Math.max(st.innerDeadzone + 0.05, st.outerCap);
+      const norm = Math.min(1, (mag - st.innerDeadzone) / (outer - st.innerDeadzone));
+      let curved = evalCurve(norm, st.curve);
+      if (st.antiDeadzone > 0) {
+        curved = st.antiDeadzone + curved * (1 - st.antiDeadzone);
+      }
+      const outMag = Math.max(0, Math.min(1, curved * st.sensitivity));
+      const scale = outMag / mag;
+      const sx = Math.max(-1, Math.min(1, lx * scale));
+      const sy = Math.max(-1, Math.min(1, (st.invertY ? -ly : ly) * scale));
+      return [sx, sy];
+    };
+    const makeDefaultProfiles = () => [
+      {
+        id: "default-native",
+        name: "Native Passthrough (Default)",
+        outputMode: "passthrough",
+        hidePhysicalPad: false,
+        leftStick: { innerDeadzone: 0.08, outerCap: 1, antiDeadzone: 0, axialSnap: 0, curve: "linear", sensitivity: 1, invertY: false },
+        rightStick: { innerDeadzone: 0.08, outerCap: 1, antiDeadzone: 0, axialSnap: 0, curve: "linear", sensitivity: 1, invertY: false },
+        l2: { deadzone: 0.03, maxCap: 1, hairTrigger: false, sensitivity: 1 },
+        r2: { deadzone: 0.03, maxCap: 1, hairTrigger: false, sensitivity: 1 },
+        mappings: [],
+        macros: [
+          {
+            id: "macro-push-clip",
+            name: "Save Instant Replay (Alt+F10)",
+            mode: "on_press",
+            steps: [{ action: "key_tap", value: "F10", delayMs: 40 }]
+          }
+        ],
+        touchpad: { mode: "touch_mouse", sensitivity: 1.25, tapToClick: true, twoFingerScroll: true, invertScroll: false },
+        gyro: { trigger: "air_mouse_only", outputTarget: "mouse", sensitivity: 1, invertY: false },
+        lightbar: { r: 99, g: 102, b: 241, batteryIndicator: true, chargingPulse: true, playerLeds: true },
+        rumbleLeftPct: 100,
+        rumbleRightPct: 100
+      },
+      {
+        id: "preset-x360",
+        name: "Xbox 360 Compatibility",
+        outputMode: "virtual_x360",
+        hidePhysicalPad: true,
+        leftStick: { innerDeadzone: 0.08, outerCap: 0.98, antiDeadzone: 0, axialSnap: 0.04, curve: "linear", sensitivity: 1, invertY: false },
+        rightStick: { innerDeadzone: 0.07, outerCap: 1, antiDeadzone: 0.05, axialSnap: 0, curve: "enhanced_precision", sensitivity: 1.1, invertY: false },
+        l2: { deadzone: 0.04, maxCap: 0.95, hairTrigger: true, sensitivity: 1.15 },
+        r2: { deadzone: 0.04, maxCap: 0.95, hairTrigger: true, sensitivity: 1.15 },
+        mappings: [
+          { source: "share", targetKind: "keyboard_key", targetValue: "F12", macroId: null },
+          { source: "touch_right", targetKind: "mouse_button", targetValue: "LEFT", macroId: null }
+        ],
+        macros: [
+          {
+            id: "macro-quick-heal",
+            name: "Quick Comms Ping",
+            mode: "on_press",
+            steps: [
+              { action: "key_tap", value: "G", delayMs: 30 },
+              { action: "wait_ms", value: "80", delayMs: 80 }
+            ]
+          }
+        ],
+        touchpad: { mode: "touch_mouse", sensitivity: 1.35, tapToClick: true, twoFingerScroll: true, invertScroll: false },
+        gyro: { trigger: "hold_l2", outputTarget: "mouse", sensitivity: 1.2, invertY: false },
+        lightbar: { r: 34, g: 197, b: 94, batteryIndicator: true, chargingPulse: true, playerLeds: true },
+        rumbleLeftPct: 100,
+        rumbleRightPct: 100
+      },
+      {
+        id: "preset-ds4-fps",
+        name: "DualSense Precision FPS",
+        outputMode: "virtual_ds4",
+        hidePhysicalPad: true,
+        leftStick: { innerDeadzone: 0.06, outerCap: 0.95, antiDeadzone: 0.04, axialSnap: 0, curve: "ease_out", sensitivity: 1.05, invertY: false },
+        rightStick: { innerDeadzone: 0.05, outerCap: 1, antiDeadzone: 0.06, axialSnap: 0, curve: "cubic", sensitivity: 1.25, invertY: false },
+        l2: { deadzone: 0.02, maxCap: 0.75, hairTrigger: true, sensitivity: 1.3 },
+        r2: { deadzone: 0.02, maxCap: 0.75, hairTrigger: true, sensitivity: 1.3 },
+        mappings: [],
+        macros: [],
+        touchpad: { mode: "zone_buttons", sensitivity: 1.2, tapToClick: false, twoFingerScroll: false, invertScroll: false },
+        gyro: { trigger: "hold_l2", outputTarget: "mouse", sensitivity: 1.45, invertY: false },
+        lightbar: { r: 56, g: 189, b: 248, batteryIndicator: false, chargingPulse: false, playerLeds: true },
+        rumbleLeftPct: 70,
+        rumbleRightPct: 85
+      }
+    ];
+    let controllerStore = {
+      activeProfileId: "default-native",
+      desktopProfileId: "default-native",
+      profiles: makeDefaultProfiles(),
+      autoRules: [
+        { id: "rule-cp77", matchExe: "Cyberpunk2077.exe", title: "Cyberpunk 2077", profileId: "default-native", enabled: true },
+        { id: "rule-er", matchExe: "eldenring.exe", title: "Elden Ring", profileId: "preset-x360", enabled: true }
+      ]
+    };
+    let driverStatus = {
+      vigemInstalled: true,
+      hidhideInstalled: true,
+      hidhideActive: false,
+      activeOutputMode: "passthrough",
+      virtualTargetConnected: false,
+      cloakedDeviceCount: 0,
+      vigemVersionNote: "ViGEmBus v1.22 Ready",
+      hidhideNote: "HidHide v1.5 Ready"
+    };
+    const mockDs4Xmls = [
+      {
+        filePath: "C:\\Users\\CouchGamer\\AppData\\Roaming\\DS4Windows\\Profiles\\Competitive FPS.xml",
+        name: "Competitive FPS",
+        outputMode: "virtual_x360",
+        mappedRules: 3,
+        warnings: []
+      },
+      {
+        filePath: "C:\\Users\\CouchGamer\\AppData\\Roaming\\DS4Windows\\Profiles\\PS4 Remote Classic.xml",
+        name: "PS4 Remote Classic",
+        outputMode: "virtual_ds4",
+        mappedRules: 1,
+        warnings: ["Lightbar rainbow effect converted to static RGB accent"]
+      }
+    ];
+    const syncDriverPreviewFromStore = () => {
+      const active = controllerStore.profiles.find((p) => p.id === controllerStore.activeProfileId) || controllerStore.profiles[0];
+      const mode = active?.outputMode ?? "passthrough";
+      driverStatus = {
+        ...driverStatus,
+        activeOutputMode: mode,
+        virtualTargetConnected: mode !== "passthrough" && driverStatus.vigemInstalled,
+        hidhideActive: mode !== "passthrough" && Boolean(active?.hidePhysicalPad) && driverStatus.hidhideInstalled,
+        cloakedDeviceCount: mode !== "passthrough" && Boolean(active?.hidePhysicalPad) && driverStatus.hidhideInstalled ? 1 : 0
+      };
+    };
+    const getSimulatedPad = () => {
+      const t = Date.now() / 1e3;
+      const active = controllerStore.profiles.find((p) => p.id === controllerStore.activeProfileId) || controllerStore.profiles[0];
+      const lx = controllerStreamActive ? Number((Math.sin(t * 1.15) * 0.42).toFixed(3)) : 0;
+      const ly = controllerStreamActive ? Number((Math.cos(t * 0.92) * 0.34).toFixed(3)) : 0;
+      const rx = controllerStreamActive ? Number((Math.sin(t * 1.7 + 1.1) * 0.56).toFixed(3)) : 0;
+      const ry = controllerStreamActive ? Number((Math.cos(t * 1.35 + 0.6) * 0.38).toFixed(3)) : 0;
+      const [shapedLx, shapedLy] = shapeStickPair(lx, ly, active.leftStick);
+      const [shapedRx, shapedRy] = shapeStickPair(rx, ry, active.rightStick);
+      const rumbleLive = Date.now() < simRumbleUntil;
+      return {
+        connected: true,
+        name: "Sony DualSense Wireless Controller (Preview)",
+        kind: "DualSense",
+        transport: "USB",
+        buttons: 0,
+        lx,
+        ly,
+        rx,
+        ry,
+        shapedLx,
+        shapedLy,
+        shapedRx,
+        shapedRy,
+        l2: controllerStreamActive ? Number((Math.max(0, Math.sin(t * 0.8)) * 0.65).toFixed(2)) : 0,
+        r2: controllerStreamActive ? Number((Math.max(0, Math.cos(t * 0.8)) * 0.55).toFixed(2)) : 0,
+        gyroX: Math.round(Math.sin(t * 1.4) * 18) + (simGyroBiasX - (settings.gyroBiasX ?? 0)),
+        gyroY: Math.round(Math.cos(t * 1.1) * 14) + (simGyroBiasY - (settings.gyroBiasY ?? 0)),
+        gyroZ: Math.round(Math.sin(t * 0.9) * 10) + (simGyroBiasZ - (settings.gyroBiasZ ?? 0)),
+        hasGyro: true,
+        touchActive: controllerStreamActive && Math.sin(t * 0.6) > 0.25,
+        touchCount: controllerStreamActive && Math.sin(t * 0.6) > 0.25 ? 1 : 0,
+        touchX: Number((0.5 + Math.sin(t * 1.3) * 0.32).toFixed(3)),
+        touchY: Number((0.5 + Math.cos(t * 1.1) * 0.28).toFixed(3)),
+        batteryPercent: 84,
+        charging: true,
+        airMouseActive: false,
+        activeProfileId: active.id,
+        activeProfileName: active.name,
+        activeOutputMode: active.outputMode,
+        autoSwitchedExe: null,
+        rumbleLeft: rumbleLive ? simRumbleLeft : 0,
+        rumbleRight: rumbleLive ? simRumbleRight : 0
+      };
+    };
+    let activeServerId = "srv-weekend";
+    let activeTextChannelId = "tc-general";
+    let activeDmId = null;
+    let activeFriendsFilter = "recent";
+    let connectedVcId = null;
+    let connectedDmCallId = null;
+    let selfMuted = false;
+    let selfDeafened = false;
+    let selfSpeaking = false;
+    let selfInputVol = 100;
+    let selfOutputVol = 100;
+    let selfStatus = "online";
+    let noiseSuppression = true;
+    let isScreenSharing = false;
+    let isWatchingStream = false;
+    let activeStreamOwner = null;
+    let incomingCall = null;
+    let outgoingCallName = null;
+    const userVolumes = /* @__PURE__ */ new Map();
+    const userLocalMuted = /* @__PURE__ */ new Map();
+    const pinnedVcIds = /* @__PURE__ */ new Set(["vc-lounge"]);
+    const servers = [
+      { id: "srv-weekend", name: "Weekend Squad", short: "WS", iconUrl: null, color: "#5865F2", unread: true, active: true, href: "/channels/srv-weekend/tc-general" },
+      { id: "srv-raiders", name: "Co-Op Raiders", short: "CR", iconUrl: null, color: "#23A55A", unread: false, active: false, href: "/channels/srv-raiders/tc-raid-chat" },
+      { id: "srv-lounge", name: "Indie Lounge", short: "IL", iconUrl: null, color: "#E11D48", unread: false, active: false, href: "/channels/srv-lounge/tc-indie" }
+    ];
+    const textChannelsByServer = {
+      "srv-weekend": [
+        { id: "tc-general", guildId: "srv-weekend", name: "general", active: true, unread: false },
+        { id: "tc-clips", guildId: "srv-weekend", name: "game-clips", active: false, unread: true },
+        { id: "tc-looking", guildId: "srv-weekend", name: "looking-for-group", active: false, unread: false }
+      ],
+      "srv-raiders": [
+        { id: "tc-raid-chat", guildId: "srv-raiders", name: "raid-planning", active: true, unread: false },
+        { id: "tc-builds", guildId: "srv-raiders", name: "loadouts", active: false, unread: false }
+      ],
+      "srv-lounge": [
+        { id: "tc-indie", guildId: "srv-lounge", name: "recommendations", active: true, unread: false },
+        { id: "tc-soundtrack", guildId: "srv-lounge", name: "soundtracks", active: false, unread: false }
+      ]
+    };
+    const voiceChannels = [
+      {
+        id: "vc-lounge",
+        guildId: "srv-weekend",
+        guildName: "Weekend Squad",
+        guildShort: "WS",
+        guildColor: "#5865F2",
+        name: "Living Room VC",
+        limit: 8,
+        pinned: true,
+        joined: false,
+        members: [
+          { id: "u-alex", name: "Alex", initials: "AL", avatarUrl: null, color: "#23A55A", muted: false, deafened: false, isSpeaking: true, isStreaming: true, isSelf: false, volume: 100 },
+          { id: "u-maya", name: "Maya", initials: "MA", avatarUrl: null, color: "#0284C7", muted: false, deafened: false, isSpeaking: false, isStreaming: false, isSelf: false, volume: 100 }
+        ]
+      },
+      {
+        id: "vc-ranked",
+        guildId: "srv-weekend",
+        guildName: "Weekend Squad",
+        guildShort: "WS",
+        guildColor: "#5865F2",
+        name: "Squad Comms",
+        limit: 4,
+        pinned: false,
+        joined: false,
+        members: []
+      },
+      {
+        id: "vc-raid",
+        guildId: "srv-raiders",
+        guildName: "Co-Op Raiders",
+        guildShort: "CR",
+        guildColor: "#23A55A",
+        name: "Boss Attempts",
+        limit: 6,
+        pinned: false,
+        joined: false,
+        members: [
+          { id: "u-jordan", name: "Jordan", initials: "JO", avatarUrl: null, color: "#D97706", muted: true, deafened: false, isSpeaking: false, isStreaming: false, isSelf: false, volume: 100 }
+        ]
+      },
+      {
+        id: "vc-chill",
+        guildId: "srv-lounge",
+        guildName: "Indie Lounge",
+        guildShort: "IL",
+        guildColor: "#E11D48",
+        name: "Late Night Chill",
+        limit: 0,
+        pinned: false,
+        joined: false,
+        members: []
+      }
+    ];
+    const friends = [
+      {
+        id: "fr-alex",
+        name: "Alex",
+        initials: "AL",
+        avatarUrl: null,
+        color: "#23A55A",
+        status: "ingame",
+        statusText: "Playing Helldivers 2",
+        activityGame: "Helldivers 2",
+        unread: true,
+        href: "/channels/@me/fr-alex",
+        isGroup: false,
+        memberCount: null,
+        groupMembers: [],
+        activeCall: false
+      },
+      {
+        id: "fr-maya",
+        name: "Maya",
+        initials: "MA",
+        avatarUrl: null,
+        color: "#0284C7",
+        status: "online",
+        statusText: "Online",
+        activityGame: null,
+        unread: false,
+        href: "/channels/@me/fr-maya",
+        isGroup: false,
+        memberCount: null,
+        groupMembers: [],
+        activeCall: true,
+        callParticipants: [
+          { id: "u-maya", name: "Maya", initials: "MA", avatarUrl: null, color: "#0284C7", muted: false, deafened: false, isSpeaking: true, isSelf: false, volume: 100 }
+        ]
+      },
+      {
+        id: "fr-jordan",
+        name: "Jordan",
+        initials: "JO",
+        avatarUrl: null,
+        color: "#D97706",
+        status: "ingame",
+        statusText: "Playing Elden Ring",
+        activityGame: "Elden Ring",
+        unread: false,
+        href: "/channels/@me/fr-jordan",
+        isGroup: false,
+        memberCount: null,
+        groupMembers: []
+      },
+      {
+        id: "fr-couch-trio",
+        name: "Couch Trio",
+        initials: "CT",
+        avatarUrl: null,
+        color: "#7C3AED",
+        status: "online",
+        statusText: "3 Members",
+        activityGame: null,
+        unread: false,
+        href: "/channels/@me/fr-couch-trio",
+        isGroup: true,
+        memberCount: 3,
+        groupMembers: ["Alex", "Maya", "CouchGamer"]
+      },
+      {
+        id: "fr-sam",
+        name: "Sam",
+        initials: "SA",
+        avatarUrl: null,
+        color: "#059669",
+        status: "idle",
+        statusText: "Idle",
+        activityGame: null,
+        unread: false,
+        href: "/channels/@me/fr-sam",
+        isGroup: false,
+        memberCount: null,
+        groupMembers: []
+      }
+    ];
+    let friendsDirectory = [
+      { id: "fr-alex", name: "Alex", username: "alex_plays", initials: "AL", avatarUrl: null, color: "#23A55A", status: "ingame", statusText: "Playing Helldivers 2", activityGame: "Helldivers 2", relation: "online" },
+      { id: "fr-maya", name: "Maya", username: "maya_gg", initials: "MA", avatarUrl: null, color: "#0284C7", status: "online", statusText: "Online", activityGame: null, relation: "online" },
+      { id: "fr-jordan", name: "Jordan", username: "jordan_r", initials: "JO", avatarUrl: null, color: "#D97706", status: "ingame", statusText: "Playing Elden Ring", activityGame: "Elden Ring", relation: "online" },
+      { id: "fr-sam", name: "Sam", username: "samurai_99", initials: "SA", avatarUrl: null, color: "#059669", status: "idle", statusText: "Idle", activityGame: null, relation: "all" },
+      { id: "fr-taylor", name: "Taylor", username: "taylor_tv", initials: "TA", avatarUrl: null, color: "#E11D48", status: "offline", statusText: "Offline", activityGame: null, relation: "all" },
+      { id: "req-riley", name: "Riley", username: "riley_coop", initials: "RI", avatarUrl: null, color: "#5865F2", status: "online", statusText: "Incoming Friend Request", activityGame: null, relation: "pending_in" }
+    ];
+    const messagesByBucket = {
+      "tc-general": [
+        { id: "m1", author: "Alex", initials: "AL", avatarUrl: null, color: "#23A55A", time: "8:12 PM", text: "TV calibration looks crisp at 120Hz. Hop into Living Room VC when ready!", reactions: [{ emoji: "\u{1F525}", count: 2, selfReacted: true }] },
+        { id: "m2", author: "Maya", initials: "MA", avatarUrl: null, color: "#0284C7", time: "8:14 PM", text: "Grabbing a snack, queuing up Helldivers in 2 mins \u{1F3AE}", replyToAuthor: "Alex", replyToText: "TV calibration looks crisp at 120Hz." }
+      ],
+      "tc-clips": [
+        { id: "m3", author: "Jordan", initials: "JO", avatarUrl: null, color: "#D97706", time: "7:48 PM", text: "That extraction dive with 0.2s left on the clock was unreal!" }
+      ],
+      "tc-looking": [
+        { id: "m4", author: "Alex", initials: "AL", avatarUrl: null, color: "#23A55A", time: "7:10 PM", text: "Need 1 more for difficulty 8 tonight." }
+      ],
+      "tc-raid-chat": [
+        { id: "m5", author: "Jordan", initials: "JO", avatarUrl: null, color: "#D97706", time: "6:55 PM", text: "Meet in Boss Attempts VC before 9 PM." }
+      ],
+      "tc-builds": [
+        { id: "m6", author: "Sam", initials: "SA", avatarUrl: null, color: "#059669", time: "5:30 PM", text: "Running heavy armor + arc thrower tonight." }
+      ],
+      "tc-indie": [
+        { id: "m7", author: "Maya", initials: "MA", avatarUrl: null, color: "#0284C7", time: "4:20 PM", text: "Hades II runs locked at 120fps on the couch rig!" }
+      ],
+      "tc-soundtrack": [
+        { id: "m8", author: "CouchGamer", initials: "CG", avatarUrl: null, color: "#5865F2", time: "3:15 PM", text: "Synthwave playlist in Music tab hits different on the soundbar." }
+      ],
+      "fr-alex": [
+        { id: "dm1", author: "Alex", initials: "AL", avatarUrl: null, color: "#23A55A", time: "8:11 PM", text: "Yo, controller charged up? Ready for a few drops?" }
+      ],
+      "fr-maya": [
+        { id: "dm2", author: "Maya", initials: "MA", avatarUrl: null, color: "#0284C7", time: "8:05 PM", text: "Started a quick DM call while waiting on the squad." }
+      ],
+      "fr-jordan": [
+        { id: "dm3", author: "Jordan", initials: "JO", avatarUrl: null, color: "#D97706", time: "Yesterday", text: "GGs! Let me know when you launch Elden Ring." }
+      ],
+      "fr-couch-trio": [
+        { id: "dm4", author: "Alex", initials: "AL", avatarUrl: null, color: "#23A55A", time: "7:55 PM", text: "Squad group chat is live." }
+      ],
+      "fr-sam": [
+        { id: "dm5", author: "Sam", initials: "SA", avatarUrl: null, color: "#059669", time: "Yesterday", text: "Catch you on tomorrow night!" }
+      ]
+    };
+    const soundboardClips = [
+      { id: "sb-horn", name: "Airhorn", emoji: "\u{1F4E3}" },
+      { id: "sb-gg", name: "GG Drumroll", emoji: "\u{1F941}" },
+      { id: "sb-quack", name: "Quack", emoji: "\u{1F986}" },
+      { id: "sb-golf", name: "Golf Clap", emoji: "\u{1F44F}" }
+    ];
+    const getActiveBucket = () => activeDmId || activeTextChannelId;
+    const getVoiceParticipants = () => {
+      const selfMember = {
+        id: "u-self",
+        name: "CouchGamer",
+        initials: "CG",
+        avatarUrl: null,
+        color: "#5865F2",
+        muted: selfMuted,
+        deafened: selfDeafened,
+        isSpeaking: !selfMuted && selfSpeaking,
+        isStreaming: isScreenSharing,
+        isSelf: true,
+        volume: 100
+      };
+      if (connectedVcId) {
+        const vc = voiceChannels.find((c) => c.id === connectedVcId);
+        if (!vc) return [];
+        return [
+          selfMember,
+          ...vc.members.map((m) => ({
+            ...m,
+            volume: userVolumes.get(m.id) ?? m.volume,
+            localMuted: userLocalMuted.get(m.id) ?? false
+          }))
+        ];
+      }
+      if (connectedDmCallId) {
+        const fr = friends.find((f) => f.id === connectedDmCallId);
+        if (!fr) return [selfMember];
+        const peer = {
+          id: `u-${fr.id}`,
+          name: fr.name,
+          initials: fr.initials,
+          avatarUrl: fr.avatarUrl,
+          color: fr.color,
+          muted: false,
+          deafened: false,
+          isSpeaking: true,
+          isSelf: false,
+          volume: userVolumes.get(`u-${fr.id}`) ?? 100,
+          localMuted: userLocalMuted.get(`u-${fr.id}`) ?? false
+        };
+        return [selfMember, peer];
+      }
+      return [];
+    };
+    const buildSnapshot = () => {
+      const activeServer = servers.find((s) => s.id === activeServerId) || servers[0];
+      const textChannels = (textChannelsByServer[activeServer.id] || []).map((c) => ({
+        ...c,
+        active: !activeDmId && c.id === activeTextChannelId
+      }));
+      const activeTextCh = textChannels.find((c) => c.id === activeTextChannelId) || textChannels[0];
+      const activeDm = activeDmId ? friends.find((f) => f.id === activeDmId) : null;
+      const participants = getVoiceParticipants();
+      const inVoice = Boolean(connectedVcId || connectedDmCallId);
+      const joinedVc = connectedVcId ? voiceChannels.find((c) => c.id === connectedVcId) : null;
+      const joinedDm = connectedDmCallId ? friends.find((f) => f.id === connectedDmCallId) : null;
+      const mappedVcs = voiceChannels.map((vc) => ({
+        ...vc,
+        pinned: pinnedVcIds.has(vc.id),
+        joined: vc.id === connectedVcId,
+        members: vc.id === connectedVcId ? participants : vc.members.map((m) => ({
+          ...m,
+          volume: userVolumes.get(m.id) ?? m.volume,
+          localMuted: userLocalMuted.get(m.id) ?? false
+        }))
+      }));
+      const ongoingDmCalls = friends.filter((f) => f.activeCall && f.id !== connectedDmCallId).map((f) => ({
+        friendId: f.id,
+        dmId: f.id,
+        name: f.name,
+        initials: f.initials,
+        avatarUrl: f.avatarUrl,
+        color: f.color,
+        href: f.href,
+        isGroup: f.isGroup,
+        participants: f.callParticipants || []
+      }));
+      const activeChannelName = activeDm ? activeDm.name : activeTextCh?.name || "general";
+      const activeServerName = activeDm ? "Direct Messages" : activeServer.name;
+      return {
+        authenticated: true,
+        inVoice,
+        connectedDmId: connectedDmCallId ?? void 0,
+        outgoingCallName,
+        isScreenSharing,
+        isWatchingStream,
+        activeStreamOwner,
+        soundboardClips,
+        incomingCall,
+        ongoingDmCalls,
+        voiceChannelName: joinedVc ? joinedVc.name : joinedDm ? `${joinedDm.name} Call` : "",
+        voiceServerName: joinedVc ? joinedVc.guildName : joinedDm ? "Direct Voice" : "",
+        selfName: "CouchGamer",
+        selfInitials: "CG",
+        selfAvatarUrl: null,
+        selfMuted,
+        selfDeafened,
+        selfSpeaking: inVoice && !selfMuted && selfSpeaking,
+        selfInputVolume: selfInputVol,
+        selfOutputVolume: selfOutputVol,
+        selfStatus,
+        noiseSuppression,
+        participants,
+        voiceChannels: mappedVcs,
+        textChannels,
+        friends: friends.map((f) => ({ ...f })),
+        friendsDirectory: friendsDirectory.map((d) => ({ ...d })),
+        activeFriendsFilter,
+        servers: servers.map((s) => ({ ...s, active: !activeDmId && s.id === activeServerId })),
+        activeChannelName,
+        activeServerName,
+        messages: [...messagesByBucket[getActiveBucket()] || []]
+      };
+    };
+    let notifyClassicDom = () => {
+    };
+    const syncVoiceToState = (inVoice) => {
+      if (hudState.inVoice !== inVoice) {
+        hudState = { ...hudState, inVoice };
+        if (!inVoice && hudState.mode === "PIP_VOICE") {
+          hudState = { ...hudState, mode: "HIDDEN" };
+        }
+        window.__COUCHCORD_SYNC__?.({ ...hudState });
+        renderWebRestoreDock();
+      }
+    };
+    const discordBackend = {
+      getSnapshot: buildSnapshot,
+      setActiveFriendsFilter(tab) {
+        activeFriendsFilter = tab;
+      },
+      joinVoiceChannel(channelId, guildId) {
+        const target = voiceChannels.find((v) => v.id === channelId || v.name === channelId);
+        if (!target) return false;
+        connectedDmCallId = null;
+        connectedVcId = target.id;
+        if (guildId) activeServerId = guildId;
+        outgoingCallName = null;
+        syncVoiceToState(true);
+        notifyClassicDom();
+        return true;
+      },
+      disconnectVoice() {
+        connectedVcId = null;
+        connectedDmCallId = null;
+        isScreenSharing = false;
+        isWatchingStream = false;
+        activeStreamOwner = null;
+        outgoingCallName = null;
+        syncVoiceToState(false);
+        notifyClassicDom();
+        return true;
+      },
+      selectServer(guildId) {
+        const srv = servers.find((s) => s.id === guildId || s.href === guildId);
+        if (!srv) return false;
+        activeDmId = null;
+        activeServerId = srv.id;
+        srv.unread = false;
+        const firstCh = textChannelsByServer[srv.id]?.[0];
+        if (firstCh) activeTextChannelId = firstCh.id;
+        notifyClassicDom();
+        return true;
+      },
+      selectTextChannel(channelId, guildId) {
+        if (guildId) activeServerId = guildId;
+        const list = textChannelsByServer[activeServerId] || [];
+        const found = list.find((c) => c.id === channelId || c.name === channelId);
+        if (!found) return false;
+        activeDmId = null;
+        activeTextChannelId = found.id;
+        found.unread = false;
+        notifyClassicDom();
+        return true;
+      },
+      openDm(friendIdOrHref) {
+        const fr = friends.find(
+          (f) => f.id === friendIdOrHref || f.href === friendIdOrHref || f.name.toLowerCase() === friendIdOrHref.toLowerCase()
+        );
+        if (!fr) return false;
+        activeDmId = fr.id;
+        fr.unread = false;
+        notifyClassicDom();
+        return true;
+      },
+      callFriend(friendIdOrHref) {
+        const fr = friends.find(
+          (f) => f.id === friendIdOrHref || f.href === friendIdOrHref || f.name.toLowerCase() === friendIdOrHref.toLowerCase()
+        );
+        if (!fr) return false;
+        connectedVcId = null;
+        connectedDmCallId = fr.id;
+        activeDmId = fr.id;
+        outgoingCallName = null;
+        syncVoiceToState(true);
+        notifyClassicDom();
+        return true;
+      },
+      cancelOutgoingCall() {
+        outgoingCallName = null;
+        return true;
+      },
+      answerIncomingCall() {
+        if (!incomingCall) return false;
+        const caller = friends.find((f) => f.name === incomingCall?.callerName) || friends[0];
+        incomingCall = null;
+        connectedVcId = null;
+        connectedDmCallId = caller.id;
+        syncVoiceToState(true);
+        notifyClassicDom();
+        return true;
+      },
+      declineIncomingCall() {
+        incomingCall = null;
+        notifyClassicDom();
+        return true;
+      },
+      toggleSelfMute() {
+        selfMuted = !selfMuted;
+        if (!selfMuted) selfDeafened = false;
+        notifyClassicDom();
+        return true;
+      },
+      toggleSelfDeafen() {
+        selfDeafened = !selfDeafened;
+        if (selfDeafened) selfMuted = true;
+        notifyClassicDom();
+        return true;
+      },
+      setUserVolume(userId, percent) {
+        const clamped = Math.max(0, Math.min(200, Math.round(percent)));
+        userVolumes.set(userId, clamped);
+        return clamped;
+      },
+      toggleUserLocalMute(userId) {
+        const next = !(userLocalMuted.get(userId) ?? false);
+        userLocalMuted.set(userId, next);
+        return true;
+      },
+      setDiscordOwnVolume(kind, percent) {
+        const clamped = Math.max(0, Math.min(200, Math.round(percent)));
+        if (kind === "input") selfInputVol = clamped;
+        else selfOutputVol = clamped;
+        return clamped;
+      },
+      toggleNoiseSuppression() {
+        noiseSuppression = !noiseSuppression;
+        return true;
+      },
+      setSelfPresence(status) {
+        selfStatus = status;
+        return true;
+      },
+      togglePinChannel(channelId) {
+        if (pinnedVcIds.has(channelId)) pinnedVcIds.delete(channelId);
+        else pinnedVcIds.add(channelId);
+      },
+      sendMessageToTextbox(_textbox, text) {
+        const clean = text.trim();
+        if (!clean) return false;
+        const bucket = getActiveBucket();
+        if (!messagesByBucket[bucket]) messagesByBucket[bucket] = [];
+        const now = /* @__PURE__ */ new Date();
+        const time = now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+        messagesByBucket[bucket].push({
+          id: `msg-${Date.now()}`,
+          author: "CouchGamer",
+          initials: "CG",
+          avatarUrl: null,
+          color: "#5865F2",
+          time,
+          text: clean
+        });
+        notifyClassicDom();
+        return true;
+      },
+      replyToMessage(msgId, text) {
+        const bucket = getActiveBucket();
+        const list = messagesByBucket[bucket] || [];
+        const orig = list.find((m) => m.id === msgId);
+        const now = /* @__PURE__ */ new Date();
+        const time = now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+        list.push({
+          id: `msg-${Date.now()}`,
+          author: "CouchGamer",
+          initials: "CG",
+          avatarUrl: null,
+          color: "#5865F2",
+          time,
+          text: text.trim(),
+          replyToAuthor: orig?.author ?? null,
+          replyToText: orig?.text ?? null
+        });
+        messagesByBucket[bucket] = list;
+        notifyClassicDom();
+        return true;
+      },
+      reactToMessage(msgId, emoji) {
+        const bucket = getActiveBucket();
+        const list = messagesByBucket[bucket] || [];
+        const target = list.find((m) => m.id === msgId);
+        if (!target) return false;
+        const reactions = [...target.reactions || []];
+        const existing = reactions.find((r) => r.emoji === emoji);
+        if (existing) {
+          if (existing.selfReacted) {
+            existing.count -= 1;
+            existing.selfReacted = false;
+          } else {
+            existing.count += 1;
+            existing.selfReacted = true;
+          }
+          target.reactions = reactions.filter((r) => r.count > 0);
+        } else {
+          reactions.push({ emoji, count: 1, selfReacted: true });
+          target.reactions = reactions;
+        }
+        notifyClassicDom();
+        return true;
+      },
+      markChannelRead() {
+        const list = textChannelsByServer[activeServerId] || [];
+        list.forEach((c) => {
+          if (c.id === activeTextChannelId) c.unread = false;
+        });
+        const srv = servers.find((s) => s.id === activeServerId);
+        if (srv) srv.unread = list.some((c) => c.unread);
+        return true;
+      },
+      messageDirectoryFriend(idOrName) {
+        const fr = friends.find(
+          (f) => f.id === idOrName || f.name.toLowerCase() === idOrName.toLowerCase()
+        );
+        if (fr) {
+          activeDmId = fr.id;
+          return true;
+        }
+        const dir = friendsDirectory.find(
+          (d) => d.id === idOrName || d.name.toLowerCase() === idOrName.toLowerCase()
+        );
+        if (!dir) return false;
+        const created = {
+          id: dir.id,
+          name: dir.name,
+          initials: dir.initials,
+          avatarUrl: dir.avatarUrl,
+          color: dir.color,
+          status: dir.status,
+          statusText: dir.statusText,
+          activityGame: dir.activityGame,
+          unread: false,
+          href: `/channels/@me/${dir.id}`,
+          isGroup: false,
+          memberCount: null,
+          groupMembers: []
+        };
+        friends.unshift(created);
+        activeDmId = created.id;
+        return true;
+      },
+      callDirectoryFriend(idOrName) {
+        this.messageDirectoryFriend(idOrName);
+        if (activeDmId) {
+          return this.callFriend(activeDmId);
+        }
+        return false;
+      },
+      respondFriendRequest(idOrName, accept) {
+        const idx = friendsDirectory.findIndex(
+          (d) => d.id === idOrName || d.name.toLowerCase() === idOrName.toLowerCase()
+        );
+        if (idx === -1) return false;
+        const target = friendsDirectory[idx];
+        if (accept) {
+          target.relation = "online";
+          target.statusText = "Online";
+          if (!friends.some((f) => f.id === target.id)) {
+            friends.push({
+              id: target.id,
+              name: target.name,
+              initials: target.initials,
+              avatarUrl: target.avatarUrl,
+              color: target.color,
+              status: target.status,
+              statusText: "Online",
+              unread: false,
+              href: `/channels/@me/${target.id}`,
+              isGroup: false,
+              memberCount: null,
+              groupMembers: []
+            });
+          }
+        } else {
+          friendsDirectory = friendsDirectory.filter((_, i) => i !== idx);
+        }
+        return true;
+      },
+      sendFriendRequest(username) {
+        const clean = username.trim();
+        if (!clean) return false;
+        const id = `req-${Date.now()}`;
+        friendsDirectory.push({
+          id,
+          name: clean,
+          username: clean.toLowerCase(),
+          initials: clean.slice(0, 2).toUpperCase(),
+          avatarUrl: null,
+          color: "#5865F2",
+          status: "offline",
+          statusText: "Outgoing Friend Request",
+          relation: "pending_out"
+        });
+        return true;
+      },
+      createGroupDm(friendNames) {
+        if (!friendNames.length) return false;
+        const id = `grp-${Date.now()}`;
+        const title = friendNames.slice(0, 3).join(", ");
+        friends.unshift({
+          id,
+          name: title,
+          initials: "GR",
+          avatarUrl: null,
+          color: "#7C3AED",
+          status: "online",
+          statusText: `${friendNames.length + 1} Members`,
+          unread: false,
+          href: `/channels/@me/${id}`,
+          isGroup: true,
+          memberCount: friendNames.length + 1,
+          groupMembers: [...friendNames, "CouchGamer"]
+        });
+        activeDmId = id;
+        messagesByBucket[id] = [];
+        return true;
+      },
+      inviteFriendsToActiveDm(friendNames) {
+        if (!activeDmId) return false;
+        const grp = friends.find((f) => f.id === activeDmId);
+        if (!grp) return false;
+        const merged = Array.from(/* @__PURE__ */ new Set([...grp.groupMembers, ...friendNames]));
+        grp.groupMembers = merged;
+        grp.isGroup = merged.length > 2;
+        grp.memberCount = merged.length;
+        return true;
+      },
+      watchStream(memberName) {
+        if (!connectedVcId && !connectedDmCallId) return false;
+        isWatchingStream = true;
+        activeStreamOwner = memberName || "Alex";
+        return true;
+      },
+      stopWatchingStream() {
+        isWatchingStream = false;
+        activeStreamOwner = null;
+        return true;
+      },
+      toggleScreenShare() {
+        if (!connectedVcId && !connectedDmCallId) return false;
+        isScreenSharing = !isScreenSharing;
+        return true;
+      },
+      playSoundboardClip(idOrName) {
+        const clip = soundboardClips.find((c) => c.id === idOrName || c.name === idOrName);
+        window.__COUCHCORD_HUD_EVENT__?.({
+          kind: "toast",
+          title: clip ? `${clip.emoji} ${clip.name}` : "Soundboard",
+          subtitle: "Played in voice channel",
+          tone: "blurple"
+        });
+        return true;
+      },
+      findActiveTextbox() {
+        return document.querySelector('#app-mount [role="textbox"]');
+      },
+      openDiscordSettings() {
+        return true;
+      }
+    };
+    window.__COUCHCORD_WEB_DISCORD__ = discordBackend;
+    const renderClassicDiscordDom = () => {
+      const mount = document.getElementById("app-mount");
+      if (!mount || mount.getAttribute("data-cc-web-mock") !== "1") return;
+      const snap = buildSnapshot();
+      const listCh = textChannelsByServer[activeServerId] || [];
+      const srvVcs = voiceChannels.filter((v) => v.guildId === activeServerId);
+      mount.innerHTML = `
+      <div style="display:grid;grid-template-columns:76px 260px 1fr;width:100vw;height:100vh;background:#313338;color:#f2f3f5;font-family:'Segoe UI',system-ui,sans-serif;">
+        <nav aria-label="Servers" data-list-id="guildsnav" style="background:#1e1f22;display:flex;flex-direction:column;align-items:center;gap:10px;padding:12px 0;overflow-y:auto;">
+          ${servers.map(
+        (s) => `
+            <button type="button"
+                    data-list-item-id="guildsnav___${s.id}"
+                    data-cc-web-srv="${s.id}"
+                    aria-label="${s.name}"
+                    style="width:50px;height:50px;border-radius:${s.id === activeServerId && !activeDmId ? "16px" : "50%"};border:none;background:${s.color};color:#fff;font-weight:800;font-size:15px;cursor:pointer;">
+              ${s.short}
+            </button>`
+      ).join("")}
+        </nav>
+        <aside style="background:#2b2d31;display:flex;flex-direction:column;border-right:1px solid rgba(255,255,255,0.06);">
+          <div style="padding:14px 16px;font-weight:800;font-size:16px;border-bottom:1px solid rgba(255,255,255,0.06);">
+            ${snap.activeServerName}
+          </div>
+          <div style="flex:1;overflow-y:auto;padding:10px 8px;display:flex;flex-direction:column;gap:4px;">
+            <div style="font-size:11px;font-weight:800;color:#949ba4;padding:4px 8px;letter-spacing:0.06em;">TEXT CHANNELS</div>
+            ${listCh.map(
+        (c) => `
+              <button type="button"
+                      data-list-item-id="channels___${c.id}"
+                      data-cc-web-tc="${c.id}"
+                      style="text-align:left;border:none;border-radius:8px;padding:8px 10px;background:${!activeDmId && c.id === activeTextChannelId ? "rgba(255,255,255,0.1)" : "transparent"};color:#dbdee1;cursor:pointer;font-weight:600;">
+                # ${c.name}
+              </button>`
+      ).join("")}
+            <div style="font-size:11px;font-weight:800;color:#949ba4;padding:10px 8px 4px;letter-spacing:0.06em;">VOICE CHANNELS</div>
+            ${srvVcs.map(
+        (v) => `
+              <button type="button"
+                      data-list-item-id="channels___${v.id}"
+                      data-cc-web-vc="${v.id}"
+                      style="text-align:left;border:none;border-radius:8px;padding:8px 10px;background:${v.id === connectedVcId ? "rgba(35,165,90,0.2)" : "transparent"};color:#dbdee1;cursor:pointer;font-weight:600;">
+                \u{1F50A} ${v.name} (${v.members.length + (v.id === connectedVcId ? 1 : 0)})
+              </button>`
+      ).join("")}
+            <div style="font-size:11px;font-weight:800;color:#949ba4;padding:10px 8px 4px;letter-spacing:0.06em;">DIRECT MESSAGES</div>
+            ${friends.map(
+        (f) => `
+              <a href="#dm-${f.id}"
+                 data-list-item-id="private-channels-${f.id}"
+                 data-cc-web-dm="${f.id}"
+                 style="text-decoration:none;border-radius:8px;padding:8px 10px;background:${activeDmId === f.id ? "rgba(255,255,255,0.1)" : "transparent"};color:#dbdee1;font-weight:600;display:block;">
+                ${f.name}
+              </a>`
+      ).join("")}
+          </div>
+          <div aria-label="User area" class="panels_web" style="background:#232428;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div style="min-width:0;">
+              <div style="font-weight:800;font-size:14px;">CouchGamer</div>
+              <div style="font-size:12px;color:#949ba4;">${snap.inVoice ? `In ${snap.voiceChannelName}` : "Online"}</div>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button type="button" aria-label="${selfMuted ? "Unmute" : "Mute"}" data-cc-web-mute style="background:#313338;color:#fff;border:none;border-radius:6px;padding:6px 8px;cursor:pointer;">${selfMuted ? "\u{1F507}" : "\u{1F399}\uFE0F"}</button>
+              <button type="button" aria-label="${selfDeafened ? "Undeafen" : "Deafen"}" data-cc-web-deaf style="background:#313338;color:#fff;border:none;border-radius:6px;padding:6px 8px;cursor:pointer;">\u{1F3A7}</button>
+              ${snap.inVoice ? '<button type="button" aria-label="Disconnect" data-cc-web-leave style="background:#da373c;color:#fff;border:none;border-radius:6px;padding:6px 8px;cursor:pointer;">\u2715</button>' : ""}
+            </div>
+          </div>
+        </aside>
+        <main style="display:flex;flex-direction:column;height:100vh;padding-bottom:48px;box-sizing:border-box;">
+          <header style="padding:14px 20px;border-bottom:1px solid rgba(255,255,255,0.06);font-weight:800;font-size:17px;">
+            ${activeDmId ? `@ ${snap.activeChannelName}` : `# ${snap.activeChannelName}`}
+          </header>
+          <div style="flex:1;overflow-y:auto;padding:16px 20px;display:flex;flex-direction:column;gap:12px;">
+            ${snap.messages.map(
+        (m) => `
+              <div id="chat-messages-${m.id}" class="messageListItem" style="padding:8px 12px;border-radius:10px;background:rgba(255,255,255,0.03);">
+                <div style="display:flex;align-items:baseline;gap:8px;">
+                  <strong style="color:#fff;">${m.author}</strong>
+                  <span style="font-size:12px;color:#949ba4;">${m.time}</span>
+                </div>
+                <div id="message-content-${m.id}" style="margin-top:4px;color:#dbdee1;">${m.text}</div>
+              </div>`
+      ).join("")}
+          </div>
+          <div style="padding:12px 20px;">
+            <div role="textbox"
+                 contenteditable="true"
+                 aria-label="Message ${snap.activeChannelName}"
+                 data-cc-web-textbox
+                 style="background:#383a40;border-radius:10px;padding:12px 16px;color:#dbdee1;min-height:22px;outline:none;">
+              Message #${snap.activeChannelName} (Press Cross / Enter for Controller OSK)
+            </div>
+          </div>
+        </main>
+      </div>
+    `;
+      mount.querySelectorAll("[data-cc-web-srv]").forEach((el) => {
+        el.addEventListener("click", () => {
+          const id = el.getAttribute("data-cc-web-srv");
+          if (id) discordBackend.selectServer(id);
+        });
+      });
+      mount.querySelectorAll("[data-cc-web-tc]").forEach((el) => {
+        el.addEventListener("click", () => {
+          const id = el.getAttribute("data-cc-web-tc");
+          if (id) discordBackend.selectTextChannel(id);
+        });
+      });
+      mount.querySelectorAll("[data-cc-web-vc]").forEach((el) => {
+        el.addEventListener("click", () => {
+          const id = el.getAttribute("data-cc-web-vc");
+          if (id) discordBackend.joinVoiceChannel(id);
+        });
+      });
+      mount.querySelectorAll("[data-cc-web-dm]").forEach((el) => {
+        el.addEventListener("click", (e) => {
+          e.preventDefault();
+          const id = el.getAttribute("data-cc-web-dm");
+          if (id) discordBackend.openDm(id);
+        });
+      });
+      mount.querySelector("[data-cc-web-mute]")?.addEventListener("click", () => {
+        discordBackend.toggleSelfMute();
+      });
+      mount.querySelector("[data-cc-web-deaf]")?.addEventListener("click", () => {
+        discordBackend.toggleSelfDeafen();
+      });
+      mount.querySelector("[data-cc-web-leave]")?.addEventListener("click", () => {
+        discordBackend.disconnectVoice();
+      });
+    };
+    notifyClassicDom = () => {
+      renderClassicDiscordDom();
+    };
+    renderClassicDiscordDom();
+    let btEnabled = true;
+    let wifiEnabled = true;
+    let autostartEnabled = false;
+    let preferredOutputId = settings.preferredAudioOutputId ?? "out-hdmi";
+    let preferredInputId = settings.preferredAudioInputId ?? "in-headset";
+    let audioHijackGuard = settings.audioHijackGuard ?? true;
+    let defaultOutputId = "out-hdmi";
+    let defaultInputId = "in-headset";
+    let defaultOutputVolume = 78;
+    let defaultOutputMuted = false;
+    let defaultInputVolume = 92;
+    let defaultInputMuted = false;
+    let ramMb = 164;
+    const btDevices = [
+      { id: "bt-ds5", name: "DualSense Wireless Controller", connected: true, category: "Controller" },
+      { id: "bt-sony", name: "WH-1000XM5 Living Room", connected: false, category: "Audio" }
+    ];
+    const wifiNetworks = [
+      { ssid: "LivingRoom_5G", signal: "96%", connected: true },
+      { ssid: "LivingRoom_2.4G", signal: "88%", connected: false },
+      { ssid: "Guest_WiFi", signal: "72%", connected: false }
+    ];
+    const displayState = {
+      name: "LG OLED C3 4K TV",
+      width: 3840,
+      height: 2160,
+      refreshHz: 120,
+      availableRates: [60, 120],
+      scalePercent: 150,
+      hdrSupported: true,
+      hdrEnabled: true
+    };
+    const appSessions = [
+      { pid: 4120, exeName: "Discord.exe", displayName: "Discord Voice", volume: 100, muted: false, isComms: true, isGame: false },
+      { pid: 8810, exeName: "Cyberpunk2077.exe", displayName: "Cyberpunk 2077", volume: 82, muted: false, isComms: false, isGame: true },
+      { pid: 5230, exeName: "Spotify.exe", displayName: "Spotify Web Player", volume: 68, muted: false, isComms: false, isGame: false },
+      { pid: 2940, exeName: "Playnite.FullscreenApp.exe", displayName: "Playnite Fullscreen", volume: 90, muted: false, isComms: false, isGame: false }
+    ];
+    const runningApps = [
+      { hwnd: 101, pid: 8810, title: "Cyberpunk 2077 (Phantom Liberty)", exeName: "Cyberpunk2077.exe", isGame: true },
+      { hwnd: 102, pid: 2940, title: "Playnite Fullscreen", exeName: "Playnite.FullscreenApp.exe", isGame: false }
+    ];
+    const launchers = [
+      { id: "playnite", name: "Playnite", running: true, hwnd: 102 },
+      { id: "steam", name: "Steam Big Picture", running: true, hwnd: 103 },
+      { id: "epic", name: "Epic Games", running: false, hwnd: null },
+      { id: "xbox", name: "Xbox App", running: false, hwnd: null }
+    ];
+    const gameLibrary = [
+      { id: "game-cp77", title: "Cyberpunk 2077", store: "Steam", launchUri: "steam://run/1091500", lastPlayed: Date.now() - 36e5, isRunning: true, hwnd: 101, hasCover: true },
+      { id: "game-hd2", title: "Helldivers 2", store: "Steam", launchUri: "steam://run/553850", lastPlayed: Date.now() - 864e5, isRunning: false, hwnd: null, hasCover: true },
+      { id: "game-er", title: "Elden Ring", store: "Steam", launchUri: "steam://run/1245620", lastPlayed: Date.now() - 1728e5, isRunning: false, hwnd: null, hasCover: true },
+      { id: "game-bg3", title: "Baldur's Gate 3", store: "GOG", launchUri: "goggalaxy://runGame/1456460669", lastPlayed: Date.now() - 2592e5, isRunning: false, hwnd: null, hasCover: true },
+      { id: "game-fh5", title: "Forza Horizon 5", store: "Xbox", launchUri: "ms-xbox://fh5", lastPlayed: Date.now() - 4e8, isRunning: false, hwnd: null, hasCover: true },
+      { id: "game-hades2", title: "Hades II", store: "Steam", launchUri: "steam://run/1145350", lastPlayed: Date.now() - 5e8, isRunning: false, hwnd: null, hasCover: true }
+    ];
+    const gameCoverMap = {
+      "game-cp77": makeCoverDataUrl("Cyberpunk 2077", "#eab308", "#be123c"),
+      "game-hd2": makeCoverDataUrl("Helldivers 2", "#f59e0b", "#1e293b"),
+      "game-er": makeCoverDataUrl("Elden Ring", "#b45309", "#0f172a"),
+      "game-bg3": makeCoverDataUrl("Baldur's Gate 3", "#7c3aed", "#1e1b4b"),
+      "game-fh5": makeCoverDataUrl("Forza Horizon 5", "#ec4899", "#2563eb"),
+      "game-hades2": makeCoverDataUrl("Hades II", "#10b981", "#0f172a")
+    };
+    const getSystemSnapshot = () => {
+      const cpu = 22 + Math.round(Math.sin(Date.now() / 3200) * 6 + 6);
+      const gpu = 48 + Math.round(Math.cos(Date.now() / 4100) * 9 + 8);
+      return {
+        apps: [...runningApps],
+        playniteRunning: launchers[0].running,
+        playniteInstalled: true,
+        audioOutputs: [
+          { id: "out-hdmi", name: "LG OLED TV (HDMI Audio)", isDefault: defaultOutputId === "out-hdmi", isInput: false },
+          { id: "out-headset", name: "Arctis Nova Pro Wireless", isDefault: defaultOutputId === "out-headset", isInput: false },
+          { id: "out-soundbar", name: "Sonos Arc eARC", isDefault: defaultOutputId === "out-soundbar", isInput: false }
+        ],
+        audioInputs: [
+          { id: "in-headset", name: "Arctis Nova ClearCast Mic", isDefault: defaultInputId === "in-headset", isInput: true },
+          { id: "in-ds5", name: "DualSense Controller Mic", isDefault: defaultInputId === "in-ds5", isInput: true }
+        ],
+        bluetoothSupported: true,
+        bluetoothEnabled: btEnabled,
+        bluetoothDevices: btDevices.map((d) => ({ ...d })),
+        wifiEnabled,
+        wifiConnectedSsid: wifiEnabled ? wifiNetworks.find((w) => w.connected)?.ssid ?? null : null,
+        wifiNetworks: wifiNetworks.map((w) => ({ ...w })),
+        ethernetConnected: true,
+        autostartEnabled,
+        ds4Synced: true,
+        ramMb,
+        cpuPercent: cpu,
+        ramUsedMb: 12840,
+        ramTotalMb: 32768,
+        ramPercent: 39,
+        gpuPercent: gpu,
+        gpuName: "NVIDIA GeForce RTX 4080",
+        gpuVramUsedMb: 6420,
+        gpuVramTotalMb: 16384,
+        gpuTempC: 61,
+        defaultOutputVolume,
+        defaultOutputMuted,
+        defaultInputVolume,
+        defaultInputMuted,
+        controllers: [
+          { name: "DualSense Wireless Controller", kind: "DualSense", percent: 84, levelLabel: "84%", charging: false, wired: false }
+        ],
+        launchers: launchers.map((l) => ({ ...l })),
+        display: { ...displayState },
+        preferredAudioOutputId: preferredOutputId,
+        preferredAudioInputId: preferredInputId,
+        audioHijackGuard,
+        appAudioSessions: appSessions.map((s) => ({ ...s }))
+      };
+    };
+    const spotifyCollections = [
+      { id: "sp-col-1", title: "Couch Gaming Mix", subtitle: "Playlist \u2022 24 songs", kind: "playlist", coverUrl: makeCoverDataUrl("Couch Mix", "#1db954", "#0f172a"), href: "/playlist/1", isActive: true },
+      { id: "sp-col-2", title: "Neon Night Drive", subtitle: "Playlist \u2022 Synthwave", kind: "playlist", coverUrl: makeCoverDataUrl("Neon Drive", "#ec4899", "#312e81"), href: "/playlist/2", isActive: false },
+      { id: "sp-col-3", title: "Lo-Fi Chill Beats", subtitle: "Album \u2022 Late Night", kind: "album", coverUrl: makeCoverDataUrl("Lo-Fi Beats", "#0284c7", "#0f172a"), href: "/album/3", isActive: false },
+      { id: "sp-col-4", title: "Boss Rush Radio", subtitle: "Station \u2022 Electronic", kind: "station", coverUrl: makeCoverDataUrl("Boss Rush", "#f59e0b", "#1e293b"), href: "/station/4", isActive: false }
+    ];
+    const spotifyTracks = [
+      { id: "tr-1", title: "Midnight Grid", artist: "Kavinsky & Synth", album: "Couch Gaming Mix", duration: "3:42", coverUrl: makeCoverDataUrl("Midnight Grid", "#1db954", "#111827"), href: "/track/1", isPlaying: true },
+      { id: "tr-2", title: "Orbital Drop", artist: "Power Glove", album: "Neon Night Drive", duration: "4:15", coverUrl: makeCoverDataUrl("Orbital Drop", "#ec4899", "#1e1b4b"), href: "/track/2", isPlaying: false },
+      { id: "tr-3", title: "Rain on Neon Glass", artist: "Lorn", album: "Lo-Fi Chill Beats", duration: "3:18", coverUrl: makeCoverDataUrl("Neon Glass", "#0284c7", "#0f172a"), href: "/track/3", isPlaying: false },
+      { id: "tr-4", title: "Hyperdrive Echo", artist: "Carpenter Brut", album: "Boss Rush Radio", duration: "3:54", coverUrl: makeCoverDataUrl("Hyperdrive", "#f59e0b", "#1e293b"), href: "/track/4", isPlaying: false }
+    ];
+    let spotifyTrackIdx = 0;
+    let spotifyElapsedSec = 42;
+    const spotifyDurationSec = 222;
+    let spotifyState = {
+      active: false,
+      authenticated: true,
+      needsLogin: false,
+      classicUi: false,
+      isPlaying: false,
+      isLiked: true,
+      shuffle: false,
+      repeatMode: "off",
+      volume: 76,
+      trackTitle: spotifyTracks[0].title,
+      artistName: spotifyTracks[0].artist,
+      albumName: spotifyTracks[0].album,
+      coverUrl: spotifyTracks[0].coverUrl,
+      elapsedText: "0:42",
+      durationText: "3:42",
+      progressPct: 19,
+      activeCollectionTitle: spotifyCollections[0].title,
+      collections: spotifyCollections,
+      tracks: spotifyTracks,
+      lyricsLines: [
+        "Signal locked on the living room screen",
+        "Neon glow across the dark skyline",
+        "Hold the line as the bass drops deep",
+        "Cruising past midnight at 120 frames"
+      ],
+      activeLyricIndex: 1,
+      activeView: "playlists",
+      searchQuery: ""
+    };
+    const formatTime = (sec) => {
+      const m = Math.floor(sec / 60);
+      const s = Math.floor(sec % 60);
+      return `${m}:${s < 10 ? "0" : ""}${s}`;
+    };
+    const syncSpotifyUi = () => {
+      const track = spotifyTracks[spotifyTrackIdx] || spotifyTracks[0];
+      spotifyState = {
+        ...spotifyState,
+        trackTitle: track.title,
+        artistName: track.artist,
+        albumName: track.album,
+        coverUrl: track.coverUrl,
+        elapsedText: formatTime(spotifyElapsedSec),
+        durationText: track.duration,
+        progressPct: Math.min(100, Math.round(spotifyElapsedSec / spotifyDurationSec * 100)),
+        tracks: spotifyTracks.map((t, i) => ({ ...t, isPlaying: i === spotifyTrackIdx && spotifyState.isPlaying })),
+        activeLyricIndex: Math.floor(spotifyElapsedSec / spotifyDurationSec * 4) % 4
+      };
+      window.__COUCHCORD_SPOTIFY_SYNC__?.({ ...spotifyState });
+    };
+    const showNowPlayingToast = () => {
+      if (!settings.spotifyNowPlayingToast || !spotifyState.active) return;
+      window.__COUCHCORD_HUD_EVENT__?.({
+        kind: "toast",
+        title: `\u266A ${spotifyState.trackTitle}`,
+        subtitle: `Spotify \u2022 ${spotifyState.artistName}`,
+        tone: "green"
+      });
+    };
+    let restoreDockEl = null;
+    function renderWebRestoreDock() {
+      const showDock = hudState.mode === "PIP_VOICE" || hudState.mode === "HIDDEN";
+      if (!showDock) {
+        if (restoreDockEl) {
+          restoreDockEl.remove();
+          restoreDockEl = null;
+        }
+        return;
+      }
+      if (!restoreDockEl) {
+        restoreDockEl = document.createElement("div");
+        restoreDockEl.id = "couchcord-web-restore-dock";
+        restoreDockEl.style.cssText = "position:fixed;bottom:20px;right:20px;z-index:99999;display:flex;align-items:center;gap:10px;padding:10px 14px;border-radius:14px;background:rgba(13,17,28,0.9);border:1px solid rgba(99,102,241,0.45);box-shadow:0 12px 32px rgba(0,0,0,0.55);backdrop-filter:blur(14px);font-family:Segoe UI,system-ui,sans-serif;font-size:13px;color:#f8fafc;";
+        restoreDockEl.innerHTML = `
+        <span style="font-weight:800;color:#c7d2fe;">CouchCord ${hudState.mode === "PIP_VOICE" ? "PiP" : "Tray"}</span>
+        <button type="button" data-cc-web-open-hud style="background:#5865F2;color:#fff;border:none;border-radius:8px;padding:6px 12px;font-weight:700;cursor:pointer;">Open HUD (Ctrl+Alt+Shift+D)</button>
+        <button type="button" data-cc-web-open-osk style="background:rgba(255,255,255,0.1);color:#fff;border:1px solid rgba(255,255,255,0.16);border-radius:8px;padding:6px 10px;font-weight:700;cursor:pointer;">OSK (Ctrl+Alt+Shift+K)</button>
+      `;
+        restoreDockEl.querySelector("[data-cc-web-open-hud]")?.addEventListener("click", () => {
+          hudState = { ...hudState, mode: "HUD_ACTIVE", paintGeneration: (hudState.paintGeneration || 0) + 1 };
+          window.__COUCHCORD_SYNC__?.({ ...hudState });
+          renderWebRestoreDock();
+        });
+        restoreDockEl.querySelector("[data-cc-web-open-osk]")?.addEventListener("click", () => {
+          hudState = { ...hudState, mode: "OSK_ONLY", paintGeneration: (hudState.paintGeneration || 0) + 1 };
+          window.__COUCHCORD_SYNC__?.({ ...hudState });
+          renderWebRestoreDock();
+        });
+        document.body.appendChild(restoreDockEl);
+      } else {
+        const label = restoreDockEl.querySelector("span");
+        if (label) {
+          label.textContent = `CouchCord ${hudState.mode === "PIP_VOICE" ? "PiP" : "Tray"}`;
+        }
+      }
+    }
+    window.setInterval(() => {
+      if (connectedVcId || connectedDmCallId) {
+        selfSpeaking = !selfMuted && Math.random() > 0.45;
+        const vc = voiceChannels.find((c) => c.id === connectedVcId);
+        if (vc) {
+          vc.members.forEach((m) => {
+            if (!m.muted) m.isSpeaking = Math.random() > 0.4;
+          });
+        }
+        if (hudState.mode === "PIP_VOICE" && settings.pipPerfOverlay) {
+          const sys = getSystemSnapshot();
+          window.__COUCHCORD_PIP_TELEMETRY__?.({
+            cpuPercent: sys.cpuPercent ?? 24,
+            gpuPercent: sys.gpuPercent ?? 52,
+            gpuTempC: sys.gpuTempC ?? 61,
+            ramPercent: sys.ramPercent ?? 39,
+            batteryPercent: 84
+          });
+        }
+      }
+      if (spotifyState.active && spotifyState.isPlaying) {
+        spotifyElapsedSec += 1;
+        if (spotifyElapsedSec >= spotifyDurationSec) {
+          spotifyElapsedSec = 0;
+          spotifyTrackIdx = (spotifyTrackIdx + 1) % spotifyTracks.length;
+          syncSpotifyUi();
+          showNowPlayingToast();
+        } else {
+          syncSpotifyUi();
+        }
+      }
+    }, 1e3);
+    const toggleHudMode = () => {
+      const nextMode = hudState.mode === "HUD_ACTIVE" ? hudState.inVoice ? "PIP_VOICE" : "HIDDEN" : "HUD_ACTIVE";
+      hudState = { ...hudState, mode: nextMode, paintGeneration: (hudState.paintGeneration || 0) + 1 };
+      window.__COUCHCORD_SYNC__?.({ ...hudState });
+      renderWebRestoreDock();
+    };
+    window.addEventListener("keydown", (e) => {
+      if (e.ctrlKey && e.altKey && e.shiftKey) {
+        const k = e.key.toUpperCase();
+        if (k === "D") {
+          e.preventDefault();
+          toggleHudMode();
+        } else if (k === "K") {
+          e.preventDefault();
+          const nextMode = hudState.mode === "OSK_ONLY" ? hudState.inVoice ? "PIP_VOICE" : "HIDDEN" : "OSK_ONLY";
+          hudState = { ...hudState, mode: nextMode, paintGeneration: (hudState.paintGeneration || 0) + 1 };
+          window.__COUCHCORD_SYNC__?.({ ...hudState });
+          renderWebRestoreDock();
+        } else if (k === "M") {
+          e.preventDefault();
+          window.__COUCHCORD_TOGGLE_MUTE__?.();
+        }
+      }
+    });
+    let prevPsTriangle = false;
+    const pollToggleChord = () => {
+      const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+      const gp = pads[0] || pads[1] || pads[2] || pads[3];
+      const psHeld = Boolean(gp?.buttons?.[16]?.pressed);
+      const triHeld = Boolean(gp?.buttons?.[3]?.pressed);
+      const chord = psHeld && triHeld;
+      if (chord && !prevPsTriangle) {
+        toggleHudMode();
+      }
+      prevPsTriangle = chord;
+      window.requestAnimationFrame(pollToggleChord);
+    };
+    window.requestAnimationFrame(pollToggleChord);
+    const invoke2 = async (cmd, args = {}) => {
+      switch (cmd) {
+        case "get_couchcord_state":
+          return { ...hudState };
+        case "set_hud_mode": {
+          const mode = args.mode || "HUD_ACTIVE";
+          hudState = { ...hudState, mode, paintGeneration: (hudState.paintGeneration || 0) + 1 };
+          renderWebRestoreDock();
+          return { ...hudState };
+        }
+        case "toggle_classic_ui": {
+          hudState = {
+            ...hudState,
+            classicUi: Boolean(args.enabled),
+            paintGeneration: (hudState.paintGeneration || 0) + 1
+          };
+          return { ...hudState };
+        }
+        case "toggle_hud_maximize": {
+          hudState = { ...hudState, isMaximized: !hudState.isMaximized };
+          return { ...hudState };
+        }
+        case "set_voice_state": {
+          hudState = { ...hudState, inVoice: Boolean(args.inVoice) };
+          return { ...hudState };
+        }
+        case "overlay_paint_ready":
+          return void 0;
+        case "quit_app": {
+          hudState = { ...hudState, mode: "HIDDEN" };
+          window.__COUCHCORD_SYNC__?.({ ...hudState });
+          renderWebRestoreDock();
+          return void 0;
+        }
+        case "get_app_settings":
+          return { ...settings };
+        case "set_bg_opacity":
+          settings.bgOpacity = Number(args.bgOpacity ?? settings.bgOpacity);
+          savePersistedSettings(settings);
+          return void 0;
+        case "set_ram_settings":
+          settings.ramSaver = Boolean(args.ramSaver);
+          settings.ecoSuspendMinutes = Number(args.ecoSuspendMinutes ?? settings.ecoSuspendMinutes);
+          savePersistedSettings(settings);
+          return void 0;
+        case "set_auto_osk_enabled":
+          settings.autoOsk = Boolean(args.enabled);
+          savePersistedSettings(settings);
+          return settings.autoOsk;
+        case "set_spotify_settings":
+          settings.spotifyNowPlayingToast = Boolean(args.nowPlayingToast);
+          settings.spotifyAutoUnloadMinutes = Number(args.autoUnloadMinutes ?? 10);
+          savePersistedSettings(settings);
+          return void 0;
+        case "set_pip_perf_overlay":
+          settings.pipPerfOverlay = Boolean(args.enabled);
+          savePersistedSettings(settings);
+          return settings.pipPerfOverlay;
+        case "set_voice_ducking_enabled":
+          settings.voiceDucking = Boolean(args.enabled);
+          savePersistedSettings(settings);
+          return settings.voiceDucking;
+        case "set_voice_ducking_active":
+          return void 0;
+        case "set_disable_update_prompts":
+          settings.disableUpdatePrompts = Boolean(args.disabled);
+          savePersistedSettings(settings);
+          return settings.disableUpdatePrompts;
+        case "complete_onboarding":
+          settings.onboardingCompleted = true;
+          savePersistedSettings(settings);
+          return void 0;
+        case "get_system_snapshot":
+          return getSystemSnapshot();
+        case "set_default_audio_device": {
+          const id = String(args.id || "");
+          if (id.startsWith("in-")) defaultInputId = id;
+          else defaultOutputId = id;
+          return void 0;
+        }
+        case "set_preferred_audio_device": {
+          const id = args.id ?? null;
+          if (args.isInput) {
+            preferredInputId = id;
+            settings.preferredAudioInputId = id;
+          } else {
+            preferredOutputId = id;
+            settings.preferredAudioOutputId = id;
+          }
+          savePersistedSettings(settings);
+          return void 0;
+        }
+        case "restore_preferred_audio":
+          if (preferredOutputId) defaultOutputId = preferredOutputId;
+          if (preferredInputId) defaultInputId = preferredInputId;
+          return "Restored preferred output & input routing";
+        case "set_audio_hijack_guard":
+          audioHijackGuard = Boolean(args.enabled);
+          settings.audioHijackGuard = audioHijackGuard;
+          savePersistedSettings(settings);
+          return void 0;
+        case "set_endpoint_volume":
+          if (args.isInput) defaultInputVolume = Number(args.percent ?? 100);
+          else defaultOutputVolume = Number(args.percent ?? 100);
+          return void 0;
+        case "set_endpoint_mute":
+          if (args.isInput) defaultInputMuted = Boolean(args.muted);
+          else defaultOutputMuted = Boolean(args.muted);
+          return void 0;
+        case "set_app_session_volume": {
+          const pid = Number(args.pid);
+          const pct = Number(args.percent ?? 100);
+          const s = appSessions.find((item) => item.pid === pid);
+          if (s) s.volume = pct;
+          return pct;
+        }
+        case "set_app_session_mute": {
+          const pid = Number(args.pid);
+          const muted = Boolean(args.muted);
+          const s = appSessions.find((item) => item.pid === pid);
+          if (s) s.muted = muted;
+          return muted;
+        }
+        case "set_game_chat_balance":
+          return void 0;
+        case "set_bluetooth_enabled":
+          btEnabled = Boolean(args.enabled);
+          return void 0;
+        case "toggle_bluetooth_device": {
+          const id = String(args.id || "");
+          const connect = Boolean(args.connect);
+          const dev = btDevices.find((d) => d.id === id);
+          if (dev) dev.connected = connect;
+          return dev ? `${dev.name} ${connect ? "connected" : "disconnected"}` : "Updated Bluetooth device";
+        }
+        case "disconnect_controller":
+          if (btDevices[0]) btDevices[0].connected = false;
+          return 1;
+        case "set_wifi_enabled":
+          wifiEnabled = Boolean(args.enabled);
+          return void 0;
+        case "connect_wifi": {
+          const ssid = String(args.ssid || "");
+          wifiNetworks.forEach((n) => {
+            n.connected = n.ssid === ssid;
+          });
+          return `Connected to ${ssid}`;
+        }
+        case "set_display_hdr":
+          displayState.hdrEnabled = Boolean(args.enabled);
+          return { ...displayState };
+        case "set_display_mode":
+          displayState.width = Number(args.width ?? displayState.width);
+          displayState.height = Number(args.height ?? displayState.height);
+          displayState.refreshHz = Number(args.refreshHz ?? displayState.refreshHz);
+          return { ...displayState };
+        case "confirm_display_mode":
+          return void 0;
+        case "trim_ram_now": {
+          const freed = Math.max(12, Math.round(ramMb * 0.24));
+          ramMb = Math.max(96, ramMb - freed);
+          return freed;
+        }
+        case "set_autostart_enabled":
+          autostartEnabled = Boolean(args.enabled);
+          return autostartEnabled;
+        case "resync_ds4windows":
+          return true;
+        case "set_air_mouse_enabled":
+          return Boolean(args.enabled);
+        case "get_native_controller_state":
+          return getSimulatedPad();
+        case "set_controller_stream_active": {
+          controllerStreamActive = Boolean(args.active);
+          if (controllerStreamActive && controllerStreamTimer === null) {
+            controllerStreamTimer = window.setInterval(() => {
+              if (!controllerStreamActive) return;
+              window.__COUCHCORD_NATIVE_PAD__?.(getSimulatedPad());
+            }, 120);
+          } else if (!controllerStreamActive && controllerStreamTimer !== null) {
+            window.clearInterval(controllerStreamTimer);
+            controllerStreamTimer = null;
+          }
+          return void 0;
+        }
+        case "set_gyro_settings":
+          settings.gyroSensitivity = Number(args.sensitivity ?? settings.gyroSensitivity ?? 1);
+          settings.gyroInvertY = Boolean(args.invertY);
+          savePersistedSettings(settings);
+          return {
+            sensitivity: settings.gyroSensitivity,
+            deadzone: 38,
+            invertY: settings.gyroInvertY,
+            biasX: settings.gyroBiasX ?? 0,
+            biasY: settings.gyroBiasY ?? 0,
+            biasZ: settings.gyroBiasZ ?? 0
+          };
+        case "calibrate_gyro_zero":
+          simGyroBiasX = 12;
+          simGyroBiasY = -8;
+          simGyroBiasZ = 5;
+          settings.gyroBiasX = simGyroBiasX;
+          settings.gyroBiasY = simGyroBiasY;
+          settings.gyroBiasZ = simGyroBiasZ;
+          savePersistedSettings(settings);
+          return {
+            sensitivity: settings.gyroSensitivity ?? 1,
+            deadzone: 38,
+            invertY: Boolean(settings.gyroInvertY),
+            biasX: simGyroBiasX,
+            biasY: simGyroBiasY,
+            biasZ: simGyroBiasZ
+          };
+        case "set_display_calibration":
+          settings.tvSafeZonePct = Number(args.tvSafeZonePct ?? 0);
+          settings.uiScalePct = Number(args.uiScalePct ?? 100);
+          savePersistedSettings(settings);
+          return void 0;
+        case "set_couch_shell_mode":
+          settings.couchShellMode = Boolean(args.enabled);
+          savePersistedSettings(settings);
+          return settings.couchShellMode;
+        case "exit_to_desktop":
+          hudState = { ...hudState, mode: "HIDDEN" };
+          window.__COUCHCORD_SYNC__?.({ ...hudState });
+          renderWebRestoreDock();
+          return void 0;
+        case "enter_couch_shell":
+          hudState = { ...hudState, mode: "HUD_ACTIVE", isMaximized: true };
+          window.__COUCHCORD_SYNC__?.({ ...hudState });
+          return void 0;
+        case "focus_app_window": {
+          const hwnd = Number(args.hwnd);
+          const app = runningApps.find((a) => a.hwnd === hwnd);
+          return `Focused ${app?.title || "window"}`;
+        }
+        case "close_app_window": {
+          const hwnd = Number(args.hwnd);
+          const idx = runningApps.findIndex((a) => a.hwnd === hwnd);
+          const title = idx >= 0 ? runningApps[idx].title : "App";
+          if (idx >= 0) runningApps.splice(idx, 1);
+          return `Closed ${title}`;
+        }
+        case "launch_or_focus_playnite":
+          launchers[0].running = true;
+          return "Playnite Fullscreen focused";
+        case "launch_or_focus_launcher": {
+          const id = String(args.id || "");
+          const l = launchers.find((item) => item.id === id);
+          if (l) {
+            l.running = true;
+            l.hwnd = l.hwnd || 105;
+          }
+          return `${l?.name || id} focused`;
+        }
+        case "refocus_active_game":
+          return `Returned to ${runningApps[0]?.title || "Desktop"}`;
+        case "force_kill_active_game": {
+          const game = runningApps.find((a) => a.isGame);
+          if (game) {
+            const idx = runningApps.indexOf(game);
+            runningApps.splice(idx, 1);
+            const libEntry = gameLibrary.find((g) => g.hwnd === game.hwnd);
+            if (libEntry) {
+              libEntry.isRunning = false;
+              libEntry.hwnd = null;
+            }
+            return `Terminated ${game.title}`;
+          }
+          return "No active game running";
+        }
+        case "system_power_action":
+          return `Simulated ${String(args.action || "sleep")} command (web preview)`;
+        case "send_external_text":
+          window.__COUCHCORD_HUD_EVENT__?.({
+            kind: "toast",
+            title: "External Text Sent",
+            subtitle: String(args.text || ""),
+            tone: "green"
+          });
+          return void 0;
+        case "get_game_library":
+          return gameLibrary.map((g) => ({ ...g }));
+        case "get_game_covers": {
+          const ids = Array.isArray(args.ids) ? args.ids : [];
+          const out = {};
+          ids.forEach((id) => {
+            if (gameCoverMap[id]) out[id] = gameCoverMap[id];
+          });
+          return out;
+        }
+        case "browse_game_directory": {
+          const rawPath = String(args.path || "C:\\Games");
+          const normalized = rawPath.replace(/\//g, "\\").replace(/\\+$/, "") || "C:\\Games";
+          const quickRoots = [
+            { label: "Games (C:\\Games)", path: "C:\\Games" },
+            { label: "Program Files (x86)", path: "C:\\Program Files (x86)" },
+            { label: "Downloads", path: "C:\\Users\\CouchGamer\\Downloads" }
+          ];
+          const tree = {
+            "C:\\Games": {
+              currentPath: "C:\\Games",
+              parentPath: "C:\\",
+              quickRoots,
+              entries: [
+                { name: "Hollow Knight", path: "C:\\Games\\Hollow Knight", isDir: true, isLaunchable: false },
+                { name: "RetroArch", path: "C:\\Games\\RetroArch", isDir: true, isLaunchable: false },
+                { name: "Celeste", path: "C:\\Games\\Celeste", isDir: true, isLaunchable: false },
+                { name: "Hades Launcher.lnk", path: "C:\\Games\\Hades Launcher.lnk", isDir: false, isLaunchable: true }
+              ]
+            },
+            "C:\\Games\\Hollow Knight": {
+              currentPath: "C:\\Games\\Hollow Knight",
+              parentPath: "C:\\Games",
+              quickRoots,
+              entries: [
+                { name: "hollow_knight_Data", path: "C:\\Games\\Hollow Knight\\hollow_knight_Data", isDir: true, isLaunchable: false },
+                { name: "hollow_knight.exe", path: "C:\\Games\\Hollow Knight\\hollow_knight.exe", isDir: false, isLaunchable: true }
+              ]
+            },
+            "C:\\Games\\RetroArch": {
+              currentPath: "C:\\Games\\RetroArch",
+              parentPath: "C:\\Games",
+              quickRoots,
+              entries: [
+                { name: "retroarch.exe", path: "C:\\Games\\RetroArch\\retroarch.exe", isDir: false, isLaunchable: true }
+              ]
+            },
+            "C:\\Games\\Celeste": {
+              currentPath: "C:\\Games\\Celeste",
+              parentPath: "C:\\Games",
+              quickRoots,
+              entries: [
+                { name: "Celeste.exe", path: "C:\\Games\\Celeste\\Celeste.exe", isDir: false, isLaunchable: true }
+              ]
+            },
+            "C:\\Program Files (x86)": {
+              currentPath: "C:\\Program Files (x86)",
+              parentPath: "C:\\",
+              quickRoots,
+              entries: [
+                { name: "Steam", path: "C:\\Program Files (x86)\\Steam", isDir: true, isLaunchable: false },
+                { name: "Minecraft Launcher", path: "C:\\Program Files (x86)\\Minecraft Launcher", isDir: true, isLaunchable: false }
+              ]
+            },
+            "C:\\Users\\CouchGamer\\Downloads": {
+              currentPath: "C:\\Users\\CouchGamer\\Downloads",
+              parentPath: "C:\\Users\\CouchGamer",
+              quickRoots,
+              entries: [
+                { name: "Palworld-Win64.exe", path: "C:\\Users\\CouchGamer\\Downloads\\Palworld-Win64.exe", isDir: false, isLaunchable: true }
+              ]
+            }
+          };
+          const matched = tree[normalized] || {
+            currentPath: normalized,
+            parentPath: normalized.includes("\\") ? normalized.slice(0, normalized.lastIndexOf("\\")) || "C:\\" : null,
+            quickRoots,
+            entries: [
+              { name: "Games", path: "C:\\Games", isDir: true, isLaunchable: false },
+              { name: "Game.exe", path: `${normalized}\\Game.exe`, isDir: false, isLaunchable: true }
+            ]
+          };
+          return matched;
+        }
+        case "add_custom_game": {
+          const exePath = String(args.exePath || "").trim();
+          const fileName = exePath.split(/[/\\]/).pop() || "Custom Game.exe";
+          const stem = fileName.replace(/\.(exe|lnk|url|bat|cmd)$/i, "").replace(/[_-]+/g, " ").trim() || "Custom Game";
+          const title = typeof args.title === "string" && args.title.trim() ? args.title.trim() : stem;
+          const id = `custom-${Date.now()}`;
+          const cover = makeCoverDataUrl(title, "#f59e0b", "#1e1b4b");
+          gameCoverMap[id] = cover;
+          const entry = {
+            id,
+            title,
+            store: "Custom",
+            launchUri: exePath,
+            lastPlayed: Date.now(),
+            isRunning: false,
+            hwnd: null,
+            hasCover: true,
+            removable: true
+          };
+          gameLibrary.unshift(entry);
+          return { ...entry };
+        }
+        case "remove_custom_game": {
+          const id = String(args.id || "");
+          const idx = gameLibrary.findIndex((g) => g.id === id);
+          if (idx >= 0) gameLibrary.splice(idx, 1);
+          delete gameCoverMap[id];
+          return void 0;
+        }
+        case "refresh_game_cover": {
+          const id = String(args.id || "");
+          const g = gameLibrary.find((item) => item.id === id);
+          if (!g) return null;
+          const cover = gameCoverMap[id] || makeCoverDataUrl(g.title, "#6366f1", "#0f172a");
+          gameCoverMap[id] = cover;
+          g.hasCover = true;
+          return cover;
+        }
+        case "launch_game": {
+          const uri = String(args.launchUri || "");
+          const game = gameLibrary.find((g) => g.launchUri === uri);
+          if (game) {
+            game.isRunning = true;
+            game.hwnd = game.hwnd || 200 + gameLibrary.indexOf(game);
+            if (!runningApps.some((a) => a.hwnd === game.hwnd)) {
+              runningApps.unshift({
+                hwnd: game.hwnd,
+                pid: 9e3 + gameLibrary.indexOf(game),
+                title: game.title,
+                exeName: `${game.title.replace(/\s+/g, "")}.exe`,
+                isGame: true
+              });
+            }
+          }
+          return `Launched ${game?.title || uri}`;
+        }
+        case "spotify_launch": {
+          spotifyState.active = true;
+          spotifyState.authenticated = true;
+          spotifyState.needsLogin = false;
+          spotifyState.isPlaying = true;
+          syncSpotifyUi();
+          showNowPlayingToast();
+          return { ...spotifyState };
+        }
+        case "spotify_open_login": {
+          spotifyState.active = true;
+          spotifyState.authenticated = true;
+          spotifyState.needsLogin = false;
+          spotifyState.classicUi = false;
+          syncSpotifyUi();
+          return { ...spotifyState };
+        }
+        case "spotify_unload":
+          spotifyState.active = false;
+          spotifyState.isPlaying = false;
+          return void 0;
+        case "spotify_get_state":
+          return { ...spotifyState };
+        case "spotify_set_classic":
+          spotifyState.classicUi = Boolean(args.enabled);
+          return { ...spotifyState };
+        case "spotify_control": {
+          const action = String(args.action || "");
+          const val = typeof args.value === "string" ? args.value : "";
+          const num = typeof args.num === "number" ? args.num : null;
+          spotifyState.active = true;
+          if (action === "toggle_play" || action === "play_pause") {
+            spotifyState.isPlaying = !spotifyState.isPlaying;
+            if (spotifyState.isPlaying) showNowPlayingToast();
+          } else if (action === "next") {
+            spotifyTrackIdx = (spotifyTrackIdx + 1) % spotifyTracks.length;
+            spotifyElapsedSec = 0;
+            spotifyState.isPlaying = true;
+            syncSpotifyUi();
+            showNowPlayingToast();
+            return void 0;
+          } else if (action === "prev") {
+            spotifyTrackIdx = (spotifyTrackIdx - 1 + spotifyTracks.length) % spotifyTracks.length;
+            spotifyElapsedSec = 0;
+            spotifyState.isPlaying = true;
+            syncSpotifyUi();
+            showNowPlayingToast();
+            return void 0;
+          } else if (action === "shuffle") {
+            spotifyState.shuffle = !spotifyState.shuffle;
+          } else if (action === "repeat") {
+            const order = ["off", "context", "track"];
+            spotifyState.repeatMode = order[(order.indexOf(spotifyState.repeatMode) + 1) % order.length];
+          } else if (action === "like") {
+            spotifyState.isLiked = !spotifyState.isLiked;
+          } else if (action === "volume" && num !== null) {
+            spotifyState.volume = Math.max(0, Math.min(100, num));
+          } else if (action === "seek" && num !== null) {
+            spotifyElapsedSec = Math.round(Math.max(0, Math.min(100, num)) / 100 * spotifyDurationSec);
+          } else if (action === "view" && val) {
+            spotifyState.activeView = val;
+          } else if (action === "search") {
+            spotifyState.searchQuery = val;
+            spotifyState.activeView = "tracks";
+          } else if (action === "play_track" && val) {
+            const idx = spotifyTracks.findIndex((t) => t.id === val || t.href === val || t.title === val);
+            if (idx >= 0) {
+              spotifyTrackIdx = idx;
+              spotifyElapsedSec = 0;
+              spotifyState.isPlaying = true;
+              syncSpotifyUi();
+              showNowPlayingToast();
+              return void 0;
+            }
+          } else if (action === "open_collection" && val) {
+            spotifyCollections.forEach((c) => {
+              c.isActive = c.id === val || c.href === val;
+              if (c.isActive) spotifyState.activeCollectionTitle = c.title;
+            });
+            spotifyState.activeView = "tracks";
+          }
+          syncSpotifyUi();
+          return void 0;
+        }
+        case "get_controller_studio_store":
+          return structuredClone(controllerStore);
+        case "save_controller_studio_store": {
+          if (args.store && typeof args.store === "object") {
+            controllerStore = structuredClone(args.store);
+            syncDriverPreviewFromStore();
+          }
+          return structuredClone(controllerStore);
+        }
+        case "get_driver_status":
+          syncDriverPreviewFromStore();
+          return { ...driverStatus };
+        case "install_virtual_drivers": {
+          const target = String(args.target || "both");
+          if (target === "vigem" || target === "both") {
+            driverStatus.vigemInstalled = true;
+            driverStatus.vigemVersionNote = "ViGEmBus v1.22 Ready";
+          }
+          if (target === "hidhide" || target === "both") {
+            driverStatus.hidhideInstalled = true;
+            driverStatus.hidhideNote = "HidHide v1.5 Ready";
+          }
+          syncDriverPreviewFromStore();
+          return `Installed ${target} virtual controller driver stack (preview)`;
+        }
+        case "test_controller_rumble": {
+          simRumbleLeft = Number(args.left ?? 180);
+          simRumbleRight = Number(args.right ?? 180);
+          simRumbleUntil = Date.now() + 360;
+          return void 0;
+        }
+        case "scan_ds4windows_profiles":
+          return mockDs4Xmls.map((item) => ({ ...item }));
+        case "import_ds4windows_profiles": {
+          const selected = Array.isArray(args.selectedPaths) ? args.selectedPaths : null;
+          const targets = selected ? mockDs4Xmls.filter((x) => selected.includes(x.filePath)) : mockDs4Xmls;
+          const importedProfiles = [];
+          targets.forEach((item, idx) => {
+            const id = `ds4-${Date.now()}-${idx}`;
+            const prof = {
+              ...makeDefaultProfiles()[1],
+              id,
+              name: `${item.name} (DS4W)`,
+              outputMode: item.outputMode
+            };
+            controllerStore.profiles.push(prof);
+            importedProfiles.push(prof);
+          });
+          const importedAutoRules = [];
+          const res = {
+            importedProfiles,
+            importedAutoRules,
+            skippedNotes: []
+          };
+          return res;
+        }
+        case "inspect_uninstall_plan": {
+          const plan = {
+            hasInstaller: true,
+            installerKind: "NSIS Uninstaller",
+            vigemInstalled: driverStatus.vigemInstalled,
+            hidhideInstalled: driverStatus.hidhideInstalled,
+            dataDirs: [
+              "%LOCALAPPDATA%\\CouchCord",
+              "%LOCALAPPDATA%\\com.couchcord.app",
+              "%APPDATA%\\CouchCord"
+            ],
+            autostartTaskPresent: autostartEnabled,
+            ds4ProfileSynced: true
+          };
+          return plan;
+        }
+        case "execute_complete_uninstall": {
+          const removeDrivers = Boolean(args.removeDrivers);
+          if (removeDrivers) {
+            driverStatus.vigemInstalled = false;
+            driverStatus.hidhideInstalled = false;
+          }
+          driverStatus.hidhideActive = false;
+          driverStatus.virtualTargetConnected = false;
+          hudState = { ...hudState, mode: "HIDDEN" };
+          window.__COUCHCORD_SYNC__?.({ ...hudState });
+          renderWebRestoreDock();
+          return `Clean uninstall triggered${removeDrivers ? " (including virtual drivers)" : ""}`;
+        }
+        default:
+          return null;
+      }
+    };
+    window.__TAURI_INTERNALS__ = { invoke: invoke2 };
+  }
+
   // src/main.ts
   function safeStorageGet2(key) {
     try {
@@ -11029,10 +16777,21 @@
   }
   function bootstrap() {
     if (document.getElementById("couchcord-root")) return;
+    initWebRuntime();
     const savedOpacity = Number(safeStorageGet2("couchcord.bg_opacity.v1") || "0.58");
     if (Number.isFinite(savedOpacity)) {
       const clampedOpacity = Math.max(0.15, Math.min(0.95, savedOpacity));
       document.documentElement.style.setProperty("--cc-bg-opacity", clampedOpacity.toFixed(2));
+    }
+    const savedSafeZone = Number(safeStorageGet2("couchcord.safe_zone.v1") || "0");
+    if (Number.isFinite(savedSafeZone)) {
+      const clampedSafe = Math.max(0, Math.min(6, savedSafeZone));
+      document.documentElement.style.setProperty("--cc-safe-inset", `${clampedSafe.toFixed(1)}%`);
+    }
+    const savedUiScale = Number(safeStorageGet2("couchcord.ui_scale.v1") || "100");
+    if (Number.isFinite(savedUiScale)) {
+      const clampedScale = Math.max(90, Math.min(135, savedUiScale));
+      document.documentElement.style.setProperty("--cc-ui-scale", (clampedScale / 100).toFixed(2));
     }
     let currentState = {
       mode: "HUD_ACTIVE",
@@ -11238,6 +16997,10 @@
     };
     window.__COUCHCORD_PIP_TELEMETRY__ = (perf) => {
       pip.setTelemetry(perf);
+    };
+    window.__COUCHCORD_NATIVE_PAD__ = (pad) => {
+      hud.setNativeControllerState(pad);
+      gamepad.onNativePadUpdate(pad);
     };
     window.__COUCHCORD_HUD_EVENT__ = (ev) => {
       if (ev?.kind === "toast" && ev.title) {

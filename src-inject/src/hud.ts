@@ -5356,7 +5356,7 @@ export class CouchCordHud {
         id: 'system',
         icon: ICONS.shield,
         label: 'System & Updates',
-        meta: this.availableUpdate ? `v${this.availableUpdate.version} ready` : 'v0.3.0 · Uninstall',
+        meta: this.availableUpdate ? `v${this.availableUpdate.version} ready` : 'v0.3.1 · Uninstall',
         title: 'System, Updates & Clean Uninstall',
         subtitle:
           'Manage CouchCord software updates, DS4Windows profile synchronization, or completely uninstall CouchCord.'

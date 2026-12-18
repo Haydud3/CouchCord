@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use crate::drivers::OutputMode;
@@ -729,10 +729,11 @@ pub fn parse_ds4windows_auto_profiles_xml(
             let p_start = path_idx + 6;
             if let Some(q_end) = block[p_start..].find('"') {
                 let raw_path = &block[p_start..p_start + q_end];
-                let exe_name = Path::new(raw_path)
-                    .file_name()
-                    .map(|f| f.to_string_lossy().to_string())
-                    .unwrap_or_else(|| raw_path.to_string());
+                let exe_name = raw_path
+                    .rsplit(['\\', '/'])
+                    .next()
+                    .unwrap_or(raw_path)
+                    .to_string();
                 if exe_name.eq_ignore_ascii_case("couchcord.exe") {
                     continue;
                 }
