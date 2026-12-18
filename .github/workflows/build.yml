@@ -40,10 +40,11 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
 
       - name: Build injected JS/CSS bundle
+        working-directory: src-inject
         run: |
-          npm --prefix src-inject install
-          npm --prefix src-inject run typecheck
-          npm --prefix src-inject run build
+          npm install
+          npm run typecheck
+          npm run build
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable

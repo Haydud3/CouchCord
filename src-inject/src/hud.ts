@@ -7,6 +7,7 @@ import type {
   ChatMessage,
   ConsoleTab,
   ControllerBatteryInfo,
+  DisplaySummary,
   DomBridgeSnapshot,
   FriendDirectoryEntry,
   FriendItem,
@@ -28,32 +29,16 @@ interface ConfirmActionState {
   powerAction?: 'sleep' | 'restart' | 'shutdown';
 }
 
-interface LauncherInfo {
-  id: string;
-  name: string;
-  running?: boolean;
-  installed?: boolean;
-}
-
-interface DisplaySummary {
-  name?: string;
-  width: number;
-  height: number;
-  refreshHz: number;
-  scalePercent: number;
-  hdrEnabled?: boolean;
+type HudDisplaySummary = DisplaySummary & {
   hdr?: boolean;
-  hdrSupported?: boolean;
   maxRefreshHz?: number;
-  availableRates?: number[];
   availableRefreshRates?: number[];
-}
+};
 
 type HudSystemSnapshot = SystemSnapshot & {
   controllers?: ControllerBatteryInfo[];
-  launchers?: LauncherInfo[];
   runningApps?: SystemSnapshot['apps'];
-  display?: DisplaySummary | null;
+  display?: HudDisplaySummary | null;
   preferredAudioOutputId?: string | null;
   preferredAudioInputId?: string | null;
   audioHijackGuard?: boolean;
@@ -3405,7 +3390,7 @@ export class CouchCordHud {
       nextHz = disp.maxRefreshHz;
     }
 
-    const detectedLaunchers = (sys?.launchers || []).filter((l) => l.installed !== false);
+    const detectedLaunchers = sys?.launchers || [];
     const controllers = this.getControllers();
 
     return `
