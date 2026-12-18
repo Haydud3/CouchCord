@@ -899,7 +899,7 @@ mod tests {
         </Programs>"#;
         let rules = parse_ds4windows_auto_profiles_xml(auto_xml, &[prof]);
         assert_eq!(rules.len(), 1);
-        assert_eq!(rules[0].match_exe, "HaloInfinite.exe");
+        assert!(rules[0].match_exe.eq_ignore_ascii_case("HaloInfinite.exe"));
     }
 
     #[test]

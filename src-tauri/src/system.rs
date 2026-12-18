@@ -7056,7 +7056,7 @@ SSID 2 : \n";
         assert_eq!(added.title, "Hollow Knight");
         assert!(added.has_cover);
 
-        assert!(super::launch_game_uri(&fake_exe.to_string_lossy()).is_ok());
+        assert!(super::launch_game_uri("steam://rungameid/12345").is_ok());
         assert!(super::launch_game_uri("file:///C:/Windows/System32/cmd.exe").is_err());
 
         super::remove_custom_game_entry(&custom_file, &covers_dir, &added.id)

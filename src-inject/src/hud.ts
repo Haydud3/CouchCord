@@ -2526,6 +2526,7 @@ export class CouchCordHud {
         <button type="button" class="cc-tab ${this.activeTab === 'games' ? 'is-active' : ''}" data-cc-focusable="true" data-cc-focus-key="tab-games" data-cc-tab="games">${ICONS.gamepad}<span>Games</span></button>
         <button type="button" class="cc-tab ${this.activeTab === 'music' ? 'is-active' : ''}" data-cc-focusable="true" data-cc-focus-key="tab-music" data-cc-tab="music">${ICONS.music}<span>Music</span>${this.spotifySnap?.isPlaying ? '<span class="cc-sp-tab-dot" title="Playing"></span>' : ''}</button>
         <button type="button" class="cc-tab ${this.activeTab === 'system' ? 'is-active' : ''}" data-cc-focusable="true" data-cc-focus-key="tab-system" data-cc-tab="system">${ICONS.cpu}<span>System</span></button>
+        <button type="button" class="cc-tab ${this.activeTab === 'settings' ? 'is-active' : ''}" data-cc-focusable="true" data-cc-focus-key="tab-settings" data-cc-tab="settings">${ICONS.settings}<span>Settings</span></button>
         <button type="button" class="cc-bumper-btn" data-cc-action="tab-next" title="Next Tab (R1 / E)">R1</button>
       </nav>
 
@@ -2538,15 +2539,6 @@ export class CouchCordHud {
                 title="${escapeAttr(gpName)}${hasBat ? ` (${Math.round(batPct)}%)` : ''} — Open Controller Settings">
           ${ICONS.gamepad}
           <span class="cc-gp-badge-val">${escapeHtml(compactGpLabel)}</span>
-        </button>
-        <button type="button"
-                class="cc-hdr-settings-btn ${this.activeTab === 'settings' ? 'is-active' : ''}"
-                data-cc-focusable="true"
-                data-cc-focus-key="tab-settings"
-                data-cc-tab="settings"
-                title="Settings &amp; Controller Studio"
-                aria-label="Settings">
-          ${ICONS.settings}
         </button>
         <button type="button" class="cc-classic-btn" data-cc-focusable="true" data-cc-focus-key="hdr-classic" data-cc-action="classic-ui">
           ${ICONS.monitor}
