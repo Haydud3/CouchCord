@@ -31,6 +31,12 @@ fs.writeFileSync(
   'utf8'
 );
 
-console.log(
-  'Built src-inject/dist/couchcord.js, src-inject/dist/spotify_bridge.js, and src-inject/dist/couchcord.css'
+fs.copyFileSync(
+  path.join(rootDir, 'src', 'index.html'),
+  path.join(distDir, 'index.html')
 );
+
+console.log(
+  'Built src-inject/dist/couchcord.js, src-inject/dist/spotify_bridge.js, src-inject/dist/couchcord.css, and index.html'
+);
+

@@ -232,7 +232,7 @@ function renderToggleChip(focusKey: string, label: string, sub: string, active: 
 
 function renderTriggerBlock(side: 'l2' | 'r2', trig: TriggerTuning, liveVal: number): string {
   const pct = Math.round(Math.max(0, Math.min(1, liveVal)) * 100);
-  const label = side === 'l2' ? 'L2 / Left Trigger' : 'R2 / Right Trigger';
+  const label = side === 'l2' ? 'L2 (Left Trigger)' : 'R2 (Right Trigger)';
   return `
     <div class="cc-studio-subcard">
       <div class="cc-studio-trig-head">
@@ -240,9 +240,17 @@ function renderTriggerBlock(side: 'l2' | 'r2', trig: TriggerTuning, liveVal: num
         <span class="cc-studio-mono" data-cc-studio-trig-val="${side}">${pct}%</span>
       </div>
       <div class="cc-vol-track"><div class="cc-vol-track-fill" data-cc-studio-trig="${side}" style="width:${pct}%"></div></div>
+      ${renderToggleChip(
+        `studio-${side}-hair`,
+        'Instant Hair Trigger',
+        'Fires weapon immediately on touch (zero pull delay)',
+        trig.hairTrigger,
+        `${side}.hairTrigger`
+      )}
       ${renderStepperRow({
         focusKey: `studio-${side}-dz`,
-        label: 'Deadzone',
+        label: 'Rest Deadzone',
+        sub: 'Prevents resting fingers from accidentally firing',
         valueLabel: `${Math.round(trig.deadzone * 100)}%`,
         field: `${side}.deadzone`,
         stepDown: -0.02,
@@ -250,7 +258,8 @@ function renderTriggerBlock(side: 'l2' | 'r2', trig: TriggerTuning, liveVal: num
       })}
       ${renderStepperRow({
         focusKey: `studio-${side}-cap`,
-        label: 'Max Cap',
+        label: 'Full Pull Reach',
+        sub: 'Depth needed to trigger 100% full throttle or fire',
         valueLabel: `${Math.round(trig.maxCap * 100)}%`,
         field: `${side}.maxCap`,
         stepDown: -0.05,
@@ -258,19 +267,83 @@ function renderTriggerBlock(side: 'l2' | 'r2', trig: TriggerTuning, liveVal: num
       })}
       ${renderStepperRow({
         focusKey: `studio-${side}-sens`,
-        label: 'Sensitivity',
+        label: 'Trigger Sensitivity',
+        sub: 'Analog travel acceleration multiplier',
         valueLabel: `${trig.sensitivity.toFixed(2)}x`,
         field: `${side}.sensitivity`,
         stepDown: -0.1,
         stepUp: 0.1
       })}
-      ${renderToggleChip(
-        `studio-${side}-hair`,
-        'Hair Trigger',
-        '100% instant actuation right past deadzone',
-        trig.hairTrigger,
-        `${side}.hairTrigger`
-      )}
+    </div>
+  `;
+}
+
+function renderPresetsCard(): string {
+  return `
+    <div class="cc-studio-presets-card">
+      <div class="cc-studio-row-between">
+        <div>
+          <div class="cc-studio-block-label">⚡ 1-Click Game Tuning Presets</div>
+          <div class="cc-studio-tune-sub">Quickly calibrate response curves, hair triggers, and vibration for your game:</div>
+        </div>
+      </div>
+      <div class="cc-studio-presets-row">
+        <button type="button"
+                class="cc-studio-preset-chip"
+                data-cc-focusable="true"
+                data-cc-focus-key="studio-preset-balanced"
+                data-cc-studio-preset="balanced">
+          <span class="cc-preset-icon">🎯</span>
+          <div class="cc-preset-text">
+            <strong>Balanced</strong>
+            <span>Default sticks &amp; smooth triggers</span>
+          </div>
+        </button>
+        <button type="button"
+                class="cc-studio-preset-chip"
+                data-cc-focusable="true"
+                data-cc-focus-key="studio-preset-fps"
+                data-cc-studio-preset="fps">
+          <span class="cc-preset-icon">⚡</span>
+          <div class="cc-preset-text">
+            <strong>Competitive FPS</strong>
+            <span>Instant hair triggers &amp; tight aim</span>
+          </div>
+        </button>
+        <button type="button"
+                class="cc-studio-preset-chip"
+                data-cc-focusable="true"
+                data-cc-focus-key="studio-preset-racing"
+                data-cc-studio-preset="racing">
+          <span class="cc-preset-icon">🏎️</span>
+          <div class="cc-preset-text">
+            <strong>Racing &amp; Sim</strong>
+            <span>Progressive throttle &amp; linear steer</span>
+          </div>
+        </button>
+        <button type="button"
+                class="cc-studio-preset-chip"
+                data-cc-focusable="true"
+                data-cc-focus-key="studio-preset-fighting"
+                data-cc-studio-preset="fighting">
+          <span class="cc-preset-icon">🥊</span>
+          <div class="cc-preset-text">
+            <strong>Fighting Pad</strong>
+            <span>Snap cardinal D-pad &amp; tap triggers</span>
+          </div>
+        </button>
+        <button type="button"
+                class="cc-studio-preset-chip"
+                data-cc-focusable="true"
+                data-cc-focus-key="studio-preset-couch"
+                data-cc-studio-preset="couch">
+          <span class="cc-preset-icon">🛋️</span>
+          <div class="cc-preset-text">
+            <strong>Couch Mouse</strong>
+            <span>Touchpad cursor &amp; air mouse gyro</span>
+          </div>
+        </button>
+      </div>
     </div>
   `;
 }
@@ -290,6 +363,7 @@ function renderCurvesSubTab(ctx: StudioRenderContext, profile: ControllerProfile
 
   return `
     <div class="cc-studio-section">
+      ${renderPresetsCard()}
       <div class="cc-studio-row-between">
         <div class="cc-studio-seg-group" role="group" aria-label="Target Stick">
           <button type="button"
@@ -297,23 +371,34 @@ function renderCurvesSubTab(ctx: StudioRenderContext, profile: ControllerProfile
                   data-cc-focusable="true"
                   data-cc-focus-key="studio-stick-left"
                   data-cc-studio-stick="left">
-            Left Stick
+            Left Stick (Movement)
           </button>
           <button type="button"
                   class="cc-btn cc-btn-sm ${side === 'right' ? 'cc-btn-primary' : ''}"
                   data-cc-focusable="true"
                   data-cc-focus-key="studio-stick-right"
                   data-cc-studio-stick="right">
-            Right Stick
+            Right Stick (Aim &amp; Look)
           </button>
         </div>
-        <button type="button"
-                class="cc-btn cc-btn-sm"
-                data-cc-focusable="true"
-                data-cc-focus-key="studio-reset-sticks"
-                data-cc-action="studio-reset-stick">
-          Reset ${side === 'left' ? 'Left' : 'Right'} Defaults
-        </button>
+        <div class="cc-sys-row-actions">
+          <button type="button"
+                  class="cc-btn cc-btn-sm cc-btn-primary cc-fix-drift-btn"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="studio-fix-drift"
+                  data-cc-studio-fix-drift="true"
+                  title="Increases deadzone by 3% to eliminate stick drift">
+            ✨ Auto-Fix Stick Drift (+3%)
+          </button>
+          <button type="button"
+                  class="cc-btn cc-btn-sm"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="studio-reset-sticks"
+                  data-cc-action="studio-reset-stick"
+                  title="Reset stick parameters to clean factory defaults">
+            Reset Defaults
+          </button>
+        </div>
       </div>
 
       <div class="cc-studio-visual-grid">
@@ -323,7 +408,7 @@ function renderCurvesSubTab(ctx: StudioRenderContext, profile: ControllerProfile
         </div>
         <div class="cc-studio-curve-card">
           <div class="cc-studio-scope-head">
-            <span>Response Curve (${side === 'left' ? 'L' : 'R'})</span>
+            <span>Aim Response Feel (${side === 'left' ? 'Left Stick' : 'Right Stick'})</span>
             <span class="cc-studio-mono">${esc(CURVE_LABELS[st.curve])}</span>
           </div>
           ${buildCurveSvg(st)}
@@ -349,17 +434,26 @@ function renderCurvesSubTab(ctx: StudioRenderContext, profile: ControllerProfile
       <div class="cc-studio-two-col">
         ${renderStepperRow({
           focusKey: 'studio-st-inner',
-          label: 'Inner Deadzone',
-          sub: 'Eliminates stick drift at rest',
+          label: 'Drift Guard (Deadzone)',
+          sub: 'Stops unwanted camera or character movement when hands are off stick',
           valueLabel: `${Math.round(st.innerDeadzone * 100)}%`,
           field: `stick.${side}.innerDeadzone`,
           stepDown: -0.01,
           stepUp: 0.01
         })}
         ${renderStepperRow({
+          focusKey: 'studio-st-sens',
+          label: 'Aim Sensitivity',
+          sub: 'Overall rotation and steering speed multiplier',
+          valueLabel: `${st.sensitivity.toFixed(2)}x`,
+          field: `stick.${side}.sensitivity`,
+          stepDown: -0.05,
+          stepUp: 0.05
+        })}
+        ${renderStepperRow({
           focusKey: 'studio-st-outer',
-          label: 'Outer Cap',
-          sub: 'Max radial saturation threshold',
+          label: 'Full Tilt Reach (Outer Threshold)',
+          sub: 'How far you need to push to reach 100% full run or aim speed',
           valueLabel: `${Math.round(st.outerCap * 100)}%`,
           field: `stick.${side}.outerCap`,
           stepDown: -0.02,
@@ -367,8 +461,8 @@ function renderCurvesSubTab(ctx: StudioRenderContext, profile: ControllerProfile
         })}
         ${renderStepperRow({
           focusKey: 'studio-st-anti',
-          label: 'Anti-Deadzone',
-          sub: 'Counteracts large in-game deadzones',
+          label: 'Game Deadzone Bypass',
+          sub: 'Makes stiff console ports respond to small stick adjustments',
           valueLabel: `${Math.round(st.antiDeadzone * 100)}%`,
           field: `stick.${side}.antiDeadzone`,
           stepDown: -0.02,
@@ -376,32 +470,23 @@ function renderCurvesSubTab(ctx: StudioRenderContext, profile: ControllerProfile
         })}
         ${renderStepperRow({
           focusKey: 'studio-st-axial',
-          label: 'Axial Cardinal Snap',
-          sub: 'Snaps slight off-axis movement to X/Y',
+          label: 'Straight-Line Assist',
+          sub: 'Keeps crosshair locked straight horizontally or vertically without wobbling',
           valueLabel: `${Math.round(st.axialSnap * 100)}%`,
           field: `stick.${side}.axialSnap`,
           stepDown: -0.02,
           stepUp: 0.02
         })}
-        ${renderStepperRow({
-          focusKey: 'studio-st-sens',
-          label: 'Stick Sensitivity',
-          sub: 'Output slope multiplier',
-          valueLabel: `${st.sensitivity.toFixed(2)}x`,
-          field: `stick.${side}.sensitivity`,
-          stepDown: -0.05,
-          stepUp: 0.05
-        })}
         ${renderToggleChip(
           'studio-st-inverty',
-          'Invert Y Axis',
-          'Flips vertical output for flight or classic aim',
+          'Invert Look (Y-Axis)',
+          'Flips vertical aim up/down for flight or classic inverted camera',
           st.invertY,
           `stick.${side}.invertY`
         )}
       </div>
 
-      <div class="cc-studio-two-col">
+      <div class="cc-studio-triggers-pair">
         ${renderTriggerBlock('l2', profile.l2, pad?.l2 ?? 0)}
         ${renderTriggerBlock('r2', profile.r2, pad?.r2 ?? 0)}
       </div>
@@ -420,6 +505,80 @@ function formatRuleSummary(profile: ControllerProfile, source: string): string {
   if (rule.targetKind === 'keyboard_key') return `Key: ${rule.targetValue}`;
   if (rule.targetKind === 'mouse_button') return `Mouse: ${rule.targetValue}`;
   return `Pad: ${rule.targetValue}`;
+}
+
+function renderOutputEmulationStrip(profile: ControllerProfile): string {
+  const isVirtual = profile.outputMode !== 'passthrough';
+  const modeCards: Array<{
+    id: OutputMode;
+    title: string;
+    badge: string;
+    badgeClass: string;
+    sub: string;
+  }> = [
+    {
+      id: 'virtual_x360',
+      title: 'Xbox 360 Controller',
+      badge: 'RECOMMENDED FOR PC',
+      badgeClass: 'is-recommended',
+      sub: '100% compatible with Xbox Game Pass, EA, Epic, Steam & older PC games.'
+    },
+    {
+      id: 'virtual_ds4',
+      title: 'DualShock 4 Controller',
+      badge: 'SONY PS ICONS & MOTION',
+      badgeClass: 'is-sony',
+      sub: 'Shows PlayStation prompts (□ △ ◯ ✕) in games + keeps motion/gyro aim.'
+    },
+    {
+      id: 'passthrough',
+      title: 'Native Passthrough',
+      badge: 'DIRECT HARDWARE',
+      badgeClass: 'is-neutral',
+      sub: 'Direct hardware connection with zero virtual lag. Ideal for native DualSense games.'
+    }
+  ];
+
+  return `
+    <div class="cc-studio-output-strip">
+      <div class="cc-studio-row-between">
+        <div>
+          <div class="cc-studio-block-label">Output Gamepad Emulation</div>
+          <div class="cc-studio-tune-sub">How PC games and storefronts recognize your controller:</div>
+        </div>
+      </div>
+      <div class="cc-studio-output-modes">
+        ${modeCards
+          .map(
+            (m) => `
+          <button type="button"
+                  class="cc-studio-mode-card ${profile.outputMode === m.id ? 'is-active' : ''}"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="studio-mode-${m.id}"
+                  data-cc-studio-output-mode="${m.id}">
+            <div class="cc-studio-mode-head">
+              <strong>${esc(m.title)}</strong>
+              <span class="cc-studio-mode-badge ${m.badgeClass}">${esc(m.badge)}</span>
+            </div>
+            <p class="cc-studio-mode-desc">${esc(m.sub)}</p>
+          </button>
+        `
+          )
+          .join('')}
+      </div>
+      ${
+        isVirtual
+          ? renderToggleChip(
+              'studio-hide-phys',
+              '🛡️ Double-Input Shield (HidHide)',
+              'Hides physical controller so games don\'t detect two players moving at once',
+              profile.hidePhysicalPad,
+              'hidePhysicalPad'
+            )
+          : '<div class="cc-studio-tune-sub">Passthrough leaves physical hardware uncloaked and uses zero virtual controllers.</div>'
+      }
+    </div>
+  `;
 }
 
 function renderMappingSubTab(ctx: StudioRenderContext, profile: ControllerProfile): string {
@@ -449,6 +608,7 @@ function renderMappingSubTab(ctx: StudioRenderContext, profile: ControllerProfil
 
   return `
     <div class="cc-studio-section">
+      ${renderOutputEmulationStrip(profile)}
       ${
         captureSource
           ? `
@@ -683,7 +843,7 @@ function renderLightbarSubTab(ctx: StudioRenderContext, profile: ControllerProfi
       <div class="cc-studio-two-col">
         <div class="cc-studio-subcard">
           <div class="cc-studio-row-between">
-            <strong>Lightbar &amp; Sony LEDs</strong>
+            <strong>RGB Lightbar &amp; Color</strong>
             <span class="cc-studio-mono">RGB(${lb.r}, ${lb.g}, ${lb.b})</span>
           </div>
           <div class="cc-studio-led-strip" style="background:${previewCss};box-shadow:0 0 18px rgba(${lb.r},${lb.g},${lb.b},0.45);"></div>
@@ -704,28 +864,28 @@ function renderLightbarSubTab(ctx: StudioRenderContext, profile: ControllerProfi
           ${renderStepperRow({ focusKey: 'studio-rgb-r', label: 'Red Channel', valueLabel: String(lb.r), field: 'lightbar.r', stepDown: -15, stepUp: 15 })}
           ${renderStepperRow({ focusKey: 'studio-rgb-g', label: 'Green Channel', valueLabel: String(lb.g), field: 'lightbar.g', stepDown: -15, stepUp: 15 })}
           ${renderStepperRow({ focusKey: 'studio-rgb-b', label: 'Blue Channel', valueLabel: String(lb.b), field: 'lightbar.b', stepDown: -15, stepUp: 15 })}
-          ${renderToggleChip('studio-lb-bat', 'Battery-Level Shift', 'Shifts bar toward amber/red below 25%', lb.batteryIndicator, 'lightbar.batteryIndicator')}
-          ${renderToggleChip('studio-lb-pulse', 'Charging Breathe Pulse', 'Subtle brightness pulse over USB charge', lb.chargingPulse, 'lightbar.chargingPulse')}
-          ${renderToggleChip('studio-lb-leds', 'Player Indicator LEDs', 'Light player slot LEDs below DualSense touchpad', lb.playerLeds, 'lightbar.playerLeds')}
+          ${renderToggleChip('studio-lb-bat', 'Low Battery Warning', 'Shifts lightbar color to amber or red when battery is below 25%', lb.batteryIndicator, 'lightbar.batteryIndicator')}
+          ${renderToggleChip('studio-lb-pulse', 'Charging Pulse Glow', 'Soft breathing glow effect while charging over USB', lb.chargingPulse, 'lightbar.chargingPulse')}
+          ${renderToggleChip('studio-lb-leds', 'Player Slot Indicator LEDs', 'Shows white player number lights under DualSense touchpad', lb.playerLeds, 'lightbar.playerLeds')}
         </div>
 
         <div class="cc-studio-subcard">
           <div class="cc-studio-row-between">
-            <strong>Rumble &amp; Force Feedback</strong>
+            <strong>Vibration &amp; Motor Feedback</strong>
             <button type="button"
                     class="cc-btn cc-btn-sm cc-btn-primary"
                     data-cc-focusable="true"
                     data-cc-focus-key="studio-test-rumble"
                     data-cc-action="studio-test-rumble">
-              ${ctx.rumbleTestActive ? 'Pulsing Motors...' : 'Test Rumble (360ms)'}
+              ${ctx.rumbleTestActive ? 'Pulsing Motors...' : '⚡ Feel Test Vibration (Pulse)'}
             </button>
           </div>
           <div class="cc-studio-tune-sub">
-            Scales both native HID rumble and ViGEm XInput passback feedback sent by PC games.
+            Adjust the strength of rumble effects and in-game vibration motors.
           </div>
           ${renderStepperRow({
             focusKey: 'studio-rumble-l',
-            label: 'Left Heavy Motor Scale',
+            label: 'Heavy Motor (Impacts & Explosions)',
             valueLabel: `${profile.rumbleLeftPct}%`,
             field: 'rumbleLeftPct',
             stepDown: -10,
@@ -733,7 +893,7 @@ function renderLightbarSubTab(ctx: StudioRenderContext, profile: ControllerProfi
           })}
           ${renderStepperRow({
             focusKey: 'studio-rumble-r',
-            label: 'Right Light Motor Scale',
+            label: 'Light Motor (Road Texture & Haptics)',
             valueLabel: `${profile.rumbleRightPct}%`,
             field: 'rumbleRightPct',
             stepDown: -10,
@@ -900,24 +1060,6 @@ export function renderControllerStudioTab(ctx: StudioRenderContext): string {
       ? `${pad.charging ? '⚡ ' : '🔋 '}${pad.batteryPercent}%`
       : pad?.transport || 'Waiting';
 
-  const modeCards: Array<{ id: OutputMode; title: string; sub: string }> = [
-    {
-      id: 'passthrough',
-      title: 'Native Passthrough',
-      sub: '0 virtual controllers • lowest RAM • full DualSense features'
-    },
-    {
-      id: 'virtual_x360',
-      title: 'Virtual Xbox 360',
-      sub: 'ViGEm XInput emulation for legacy & Game Pass titles'
-    },
-    {
-      id: 'virtual_ds4',
-      title: 'Virtual DualShock 4',
-      sub: 'Emulated DS4 with lightbar, rumble & gyro support'
-    }
-  ];
-
   const rightBody =
     ctx.subTab === 'curves'
       ? renderCurvesSubTab(ctx, profile)
@@ -941,9 +1083,9 @@ export function renderControllerStudioTab(ctx: StudioRenderContext): string {
             ${esc(pad?.name || 'Connect DualSense, DualShock 4, or Xbox controller')}
           </div>
           <div class="cc-studio-driver-inline">
-            <span>ViGEmBus: <strong class="${drv?.vigemInstalled ? 'cc-drv-ok' : 'cc-drv-warn'}">${drv?.vigemInstalled ? esc(drv.vigemVersionNote || 'Ready') : 'Not Installed'}</strong></span>
+            <span>ViGEmBus (Virtual Controller): <strong class="${drv?.vigemInstalled ? 'cc-drv-ok' : 'cc-drv-warn'}">${drv?.vigemInstalled ? esc(drv.vigemVersionNote || 'Ready') : 'Not Installed'}</strong></span>
             <span aria-hidden="true">·</span>
-            <span>HidHide: <strong class="${drv?.hidhideInstalled ? 'cc-drv-ok' : 'cc-drv-warn'}">${drv?.hidhideInstalled ? (drv.hidhideActive ? `Cloaking ${drv.cloakedDeviceCount} pad` : 'Ready') : 'Not Installed'}</strong></span>
+            <span>HidHide (Double-Input Shield): <strong class="${drv?.hidhideInstalled ? 'cc-drv-ok' : 'cc-drv-warn'}">${drv?.hidhideInstalled ? (drv.hidhideActive ? `Shielding ${drv.cloakedDeviceCount} pad` : 'Ready') : 'Not Installed'}</strong></span>
           </div>
           ${
             !drv?.vigemInstalled || !drv?.hidhideInstalled
@@ -954,14 +1096,14 @@ export function renderControllerStudioTab(ctx: StudioRenderContext): string {
                     data-cc-focus-key="studio-install-drivers"
                     data-cc-action="studio-install-drivers"
                     ${ctx.driverInstallBusy ? 'disabled' : ''}>
-              ${ctx.driverInstallBusy ? 'Installing ViGEmBus + HidHide...' : 'Install Virtual Drivers (ViGEmBus + HidHide)'}
+              ${ctx.driverInstallBusy ? 'Installing Virtual Drivers...' : '⚡ Install Virtual Drivers (ViGEmBus + HidHide)'}
             </button>
           `
               : ''
           }
           ${
             needDrivers
-              ? '<div class="cc-studio-warn-note">Selected output mode needs ViGEmBus / HidHide installed to avoid double-input.</div>'
+              ? '<div class="cc-studio-warn-note">Selected output mode requires ViGEmBus and HidHide to prevent double-input in games.</div>'
               : ''
           }
         </div>
@@ -981,61 +1123,49 @@ export function renderControllerStudioTab(ctx: StudioRenderContext): string {
                       data-cc-focus-key="studio-prof-${escAttr(p.id)}"
                       data-cc-studio-select-profile="${escAttr(p.id)}">
                 <strong>${esc(p.name)}</strong>
-                <span>${p.outputMode === 'passthrough' ? 'Passthrough' : p.outputMode === 'virtual_x360' ? 'X360' : 'DS4'}${store.desktopProfileId === p.id ? ' · Default' : ''}</span>
+                <span>${p.outputMode === 'passthrough' ? 'Passthrough' : p.outputMode === 'virtual_x360' ? 'Xbox 360' : 'DualShock 4'}${store.desktopProfileId === p.id ? ' · Default' : ''}</span>
               </button>
             `
               )
               .join('')}
           </div>
           <div class="cc-studio-profile-actions-inline">
-            <button type="button" class="cc-btn cc-btn-sm cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="studio-prof-new" data-cc-action="studio-prof-new">+ New</button>
+            <button type="button" class="cc-btn cc-btn-sm cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="studio-prof-new" data-cc-action="studio-prof-new">+ New Profile</button>
             <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="studio-prof-dup" data-cc-action="studio-prof-dup">Duplicate</button>
-            <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="studio-prof-desktop" data-cc-action="studio-prof-set-desktop" ${store.desktopProfileId === profile.id ? 'disabled' : ''}>Set Desktop</button>
+            <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="studio-prof-desktop" data-cc-action="studio-prof-set-desktop" ${store.desktopProfileId === profile.id ? 'disabled' : ''}>Set Default</button>
             <button type="button" class="cc-btn cc-btn-sm cc-btn-danger" data-cc-focusable="true" data-cc-focus-key="studio-prof-del" data-cc-action="studio-prof-del" ${store.profiles.length <= 1 ? 'disabled' : ''}>Delete</button>
-            <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="studio-open-ds4-import" data-cc-action="open-ds4-import">Import DS4Windows .xml</button>
+            <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="studio-open-ds4-import" data-cc-action="open-ds4-import">📁 Import DS4Windows .xml</button>
+            <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="studio-open-uninstall" data-cc-action="open-uninstall-modal" title="Cleanly remove legacy DS4Windows files and virtual drivers">🧹 DS4 Cleanup</button>
           </div>
         </div>
       </div>
 
-      <div class="cc-studio-output-strip">
-        <div class="cc-studio-output-modes">
-          ${modeCards
-            .map(
-              (m) => `
-            <button type="button"
-                    class="cc-studio-mode-btn ${profile.outputMode === m.id ? 'is-active' : ''}"
-                    data-cc-focusable="true"
-                    data-cc-focus-key="studio-mode-${m.id}"
-                    data-cc-studio-output-mode="${m.id}">
-              <strong>${esc(m.title)}</strong>
-              <span>${esc(m.sub)}</span>
-            </button>
-          `
-            )
-            .join('')}
+      <div class="cc-studio-subtabs">
+        <button type="button"
+                class="cc-studio-bumper-btn cc-bumper-left"
+                data-cc-focusable="true"
+                data-cc-focus-key="studio-bumper-l2"
+                data-cc-action="studio-subtab-prev"
+                title="Previous Sub-Tab (L2)">
+          <span class="cc-bumper">L2</span>
+        </button>
+        <div class="cc-studio-subtabs-list">
+          <button type="button" class="cc-btn cc-btn-sm ${ctx.subTab === 'curves' ? 'cc-btn-primary' : ''}" data-cc-focusable="true" data-cc-focus-key="studio-sub-curves" data-cc-studio-subtab="curves">🎯 Sticks &amp; Triggers</button>
+          <button type="button" class="cc-btn cc-btn-sm ${ctx.subTab === 'mapping' ? 'cc-btn-primary' : ''}" data-cc-focusable="true" data-cc-focus-key="studio-sub-mapping" data-cc-studio-subtab="mapping">🎮 Buttons, Remap &amp; Output</button>
+          <button type="button" class="cc-btn cc-btn-sm ${ctx.subTab === 'lightbar' ? 'cc-btn-primary' : ''}" data-cc-focusable="true" data-cc-focus-key="studio-sub-lightbar" data-cc-studio-subtab="lightbar">✨ Lightbar &amp; Vibration</button>
+          <button type="button" class="cc-btn cc-btn-sm ${ctx.subTab === 'autoprofiles' ? 'cc-btn-primary' : ''}" data-cc-focusable="true" data-cc-focus-key="studio-sub-autoprofiles" data-cc-studio-subtab="autoprofiles">⚡ Auto-Profiles &amp; Rules</button>
         </div>
-        ${
-          isVirtual
-            ? renderToggleChip(
-                'studio-hide-phys',
-                'Cloak Physical Pad (HidHide)',
-                'Hides raw DualSense/DS4 from games while CouchCord reads it cleanly',
-                profile.hidePhysicalPad,
-                'hidePhysicalPad'
-              )
-            : '<div class="cc-studio-tune-sub">Passthrough leaves physical hardware uncloaked and uses zero virtual controllers.</div>'
-        }
+        <button type="button"
+                class="cc-studio-bumper-btn cc-bumper-right"
+                data-cc-focusable="true"
+                data-cc-focus-key="studio-bumper-r2"
+                data-cc-action="studio-subtab-next"
+                title="Next Sub-Tab (R2)">
+          <span class="cc-bumper">R2</span>
+        </button>
       </div>
 
       <div class="cc-studio-pane">
-        <div class="cc-studio-subtabs">
-          <span class="cc-bumper">L2</span>
-          <button type="button" class="cc-btn cc-btn-sm ${ctx.subTab === 'curves' ? 'cc-btn-primary' : ''}" data-cc-focusable="true" data-cc-focus-key="studio-sub-curves" data-cc-studio-subtab="curves">Curves &amp; Triggers</button>
-          <button type="button" class="cc-btn cc-btn-sm ${ctx.subTab === 'mapping' ? 'cc-btn-primary' : ''}" data-cc-focusable="true" data-cc-focus-key="studio-sub-mapping" data-cc-studio-subtab="mapping">Mapping, Macros &amp; Gyro</button>
-          <button type="button" class="cc-btn cc-btn-sm ${ctx.subTab === 'lightbar' ? 'cc-btn-primary' : ''}" data-cc-focusable="true" data-cc-focus-key="studio-sub-lightbar" data-cc-studio-subtab="lightbar">Lightbar &amp; Rumble</button>
-          <button type="button" class="cc-btn cc-btn-sm ${ctx.subTab === 'autoprofiles' ? 'cc-btn-primary' : ''}" data-cc-focusable="true" data-cc-focus-key="studio-sub-autoprofiles" data-cc-studio-subtab="autoprofiles">Auto-Profiles (.exe)</button>
-          <span class="cc-bumper">R2</span>
-        </div>
         ${rightBody}
       </div>
     </div>

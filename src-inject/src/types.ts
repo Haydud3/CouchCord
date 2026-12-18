@@ -5,18 +5,17 @@ export type ConsoleTab =
   | 'friends'
   | 'servers'
   | 'games'
-  | 'controller'
   | 'music'
-  | 'system'
   | 'settings';
 
 export type SettingsCategoryId =
+  | 'system'
   | 'controller'
   | 'display'
   | 'audio'
   | 'memory'
-  | 'profile'
-  | 'system';
+  | 'wireless'
+  | 'profile';
 
 export interface CouchCordState {
   mode: HudMode;

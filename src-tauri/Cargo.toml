@@ -1,6 +1,6 @@
 [package]
 name = "couchcord"
-version = "0.3.1"
+version = "0.3.2"
 description = "CouchCord — Cross-platform 10-foot controller overlay for Discord"
 authors = ["CouchCord Contributors"]
 license = "MIT"

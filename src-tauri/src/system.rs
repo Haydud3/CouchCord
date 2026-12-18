@@ -4475,6 +4475,75 @@ pub struct GameLibraryEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct GameLaunchProfile {
+    pub game_id: String,
+    #[serde(default)]
+    pub args: String,
+    #[serde(default)]
+    pub hdr_enabled: bool,
+    #[serde(default = "default_refresh_hz")]
+    pub refresh_hz: u32,
+    #[serde(default)]
+    pub borderless: bool,
+    #[serde(default)]
+    pub pre_script: String,
+    #[serde(default)]
+    pub post_script: String,
+}
+
+fn default_refresh_hz() -> u32 {
+    120
+}
+
+fn game_profiles_file_path() -> Option<std::path::PathBuf> {
+    couchcord_data_dir().map(|dir| dir.join("game_profiles.json"))
+}
+
+pub fn get_game_profile(game_id: &str) -> GameLaunchProfile {
+    if let Some(path) = game_profiles_file_path() {
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            if let Ok(profiles) = serde_json::from_str::<Vec<GameLaunchProfile>>(&raw) {
+                if let Some(found) = profiles.into_iter().find(|p| p.game_id == game_id) {
+                    return found;
+                }
+            }
+        }
+    }
+    GameLaunchProfile {
+        game_id: game_id.to_string(),
+        args: String::new(),
+        hdr_enabled: false,
+        refresh_hz: 120,
+        borderless: true,
+        pre_script: String::new(),
+        post_script: String::new(),
+    }
+}
+
+pub fn save_game_profile(profile: &GameLaunchProfile) -> Result<(), String> {
+    let Some(path) = game_profiles_file_path() else {
+        return Err("Unable to resolve config path".to_string());
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut profiles = if let Ok(raw) = std::fs::read_to_string(&path) {
+        serde_json::from_str::<Vec<GameLaunchProfile>>(&raw).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    if let Some(idx) = profiles.iter().position(|p| p.game_id == profile.game_id) {
+        profiles[idx] = profile.clone();
+    } else {
+        profiles.push(profile.clone());
+    }
+    let json = serde_json::to_string_pretty(&profiles)
+        .map_err(|e| format!("Failed to serialize profiles: {e}"))?;
+    std::fs::write(&path, json).map_err(|e| format!("Failed to write profiles: {e}"))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DirectoryQuickRoot {
     pub label: String,
     pub path: String,
@@ -5720,7 +5789,98 @@ fn scan_steam_and_epic_manifests() -> Vec<GameLibraryEntry> {
         }
     }
 
+    for extra in scan_additional_storefronts_and_emulators() {
+        if !entries.iter().any(|e| e.id == extra.id) {
+            entries.push(extra);
+        }
+    }
+
     entries
+}
+
+fn scan_additional_storefronts_and_emulators() -> Vec<GameLibraryEntry> {
+    let mut entries = Vec::new();
+    #[cfg(target_os = "windows")]
+    {
+        // 1. GOG Galaxy Games
+        let gog_common = std::path::Path::new(r"C:\Program Files (x86)\GOG Galaxy\Games");
+        if let Ok(read_dir) = std::fs::read_dir(gog_common) {
+            for item in read_dir.flatten() {
+                if item.path().is_dir() {
+                    let title = item.file_name().to_string_lossy().to_string();
+                    let id = format!("gog:{}", sanitize_id(&title));
+                    if let Some(exe) = find_executable_in_dir(&item.path()) {
+                        entries.push(GameLibraryEntry {
+                            id,
+                            title,
+                            store: "GOG".to_string(),
+                            launch_uri: format!("file:///{}", exe.to_string_lossy().replace('\\', "/")),
+                            last_played: None,
+                            is_running: false,
+                            hwnd: None,
+                            has_cover: false,
+                            cover_path: None,
+                            removable: false,
+                        });
+                    }
+                }
+            }
+        }
+
+        // 2. RetroArch Playlists (*.lpl)
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let playlists_dir = std::path::Path::new(&appdata).join("RetroArch").join("playlists");
+            if let Ok(read_dir) = std::fs::read_dir(playlists_dir) {
+                for item in read_dir.flatten() {
+                    let path = item.path();
+                    if path.extension().and_then(|s| s.to_str()) == Some("lpl") {
+                        if let Ok(raw) = std::fs::read_to_string(&path) {
+                            if let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) {
+                                if let Some(items) = json.get("items").and_then(|i| i.as_array()) {
+                                    for entry_val in items {
+                                        if let Some(name) = entry_val.get("label").and_then(|l| l.as_str()) {
+                                            if let Some(path_str) = entry_val.get("path").and_then(|p| p.as_str()) {
+                                                let id = format!("emulator:{}", sanitize_id(name));
+                                                entries.push(GameLibraryEntry {
+                                                    id,
+                                                    title: name.to_string(),
+                                                    store: "Emulators".to_string(),
+                                                    launch_uri: path_str.to_string(),
+                                                    last_played: None,
+                                                    is_running: false,
+                                                    hwnd: None,
+                                                    has_cover: false,
+                                                    cover_path: None,
+                                                    removable: false,
+                                                });
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    entries
+}
+
+fn sanitize_id(s: &str) -> String {
+    s.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect()
+}
+
+fn find_executable_in_dir(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    if let Ok(read_dir) = std::fs::read_dir(dir) {
+        for item in read_dir.flatten() {
+            let path = item.path();
+            if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("exe") {
+                return Some(path);
+            }
+        }
+    }
+    None
 }
 
 #[cfg(not(target_os = "windows"))]

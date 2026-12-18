@@ -308,6 +308,14 @@ export const ipc = {
     return invokeTauri<string | null>('refresh_game_cover', { id });
   },
 
+  getGameProfile(gameId: string): Promise<any | null> {
+    return invokeTauri<any>('get_game_profile', { gameId });
+  },
+
+  saveGameProfile(profile: any): Promise<void> {
+    return invokeTauri<void>('save_game_profile', { profile }).then(() => undefined);
+  },
+
   setAirMouseEnabled(enabled: boolean): Promise<boolean | null> {
     return invokeTauri<boolean>('set_air_mouse_enabled', { enabled });
   },

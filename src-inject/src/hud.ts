@@ -162,7 +162,9 @@ const ICONS = {
   user:
     '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>',
   shield:
-    '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>'
+    '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>',
+  spotify:
+    '<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M12 0C5.4 0 0 5.4 0 12s5.4 12 12 12 12-5.4 12-12S18.66 0 12 0zm5.521 17.34c-.24.359-.66.48-1.021.24-2.82-1.74-6.36-2.101-10.561-1.141-.418.122-.779-.179-.899-.539-.12-.421.18-.78.54-.9 4.56-1.021 8.52-.6 11.64 1.32.42.18.479.659.301 1.02zm1.44-3.3c-.301.42-.841.6-1.262.3-3.239-1.98-8.159-2.58-11.939-1.38-.479.12-1.02-.12-1.14-.6-.12-.48.12-1.021.6-1.141C9.6 9.9 15 10.561 18.72 12.84c.361.181.54.78.241 1.2zm.12-3.36C15.24 8.4 8.82 8.16 5.16 9.301c-.6.179-1.2-.181-1.38-.721-.18-.601.18-1.2.72-1.381 4.26-1.26 11.28-1.02 15.721 1.621.539.3.719 1.02.419 1.56-.299.421-1.02.599-1.559.3z"/></svg>'
 };
 
 const SVG_SQUARE =
@@ -219,6 +221,8 @@ export class CouchCordHud {
   private customGameSubmitting = false;
   private customGameError = '';
   private gameManageTargetId: string | null = null;
+  private gamesStoreFilter = 'all';
+  private currentGameProfile: any = null;
   private spotifySnap: SpotifySnapshot | null = null;
   private spotifyFilter: 'all' | 'playlist' | 'album' | 'station' | 'artist' = 'all';
   private spotifyRecentSearches: string[] = [];
@@ -265,7 +269,8 @@ export class CouchCordHud {
   private studioCaptureSource: string | null = null;
   private studioMacroEditId: string | null = null;
   private studioSaving = false;
-  private settingsCategory: SettingsCategoryId = 'controller';
+  private settingsCategory: SettingsCategoryId = 'system';
+  private hasOpenedSettingsBefore = false;
   private ds4ImportModalOpen = false;
   private ds4ScanLoading = false;
   private ds4ScanItems: Ds4XmlScanItem[] = [];
@@ -798,7 +803,7 @@ export class CouchCordHud {
       }
       return;
     }
-    if (this.activeTab !== 'system') return;
+    if (this.settingsCategory !== 'system') return;
 
     const cpuPct = Math.max(0, Math.min(100, sys.cpuPercent ?? 0));
     const ramPct = Math.max(0, Math.min(100, sys.ramPercent ?? 0));
@@ -1033,6 +1038,118 @@ export class CouchCordHud {
     if (!target) return;
     mutator(target);
     this.commitControllerStore(nextStore, toastMsg);
+  }
+
+  private applyStudioPreset(preset: string): void {
+    const pName =
+      preset === 'fps'
+        ? 'Competitive FPS'
+        : preset === 'racing'
+        ? 'Racing & Sim'
+        : preset === 'fighting'
+        ? 'Fighting Pad'
+        : preset === 'couch'
+        ? 'Couch & Media'
+        : 'Balanced Default';
+
+    this.mutateActiveProfile((p) => {
+      if (preset === 'fps') {
+        p.leftStick.innerDeadzone = 0.05;
+        p.leftStick.outerCap = 0.96;
+        p.leftStick.antiDeadzone = 0.04;
+        p.leftStick.curve = 'linear';
+        p.leftStick.sensitivity = 1.05;
+
+        p.rightStick.innerDeadzone = 0.04;
+        p.rightStick.outerCap = 0.94;
+        p.rightStick.antiDeadzone = 0.08;
+        p.rightStick.curve = 'enhanced_precision';
+        p.rightStick.sensitivity = 1.25;
+
+        p.l2.hairTrigger = true;
+        p.l2.deadzone = 0.0;
+        p.l2.maxCap = 0.5;
+
+        p.r2.hairTrigger = true;
+        p.r2.deadzone = 0.0;
+        p.r2.maxCap = 0.5;
+
+        p.gyro.trigger = 'hold_l2';
+        p.gyro.outputTarget = 'mouse';
+        p.gyro.sensitivity = 1.2;
+
+        p.rumbleLeftPct = 75;
+        p.rumbleRightPct = 70;
+      } else if (preset === 'racing') {
+        p.leftStick.innerDeadzone = 0.06;
+        p.leftStick.outerCap = 1.0;
+        p.leftStick.curve = 'quadratic';
+        p.leftStick.sensitivity = 0.95;
+
+        p.rightStick.innerDeadzone = 0.08;
+        p.rightStick.curve = 'linear';
+        p.rightStick.sensitivity = 1.0;
+
+        p.l2.hairTrigger = false;
+        p.l2.deadzone = 0.02;
+        p.l2.maxCap = 1.0;
+        p.l2.sensitivity = 1.0;
+
+        p.r2.hairTrigger = false;
+        p.r2.deadzone = 0.02;
+        p.r2.maxCap = 1.0;
+        p.r2.sensitivity = 1.0;
+
+        p.rumbleLeftPct = 120;
+        p.rumbleRightPct = 110;
+      } else if (preset === 'fighting') {
+        p.leftStick.innerDeadzone = 0.02;
+        p.leftStick.outerCap = 0.92;
+        p.leftStick.axialSnap = 0.15;
+        p.leftStick.curve = 'linear';
+
+        p.l2.hairTrigger = true;
+        p.r2.hairTrigger = true;
+        p.rumbleLeftPct = 90;
+        p.rumbleRightPct = 90;
+      } else if (preset === 'couch') {
+        p.touchpad.mode = 'touch_mouse';
+        p.touchpad.tapToClick = true;
+        p.touchpad.twoFingerScroll = true;
+        p.touchpad.sensitivity = 1.4;
+        p.gyro.trigger = 'air_mouse_only';
+      } else {
+        // Balanced
+        p.leftStick.innerDeadzone = 0.08;
+        p.leftStick.outerCap = 1.0;
+        p.leftStick.antiDeadzone = 0.0;
+        p.leftStick.axialSnap = 0.0;
+        p.leftStick.curve = 'linear';
+        p.leftStick.sensitivity = 1.0;
+        p.leftStick.invertY = false;
+
+        p.rightStick.innerDeadzone = 0.08;
+        p.rightStick.outerCap = 1.0;
+        p.rightStick.antiDeadzone = 0.0;
+        p.rightStick.axialSnap = 0.0;
+        p.rightStick.curve = 'linear';
+        p.rightStick.sensitivity = 1.0;
+        p.rightStick.invertY = false;
+
+        p.l2.hairTrigger = false;
+        p.l2.deadzone = 0.05;
+        p.l2.maxCap = 1.0;
+        p.l2.sensitivity = 1.0;
+
+        p.r2.hairTrigger = false;
+        p.r2.deadzone = 0.05;
+        p.r2.maxCap = 1.0;
+        p.r2.sensitivity = 1.0;
+
+        p.rumbleLeftPct = 100;
+        p.rumbleRightPct = 100;
+      }
+    }, `Applied Preset: ${pName}`);
   }
 
   private adjustStudioField(field: string, delta: number): void {
@@ -1288,7 +1405,7 @@ export class CouchCordHud {
   private syncSystemRefreshLoop(): void {
     const desiredMs = !this.visible
       ? 0
-      : this.activeTab === 'system' || this.activeTab === 'settings' || this.activeTab === 'games'
+      : this.activeTab === 'settings' || this.activeTab === 'games'
       ? 4000
       : 10000;
     if (desiredMs === 0) {
@@ -1480,7 +1597,22 @@ export class CouchCordHud {
     this.customGameModalOpen = false;
     this.gameManageTargetId = game.id;
     this.lastFocusedKey = 'gm-play';
+    this.currentGameProfile = null;
     this.render(this.lastSnapshot);
+    void ipc.getGameProfile(game.id).then((profile) => {
+      this.currentGameProfile = profile || {
+        gameId: game.id,
+        args: '',
+        hdrEnabled: false,
+        refreshHz: 120,
+        borderless: true,
+        preScript: '',
+        postScript: ''
+      };
+      if (this.gameManageTargetId === game.id) {
+        this.render(this.lastSnapshot);
+      }
+    });
   }
 
   closeGameManageModal(): void {
@@ -1826,7 +1958,6 @@ export class CouchCordHud {
       'servers',
       'games',
       'music',
-      'system',
       'settings'
     ];
     const idx = order.indexOf(this.activeTab);
@@ -1834,12 +1965,26 @@ export class CouchCordHud {
     this.onTabActivated();
   }
 
-  setTab(tab: ConsoleTab): void {
-    const normalized: ConsoleTab = tab === 'controller' ? 'settings' : tab;
+  setTab(tab: ConsoleTab | 'system' | 'controller'): void {
+    const normalized: ConsoleTab =
+      tab === 'controller'
+        ? 'settings'
+        : tab === 'system'
+        ? 'settings'
+        : tab;
     if (tab === 'controller') {
       this.settingsCategory = 'controller';
+      this.hasOpenedSettingsBefore = true;
+    } else if (tab === 'system') {
+      this.settingsCategory = 'system';
+      this.hasOpenedSettingsBefore = true;
+    } else if (tab === 'settings') {
+      if (!this.hasOpenedSettingsBefore) {
+        this.settingsCategory = 'system';
+        this.hasOpenedSettingsBefore = true;
+      }
     }
-    if (this.activeTab === normalized && tab !== 'controller') return;
+    if (this.activeTab === normalized && tab !== 'controller' && tab !== 'system') return;
     this.activeTab = normalized;
     this.onTabActivated();
   }
@@ -2100,7 +2245,7 @@ export class CouchCordHud {
       cm: this.confirmModal,
       gd: this.guideModalOpen,
       sys:
-        this.activeTab === 'system' || this.activeTab === 'settings' || this.activeTab === 'games'
+        this.activeTab === 'settings' || this.activeTab === 'games'
           ? {
               sys: this.systemSnap
                 ? {
@@ -2300,8 +2445,6 @@ export class CouchCordHud {
         ? this.renderGamesTab()
         : this.activeTab === 'music'
         ? this.renderMusicTab()
-        : this.activeTab === 'system'
-        ? this.renderSystemTab()
         : this.renderSettingsTab(snap);
 
     const musicSubKey =
@@ -2314,7 +2457,7 @@ export class CouchCordHud {
             : 'boot'
           : 'standby'
         : this.activeTab === 'settings'
-        ? `${this.settingsCategory}:${this.settingsCategory === 'controller' ? this.studioSubTab : ''}`
+        ? `${this.settingsCategory}`
         : '';
     const tabStageKey = `${this.activeTab}:${this.dmChatTargetId ?? ''}:${
       this.activeTab === 'friends' ? this.friendsFilter : ''
@@ -2525,7 +2668,6 @@ export class CouchCordHud {
         <button type="button" class="cc-tab ${this.activeTab === 'servers' ? 'is-active' : ''}" data-cc-focusable="true" data-cc-focus-key="tab-servers" data-cc-tab="servers">${ICONS.grid}<span>Servers</span></button>
         <button type="button" class="cc-tab ${this.activeTab === 'games' ? 'is-active' : ''}" data-cc-focusable="true" data-cc-focus-key="tab-games" data-cc-tab="games">${ICONS.gamepad}<span>Games</span></button>
         <button type="button" class="cc-tab ${this.activeTab === 'music' ? 'is-active' : ''}" data-cc-focusable="true" data-cc-focus-key="tab-music" data-cc-tab="music">${ICONS.music}<span>Music</span>${this.spotifySnap?.isPlaying ? '<span class="cc-sp-tab-dot" title="Playing"></span>' : ''}</button>
-        <button type="button" class="cc-tab ${this.activeTab === 'system' ? 'is-active' : ''}" data-cc-focusable="true" data-cc-focus-key="tab-system" data-cc-tab="system">${ICONS.cpu}<span>System</span></button>
         <button type="button" class="cc-tab ${this.activeTab === 'settings' ? 'is-active' : ''}" data-cc-focusable="true" data-cc-focus-key="tab-settings" data-cc-tab="settings">${ICONS.settings}<span>Settings</span></button>
         <button type="button" class="cc-bumper-btn" data-cc-action="tab-next" title="Next Tab (R1 / E)">R1</button>
       </nav>
@@ -2540,10 +2682,15 @@ export class CouchCordHud {
           ${ICONS.gamepad}
           <span class="cc-gp-badge-val">${escapeHtml(compactGpLabel)}</span>
         </button>
-        <button type="button" class="cc-classic-btn" data-cc-focusable="true" data-cc-focus-key="hdr-classic" data-cc-action="classic-ui">
+        <button type="button"
+                class="cc-classic-btn cc-desktop-view-btn"
+                data-cc-focusable="true"
+                data-cc-focus-key="hdr-classic"
+                data-cc-action="classic-ui"
+                title="Switch to Discord Desktop View (or press OPTIONS on gamepad)">
           ${ICONS.monitor}
-          <span>Classic UI</span>
-          <span class="cc-bumper">OPTIONS</span>
+          <span class="cc-desktop-view-label">Desktop View</span>
+          <span class="cc-bumper cc-desktop-bumper">OPTIONS</span>
         </button>
       </div>
     `;
@@ -3268,117 +3415,142 @@ export class CouchCordHud {
     const sortedGames = [...this.gameLibrary].sort(
       (a, b) => Number(b.isRunning) - Number(a.isRunning)
     );
-    const customCount = sortedGames.filter((g) => g.removable).length;
-    const metaParts = [
-      `${sortedGames.length} ${sortedGames.length === 1 ? 'Game' : 'Games'}`,
-      customCount > 0 ? `${customCount} Custom` : null,
-      'Auto Web Cover Art'
-    ].filter(Boolean);
+    const filter = this.gamesStoreFilter;
+    const filteredGames = sortedGames.filter((g) => {
+      if (filter === 'all') return true;
+      if (filter === 'steam') return g.store.toLowerCase().includes('steam');
+      if (filter === 'epic') return g.store.toLowerCase().includes('epic');
+      if (filter === 'gog') return g.store.toLowerCase().includes('gog');
+      if (filter === 'xbox') return g.store.toLowerCase().includes('xbox') || g.store.toLowerCase().includes('microsoft');
+      if (filter === 'emulators') return g.store.toLowerCase().includes('emulator') || g.store.toLowerCase().includes('retroarch');
+      if (filter === 'custom') return g.removable || g.store.toLowerCase().includes('custom');
+      return true;
+    });
+
+    const storeCounts: Record<string, number> = {
+      all: sortedGames.length,
+      steam: sortedGames.filter((g) => g.store.toLowerCase().includes('steam')).length,
+      epic: sortedGames.filter((g) => g.store.toLowerCase().includes('epic')).length,
+      gog: sortedGames.filter((g) => g.store.toLowerCase().includes('gog')).length,
+      xbox: sortedGames.filter((g) => g.store.toLowerCase().includes('xbox') || g.store.toLowerCase().includes('microsoft')).length,
+      emulators: sortedGames.filter((g) => g.store.toLowerCase().includes('emulator') || g.store.toLowerCase().includes('retroarch')).length,
+      custom: sortedGames.filter((g) => g.removable || g.store.toLowerCase().includes('custom')).length,
+    };
 
     return `
-      <div class="cc-games-page">
-        <section class="cc-card cc-games-hero">
-          <div class="cc-games-hero-head">
-            <div class="cc-games-hero-copy">
-              <h2 class="cc-h2">Game Library</h2>
-              <div class="cc-games-meta-line">${escapeHtml(metaParts.join(' · '))}</div>
-            </div>
-            <div class="cc-games-tab-actions">
+      <div class="cc-games-page is-game-first">
+        <header class="cc-games-bar">
+          <div class="cc-games-filter-strip" role="tablist" aria-label="Game Store Filter">
+            <span class="cc-games-filter-label" aria-hidden="true">Catalog:</span>
+            ${[
+              { id: 'all', label: 'All Games', count: storeCounts.all },
+              { id: 'steam', label: 'Steam', count: storeCounts.steam },
+              { id: 'epic', label: 'Epic', count: storeCounts.epic },
+              { id: 'gog', label: 'GOG', count: storeCounts.gog },
+              { id: 'xbox', label: 'Xbox', count: storeCounts.xbox },
+              { id: 'emulators', label: 'Emulators', count: storeCounts.emulators },
+              { id: 'custom', label: 'Custom', count: storeCounts.custom }
+            ]
+              .filter(item => item.id === 'all' || item.count > 0 || item.id === 'custom')
+              .map(
+                tab => `
               <button type="button"
-                      class="cc-btn cc-btn-primary"
+                      class="cc-games-filter-pill ${filter === tab.id ? 'is-active' : ''}"
+                      data-cc-focusable="true"
+                      data-cc-focus-key="games-filter-${tab.id}"
+                      data-cc-games-filter="${tab.id}">
+                <span>${tab.label}</span>
+                <span class="cc-filter-count">${tab.count}</span>
+              </button>
+            `
+              ).join('')}
+          </div>
+
+          <div class="cc-games-actions-strip">
+            ${
+              activeGame
+                ? `
+              <div class="cc-active-game-pill" title="Active Game Running: ${escapeAttr(activeGame.title)}">
+                <span class="cc-live-pulse-dot" aria-hidden="true"></span>
+                <div class="cc-active-game-meta">
+                  <span class="cc-active-game-kicker">NOW PLAYING</span>
+                  <span class="cc-active-game-title">${escapeHtml(activeGame.title)}</span>
+                </div>
+                <button type="button"
+                        class="cc-resume-game-btn"
+                        data-cc-focusable="true"
+                        data-cc-focus-key="games-return-active"
+                        data-cc-action="refocus-game"
+                        title="Resume ${escapeAttr(activeGame.title)}">
+                  <span class="cc-resume-play-icon" aria-hidden="true">▶</span>
+                  <span class="cc-resume-label">Resume Game</span>
+                </button>
+              </div>
+            `
+                : ''
+            }
+            ${
+              detectedLaunchers.length > 0
+                ? `
+              <div class="cc-launchers-dock" title="Launch desktop client software">
+                <span class="cc-launchers-dock-title">Launch App:</span>
+                ${detectedLaunchers.slice(0, 3).map(
+                  (launcher) => `
+                  <button type="button"
+                          class="cc-launcher-client-btn ${launcher.running ? 'is-running' : ''}"
+                          data-cc-focusable="true"
+                          data-cc-focus-key="games-launcher-${escapeAttr(launcher.id)}"
+                          data-cc-launcher-id="${escapeAttr(launcher.id)}"
+                          data-cc-launcher-name="${escapeAttr(launcher.name)}"
+                          title="${launcher.running ? `Running in background — Click to switch to ${escapeAttr(launcher.name)}` : `Launch external desktop application: ${escapeAttr(launcher.name)}`}">
+                    <span class="cc-launcher-status-icon">${launcher.running ? '🟢' : '🚀'}</span>
+                    <span class="cc-launcher-client-name">${escapeHtml(launcher.name)}</span>
+                    <span class="cc-launcher-client-tag">${launcher.running ? 'Active' : 'App'}</span>
+                  </button>
+                `
+                ).join('')}
+              </div>
+            `
+                : ''
+            }
+            <div class="cc-games-tools-dock">
+              <button type="button"
+                      class="cc-btn cc-btn-xs cc-btn-primary"
                       data-cc-focusable="true"
                       data-cc-focus-key="games-add-custom"
-                      data-cc-action="open-add-custom-game">
-                + Add Custom Game
+                      data-cc-action="open-add-custom-game"
+                      title="Add Custom Game Executable">
+                + Add Game
               </button>
               <button type="button"
-                      class="cc-btn"
+                      class="cc-btn cc-btn-xs"
                       data-cc-focusable="true"
                       data-cc-focus-key="games-refresh"
-                      data-cc-action="refresh-games">
-                ${this.gameLibraryLoading ? 'Scanning...' : 'Scan Library'}
+                      data-cc-action="refresh-games"
+                      title="Rescan Installed Manifests">
+                ${this.gameLibraryLoading ? '...' : '⟳ Scan'}
               </button>
               <button type="button"
-                      class="cc-btn"
+                      class="cc-btn cc-btn-xs"
                       data-cc-focusable="true"
                       data-cc-focus-key="games-air-mouse"
-                      data-cc-action="toggle-air-mouse">
+                      data-cc-action="toggle-air-mouse"
+                      title="Toggle Right-Stick Air Mouse">
                 Air Mouse
               </button>
             </div>
           </div>
+        </header>
 
+        <section class="cc-games-grid-wrap">
           ${
-            activeGame
-              ? `
-            <div class="cc-games-active-bar">
-              <div class="cc-games-active-info">
-                <span class="cc-games-active-kicker">Active Session</span>
-                <span class="cc-games-active-name">${escapeHtml(activeGame.title)}</span>
-              </div>
-              <div class="cc-dock-actions-inline">
-                <button type="button"
-                        class="cc-btn cc-btn-sm cc-btn-primary"
-                        data-cc-focusable="true"
-                        data-cc-focus-key="games-return-active"
-                        data-cc-action="refocus-game">
-                  Return to Game
-                </button>
-                <button type="button"
-                        class="cc-btn cc-btn-sm cc-btn-danger"
-                        data-cc-focusable="true"
-                        data-cc-focus-key="games-force-kill"
-                        data-cc-action="force-kill-game">
-                  Force Kill
-                </button>
-              </div>
-            </div>
-          `
-              : ''
-          }
-
-          <div class="cc-games-launchers-strip">
-            <span class="cc-games-strip-label">Launchers</span>
-            <div class="cc-games-launchers-row">
-              ${
-                detectedLaunchers.length > 0
-                  ? detectedLaunchers
-                      .map(
-                        (launcher) => `
-                      <button type="button"
-                              class="cc-btn cc-btn-sm ${launcher.running ? 'cc-btn-active-green' : ''}"
-                              data-cc-focusable="true"
-                              data-cc-focus-key="games-launcher-${escapeAttr(launcher.id)}"
-                              data-cc-launcher-id="${escapeAttr(launcher.id)}"
-                              data-cc-launcher-name="${escapeAttr(launcher.name)}">
-                        ${launcher.running ? `Return to ${escapeHtml(launcher.name)}` : escapeHtml(launcher.name)}
-                      </button>
-                    `
-                      )
-                      .join('')
-                  : `
-                    <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="games-playnite" data-cc-action="sys-playnite">
-                      ${sys?.playniteRunning ? 'Return to Playnite' : 'Launch Playnite'}
-                    </button>
-                  `
-              }
-            </div>
-          </div>
-        </section>
-
-        <section class="cc-games-library-section">
-          <div class="cc-games-grid-head">
-            <div class="cc-section-title" style="margin-bottom:0;">Installed &amp; Custom Games (${sortedGames.length})</div>
-            <div class="cc-games-grid-hint">✕ Launch · □ Cover &amp; Options</div>
-          </div>
-          ${
-            sortedGames.length > 0
+            filteredGames.length > 0
               ? `
             <div class="cc-games-grid is-dedicated">
-              ${sortedGames.map((g) => this.renderGameCard(g, 'games-tab', false)).join('')}
+              ${filteredGames.map((g) => this.renderGameCard(g, 'games-tab', false)).join('')}
             </div>
             ${
-              sortedGames.length > 6
+              filteredGames.length > 6
                 ? `
               <div class="cc-games-bottom-bar">
                 <button type="button"
@@ -3394,10 +3566,10 @@ export class CouchCordHud {
             }
           `
               : `
-            <div class="cc-empty-card">
-              <h3 class="cc-h3">No installed games detected yet</h3>
+            <div class="cc-empty-card" style="margin-top:20px;">
+              <h3 class="cc-h3">No games found in this store filter</h3>
               <p class="cc-body-text">
-                Select Add Custom Game above to browse folders for any executable, or press Scan Library to search Steam and Epic installs.
+                Select another store filter above or press "+ Add Game" to browse folders for any executable.
               </p>
             </div>
           `
@@ -3411,18 +3583,109 @@ export class CouchCordHud {
     const safeId = escapeAttr(game.id);
     const hasCover = this.gameCovers.has(game.id);
     const isRefreshing = this.gameCoverRefreshingId === game.id;
+    const prof = this.currentGameProfile || {
+      gameId: game.id,
+      args: '',
+      hdrEnabled: false,
+      refreshHz: 120,
+      borderless: true,
+      preScript: '',
+      postScript: ''
+    };
     return `
-      <div id="couchcord-game-manage-modal" class="cc-modal-backdrop" role="dialog" aria-label="Game Options">
-        <div class="cc-modal cc-game-manage-modal">
+      <div id="couchcord-game-manage-modal" class="cc-modal-backdrop" role="dialog" aria-label="Game Options & Launch Profile">
+        <div class="cc-modal cc-game-manage-modal cc-game-profile-modal" style="max-width:560px;">
           <div class="cc-modal-title">${escapeHtml(game.title)}</div>
-          <div class="cc-modal-sub">${escapeHtml(game.store)} · ${escapeHtml(game.launchUri)}</div>
-          <div class="cc-modal-actions cc-game-manage-actions">
+          <div class="cc-modal-sub">${escapeHtml(game.store)} · ${escapeHtml(game.launchUri || 'Direct Launch')}</div>
+          
+          <div class="cc-profile-form" style="margin-top:16px;">
+            <div class="cc-section-title">Per-Game Launch Profile</div>
+            
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Custom CLI Arguments</div>
+                <div class="cc-ps-row-sub">Flags passed at launch (e.g., -dx12 --skip-launcher)</div>
+              </div>
+              <input type="text"
+                     class="cc-input"
+                     data-cc-focusable="true"
+                     data-cc-focus-key="prof-args"
+                     data-cc-profile-field="args"
+                     value="${escapeAttr(prof.args)}"
+                     placeholder="-dx12" />
+            </div>
+
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Auto-HDR Override</div>
+                <div class="cc-ps-row-sub">Force Windows Auto-HDR on game process start</div>
+              </div>
+              ${this.renderConsoleToggle({
+                isOn: Boolean(prof.hdrEnabled),
+                focusKey: 'prof-hdr',
+                action: 'prof-toggle-hdr'
+              })}
+            </div>
+
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Target TV Refresh Rate</div>
+                <div class="cc-ps-row-sub">Switch display mode to target Hz on launch</div>
+              </div>
+              <div class="cc-sys-row-actions">
+                ${[60, 120, 144].map(hz => `
+                  <button type="button"
+                          class="cc-btn cc-btn-sm ${prof.refreshHz === hz ? 'cc-btn-primary' : ''}"
+                          data-cc-focusable="true"
+                          data-cc-focus-key="prof-hz-${hz}"
+                          data-cc-profile-hz="${hz}">
+                    ${hz} Hz
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Force Borderless Windowed</div>
+                <div class="cc-ps-row-sub">Ensure game runs in seamless borderless fullscreen</div>
+              </div>
+              ${this.renderConsoleToggle({
+                isOn: Boolean(prof.borderless),
+                focusKey: 'prof-borderless',
+                action: 'prof-toggle-borderless'
+              })}
+            </div>
+
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Pre-Launch Script / Tool</div>
+                <div class="cc-ps-row-sub">Auto-start trainer, mod loader, or Lossless Scaling</div>
+              </div>
+              <input type="text"
+                     class="cc-input"
+                     data-cc-focusable="true"
+                     data-cc-focus-key="prof-prescript"
+                     data-cc-profile-field="preScript"
+                     value="${escapeAttr(prof.preScript)}"
+                     placeholder="C:\\Path\\To\\Tool.exe" />
+            </div>
+          </div>
+
+          <div class="cc-modal-actions cc-game-manage-actions" style="margin-top:20px;">
             <button type="button"
                     class="cc-btn cc-btn-primary"
                     data-cc-focusable="true"
                     data-cc-focus-key="gm-play"
                     data-cc-action="gm-play">
-              ${game.isRunning ? 'Return to Game' : 'Play Game'}
+              ${game.isRunning ? 'Return to Game' : 'Play with Profile'}
+            </button>
+            <button type="button"
+                    class="cc-btn cc-btn-primary"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="gm-save-profile"
+                    data-cc-action="gm-save-profile">
+              Save Profile
             </button>
             <button type="button"
                     class="cc-btn"
@@ -4029,7 +4292,7 @@ export class CouchCordHud {
         ${toolbarHtml}
         <div class="cc-empty-card">
           <h2 class="cc-h2">Friends &amp; Direct Messages</h2>
-          <p class="cc-body-text">No DM conversations detected yet. Switch to Classic UI once to sync your DM sidebar, or browse Online / All Friends above.</p>
+          <p class="cc-body-text">No DM conversations detected yet. Switch to Desktop View once to sync your DM sidebar, or browse Online / All Friends above.</p>
         </div>
       `;
     }
@@ -4137,9 +4400,9 @@ export class CouchCordHud {
               : `
             <div class="cc-empty-card">
               <div class="cc-h3">No servers detected yet</div>
-              <p class="cc-body-text">Discord may still be loading your server sidebar. Open Classic UI or refresh the bridge.</p>
+              <p class="cc-body-text">Discord may still be loading your server sidebar. Open Desktop View or refresh the bridge.</p>
               <div class="cc-server-chips">
-                <button type="button" class="cc-btn cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="srv-sync-classic" data-cc-action="classic-ui">Open Classic UI</button>
+                <button type="button" class="cc-btn cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="srv-sync-classic" data-cc-action="classic-ui">Open Desktop View</button>
               </div>
             </div>
           `
@@ -4268,52 +4531,102 @@ export class CouchCordHud {
 
     if (!sp || !sp.active) {
       return `
-        <div class="cc-card cc-sp-standby">
-          <div class="cc-sp-standby-top">
-            <div class="cc-sp-brand-pill">
-              <span class="cc-sp-brand-dot" aria-hidden="true">${ICONS.music}</span>
-              <span>Spotify Console Player</span>
-              <span class="cc-sp-ram-tag">0 MB Idle RAM</span>
+        <div class="cc-spotify-stage">
+          <div class="cc-spotify-topbar">
+            <div class="cc-spotify-brand">
+              <span class="cc-spotify-brand-icon" aria-hidden="true">${ICONS.spotify}</span>
+              <span class="cc-spotify-brand-title">Spotify</span>
+              <span class="cc-spotify-brand-sep">/</span>
+              <span class="cc-spotify-brand-edition">Living Room Console</span>
             </div>
-            <div class="cc-sp-meta-row">
-              <span class="cc-badge-pill ${this.spotifyNowPlayingToast ? 'is-good' : ''}">
-                Top-Right Song Toast: ${this.spotifyNowPlayingToast ? 'On' : 'Off'}
-              </span>
-              <span class="cc-badge-pill">Auto-Unload Paused: ${autoUnloadLabel}</span>
+            <div class="cc-spotify-badges">
+              <span class="cc-spotify-tag">🎮 Game OSTs</span>
+              <span class="cc-spotify-tag">🎧 Background Audio</span>
+              <span class="cc-spotify-tag">⚡ D-Pad &amp; Bumper Controls</span>
             </div>
           </div>
 
-          <div class="cc-sp-standby-hero">
-            <div class="cc-sp-hero-emblem" aria-hidden="true">${ICONS.music}</div>
-            <div class="cc-sp-hero-copy">
-              <h2 class="cc-sp-hero-title">Listen While You Play</h2>
-              <p class="cc-sp-hero-sub">
-                Spotify stays completely unloaded until you launch it here — keeping startup RAM at 0 MB while gaming. Launch on demand, browse your library with your controller, and unload anytime to reclaim every megabyte.
+          <div class="cc-spotify-hero">
+            <div class="cc-spotify-hero-visual" aria-hidden="true">
+              <div class="cc-spotify-disc-glow"></div>
+              <div class="cc-spotify-disc-artwork">
+                ${ICONS.spotify}
+              </div>
+            </div>
+
+            <div class="cc-spotify-hero-body">
+              <span class="cc-spotify-kicker">MUSIC FOR GAMING</span>
+              <h1 class="cc-spotify-headline">Soundtrack Your Play</h1>
+              <p class="cc-spotify-lead">
+                Stream millions of songs, legendary game soundtracks, and your personal playlists in the background while you play. Control volume and tracks directly from your controller.
               </p>
-              <div class="cc-sp-standby-actions">
-                <button type="button" class="cc-btn cc-sp-launch-btn" data-cc-focusable="true" data-cc-focus-key="sp-launch" data-cc-action="sp-launch">
-                  ▶ Launch Spotify Player
+
+              <div class="cc-spotify-actions-dock">
+                <button type="button"
+                        class="cc-spotify-primary-btn"
+                        data-cc-focusable="true"
+                        data-cc-focus-key="sp-launch"
+                        data-cc-action="sp-launch"
+                        title="Open Spotify Living Room Player (✕)">
+                  <span class="cc-spotify-play-disc" aria-hidden="true">▶</span>
+                  <span class="cc-spotify-primary-label">Open Spotify Player</span>
                 </button>
-                <button type="button" class="cc-btn cc-sp-secondary-btn" data-cc-focusable="true" data-cc-focus-key="sp-open-settings" data-cc-tab="settings">
-                  Toast &amp; RAM Settings
+                <button type="button"
+                        class="cc-spotify-ghost-btn"
+                        data-cc-focusable="true"
+                        data-cc-focus-key="sp-open-settings"
+                        data-cc-tab="settings"
+                        title="Configure In-Game Song Toast and Audio Balance">
+                  ${ICONS.sliders}
+                  <span>Audio &amp; Overlay Settings</span>
                 </button>
               </div>
             </div>
           </div>
 
-          <div class="cc-sp-standby-features">
-            <div class="cc-sp-feature-tile">
-              <div class="cc-sp-feature-title">Zero Startup Overhead</div>
-              <div class="cc-sp-feature-sub">Lazy WebView spawns only on demand and auto-unloads when paused.</div>
+          <div class="cc-spotify-curated-shelf">
+            <div class="cc-spotify-vibe-tile cc-vibe-boss">
+              <div class="cc-vibe-cover" aria-hidden="true"><span class="cc-vibe-emoji">⚔️</span></div>
+              <div class="cc-vibe-meta">
+                <span class="cc-vibe-label">CURATED</span>
+                <div class="cc-vibe-name">Boss Battles &amp; OSTs</div>
+                <div class="cc-vibe-caption">Epic orchestral battle anthems</div>
+              </div>
             </div>
-            <div class="cc-sp-feature-tile">
-              <div class="cc-sp-feature-title">Top-Right Song Toast</div>
-              <div class="cc-sp-feature-sub">Click-through album art &amp; track popup over fullscreen games.</div>
+
+            <div class="cc-spotify-vibe-tile cc-vibe-synth">
+              <div class="cc-vibe-cover" aria-hidden="true"><span class="cc-vibe-emoji">⚡</span></div>
+              <div class="cc-vibe-meta">
+                <span class="cc-vibe-label">ADRENALINE</span>
+                <div class="cc-vibe-name">Synthwave &amp; Cyber</div>
+                <div class="cc-vibe-caption">High-tempo neon electronic beats</div>
+              </div>
             </div>
-            <div class="cc-sp-feature-tile">
-              <div class="cc-sp-feature-title">10-Foot Controller Deck</div>
-              <div class="cc-sp-feature-sub">D-pad transport, playlist browsing, OSK search, and volume mix.</div>
+
+            <div class="cc-spotify-vibe-tile cc-vibe-lofi">
+              <div class="cc-vibe-cover" aria-hidden="true"><span class="cc-vibe-emoji">☕</span></div>
+              <div class="cc-vibe-meta">
+                <span class="cc-vibe-label">FOCUS</span>
+                <div class="cc-vibe-name">Lo-Fi Gaming Chill</div>
+                <div class="cc-vibe-caption">Warm beats keeping comms clear</div>
+              </div>
             </div>
+
+            <div class="cc-spotify-vibe-tile cc-vibe-saved">
+              <div class="cc-vibe-cover" aria-hidden="true"><span class="cc-vibe-emoji">💚</span></div>
+              <div class="cc-vibe-meta">
+                <span class="cc-vibe-label">YOUR SPOTIFY</span>
+                <div class="cc-vibe-name">Your Liked &amp; Playlists</div>
+                <div class="cc-vibe-caption">Seamless cloud sync from any device</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="cc-spotify-footer-legend">
+            <span><b class="cc-bumper">L2 / R2</b> Previous / Next Track</span>
+            <span><b class="cc-glyph cc-cross">✕</b> Select / Open</span>
+            <span><b class="cc-glyph cc-square">${SVG_SQUARE}</b> Volume &amp; Voice Mix</span>
+            <span><b>Overlay:</b> In-game Now Playing Toast</span>
           </div>
         </div>
       `;
@@ -4321,47 +4634,78 @@ export class CouchCordHud {
 
     if (sp.needsLogin) {
       return `
-        <div class="cc-card cc-sp-standby">
-          <div class="cc-sp-standby-top">
-            <div class="cc-sp-brand-pill">
-              <span class="cc-sp-brand-dot" aria-hidden="true">${ICONS.music}</span>
-              <span>Spotify Account Required</span>
+        <div class="cc-spotify-stage">
+          <div class="cc-spotify-topbar">
+            <div class="cc-spotify-brand">
+              <span class="cc-spotify-brand-icon" aria-hidden="true">${ICONS.spotify}</span>
+              <span class="cc-spotify-brand-title">Spotify</span>
+              <span class="cc-spotify-brand-sep">/</span>
+              <span class="cc-spotify-brand-edition">Account Setup</span>
             </div>
-            <div class="cc-sp-meta-row">
-              <span class="cc-badge-pill">Session Cookies Saved Automatically</span>
+            <div class="cc-spotify-badges">
+              <span class="cc-spotify-tag">Free or Premium</span>
+              <span class="cc-spotify-tag">Session Persisted</span>
             </div>
           </div>
 
-          <div class="cc-sp-standby-hero">
-            <div class="cc-sp-hero-emblem" aria-hidden="true">${ICONS.music}</div>
-            <div class="cc-sp-hero-copy">
-              <h2 class="cc-sp-hero-title">Sign in to Spotify</h2>
-              <p class="cc-sp-hero-sub">
-                Open the Spotify sign-in page directly to log in. Your session cookies are saved automatically, and Spotify runs cleanly in the background afterward.
+          <div class="cc-spotify-hero">
+            <div class="cc-spotify-hero-visual" aria-hidden="true">
+              <div class="cc-spotify-disc-glow"></div>
+              <div class="cc-spotify-disc-artwork">
+                ${ICONS.spotify}
+              </div>
+            </div>
+
+            <div class="cc-spotify-hero-body">
+              <span class="cc-spotify-kicker">WELCOME TO SPOTIFY</span>
+              <h1 class="cc-spotify-headline">Sign In to Spotify</h1>
+              <p class="cc-spotify-lead">
+                Connect your Spotify Free or Premium account. Once signed in, CouchCord automatically remembers your session and gives you full controller playback while in games.
               </p>
-              <div class="cc-sp-standby-actions">
-                <button type="button" class="cc-btn cc-sp-launch-btn" data-cc-focusable="true" data-cc-focus-key="sp-open-login" data-cc-action="sp-open-login">
-                  Sign In on Spotify
+
+              <div class="cc-spotify-actions-dock">
+                <button type="button"
+                        class="cc-spotify-primary-btn"
+                        data-cc-focusable="true"
+                        data-cc-focus-key="sp-open-login"
+                        data-cc-action="sp-open-login"
+                        title="Open Spotify Login Screen">
+                  <span class="cc-spotify-play-disc" aria-hidden="true">▶</span>
+                  <span class="cc-spotify-primary-label">Sign In with Spotify</span>
                 </button>
-                <button type="button" class="cc-btn cc-btn-danger cc-sp-secondary-btn" data-cc-focusable="true" data-cc-focus-key="sp-unload" data-cc-action="sp-unload">
-                  Unload Spotify (0 MB)
+                <button type="button"
+                        class="cc-spotify-ghost-btn"
+                        data-cc-focusable="true"
+                        data-cc-focus-key="sp-unload"
+                        data-cc-action="sp-unload"
+                        title="Dismiss and close Spotify">
+                  <span>Close</span>
                 </button>
               </div>
             </div>
           </div>
 
-          <div class="cc-sp-standby-features">
-            <div class="cc-sp-feature-tile">
-              <div class="cc-sp-feature-title">Direct Sign-In Page</div>
-              <div class="cc-sp-feature-sub">Opens accounts.spotify.com straight to email &amp; password with Controller Keyboard support.</div>
+          <div class="cc-spotify-curated-shelf">
+            <div class="cc-spotify-vibe-tile">
+              <div class="cc-vibe-meta">
+                <span class="cc-vibe-label">FAST SETUP</span>
+                <div class="cc-vibe-name">Controller Keyboard</div>
+                <div class="cc-vibe-caption">Quick sign-in with full D-pad on-screen keyboard</div>
+              </div>
             </div>
-            <div class="cc-sp-feature-tile">
-              <div class="cc-sp-feature-title">Automatic Handoff</div>
-              <div class="cc-sp-feature-sub">As soon as sign-in finishes, CouchCord returns to your Console Music deck.</div>
+            <div class="cc-spotify-vibe-tile">
+              <div class="cc-vibe-meta">
+                <span class="cc-vibe-label">HANDOFF</span>
+                <div class="cc-vibe-name">Instant Return</div>
+                <div class="cc-vibe-caption">Hands off seamlessly back to your CouchCord music deck</div>
+              </div>
             </div>
-            <div class="cc-sp-feature-tile">
-              <div class="cc-sp-feature-title">Instant 0 MB Unload</div>
-              <div class="cc-sp-feature-sub">Close the WebView anytime without affecting Discord voice or games.</div>
+            <div class="cc-spotify-vibe-tile">
+              <div class="cc-vibe-meta">
+                <span class="cc-vibe-label">IN-GAME</span>
+                <div class="cc-vibe-name">Now Playing Toast</div>
+                <div class="cc-vibe-caption">Album art and track popups over full-screen PC games</div>
+              </div>
             </div>
           </div>
         </div>
@@ -4370,47 +4714,77 @@ export class CouchCordHud {
 
     if (!sp.authenticated) {
       return `
-        <div class="cc-card cc-sp-standby">
-          <div class="cc-sp-standby-top">
-            <div class="cc-sp-brand-pill">
-              <span class="cc-sp-brand-dot" aria-hidden="true">${ICONS.music}</span>
-              <span>Starting Spotify</span>
+        <div class="cc-spotify-stage">
+          <div class="cc-spotify-topbar">
+            <div class="cc-spotify-brand">
+              <span class="cc-spotify-brand-icon" aria-hidden="true">${ICONS.spotify}</span>
+              <span class="cc-spotify-brand-title">Spotify</span>
+              <span class="cc-spotify-brand-sep">/</span>
+              <span class="cc-spotify-brand-edition">Loading</span>
             </div>
-            <div class="cc-sp-meta-row">
-              <span class="cc-badge-pill is-good">Loading Web Player...</span>
+            <div class="cc-spotify-badges">
+              <span class="cc-spotify-tag is-good">Syncing Library...</span>
             </div>
           </div>
 
-          <div class="cc-sp-standby-hero">
-            <div class="cc-sp-hero-emblem cc-sp-pulse" aria-hidden="true">${ICONS.music}</div>
-            <div class="cc-sp-hero-copy">
-              <h2 class="cc-sp-hero-title">Connecting to Spotify...</h2>
-              <p class="cc-sp-hero-sub">
-                Syncing your Home shelves, playlists, stations, and playback state. Your Console Music deck will appear automatically in a moment.
+          <div class="cc-spotify-hero">
+            <div class="cc-spotify-hero-visual" aria-hidden="true">
+              <div class="cc-spotify-disc-glow cc-sp-pulse"></div>
+              <div class="cc-spotify-disc-artwork cc-sp-pulse">
+                ${ICONS.spotify}
+              </div>
+            </div>
+
+            <div class="cc-spotify-hero-body">
+              <span class="cc-spotify-kicker">STARTING SESSION</span>
+              <h1 class="cc-spotify-headline">Connecting to Spotify...</h1>
+              <p class="cc-spotify-lead">
+                Syncing your shelves, saved playlists, and playback state. Your Console Music deck will appear automatically in a moment.
               </p>
-              <div class="cc-sp-standby-actions">
-                <button type="button" class="cc-btn cc-sp-launch-btn" data-cc-focusable="true" data-cc-focus-key="sp-open-classic" data-cc-action="sp-open-classic">
-                  Open Classic Spotify
+
+              <div class="cc-spotify-actions-dock">
+                <button type="button"
+                        class="cc-spotify-primary-btn"
+                        data-cc-focusable="true"
+                        data-cc-focus-key="sp-open-classic"
+                        data-cc-action="sp-open-classic"
+                        title="Open Desktop Player View">
+                  <span class="cc-spotify-play-disc" aria-hidden="true">▶</span>
+                  <span class="cc-spotify-primary-label">Open Desktop Player</span>
                 </button>
-                <button type="button" class="cc-btn cc-btn-danger cc-sp-secondary-btn" data-cc-focusable="true" data-cc-focus-key="sp-unload" data-cc-action="sp-unload">
-                  Cancel &amp; Unload (0 MB)
+                <button type="button"
+                        class="cc-spotify-ghost-btn"
+                        data-cc-focusable="true"
+                        data-cc-focus-key="sp-unload"
+                        data-cc-action="sp-unload"
+                        title="Cancel Spotify connection">
+                  <span>Cancel</span>
                 </button>
               </div>
             </div>
           </div>
 
-          <div class="cc-sp-standby-features">
-            <div class="cc-sp-feature-tile">
-              <div class="cc-sp-feature-title">L2 / R2 Sub-Views</div>
-              <div class="cc-sp-feature-sub">Cycle Home, Library, Liked Songs, Queue, and Search instantly.</div>
+          <div class="cc-spotify-curated-shelf">
+            <div class="cc-spotify-vibe-tile">
+              <div class="cc-vibe-meta">
+                <span class="cc-vibe-label">CONTROLLER DECK</span>
+                <div class="cc-vibe-name">L2 / R2 Sub-Views</div>
+                <div class="cc-vibe-caption">Cycle Home, Library, Liked Songs, Queue, and Search</div>
+              </div>
             </div>
-            <div class="cc-sp-feature-tile">
-              <div class="cc-sp-feature-title">Auto-Syncing Library</div>
-              <div class="cc-sp-feature-sub">No need to open Classic UI—everything loads right here.</div>
+            <div class="cc-spotify-vibe-tile">
+              <div class="cc-vibe-meta">
+                <span class="cc-vibe-label">INTEGRATION</span>
+                <div class="cc-vibe-name">Auto-Syncing Library</div>
+                <div class="cc-vibe-caption">Everything loads right into your 10-foot gamepad HUD</div>
+              </div>
             </div>
-            <div class="cc-sp-feature-tile">
-              <div class="cc-sp-feature-title">Top-Right Song Toast</div>
-              <div class="cc-sp-feature-sub">Track changes pop up cleanly over fullscreen games.</div>
+            <div class="cc-spotify-vibe-tile">
+              <div class="cc-vibe-meta">
+                <span class="cc-vibe-label">OVERLAY</span>
+                <div class="cc-vibe-name">In-Game Now Playing</div>
+                <div class="cc-vibe-caption">Track changes pop up cleanly over fullscreen games</div>
+              </div>
             </div>
           </div>
         </div>
@@ -5308,6 +5682,15 @@ export class CouchCordHud {
       subtitle: string;
     }> = [
       {
+        id: 'system',
+        icon: ICONS.shield,
+        label: 'System & Updates',
+        meta: this.availableUpdate ? `v${this.availableUpdate.version} ready` : 'v0.3.2 · Uninstall',
+        title: 'System, Updates & Clean Uninstall',
+        subtitle:
+          'Manage CouchCord software updates, DS4Windows profile synchronization, or completely uninstall CouchCord.'
+      },
+      {
         id: 'controller',
         icon: ICONS.gamepad,
         label: 'Controller & Input',
@@ -5344,6 +5727,14 @@ export class CouchCordHud {
           'Keep background memory lean while gaming by trimming WebView2 working set and suspending idle tabs.'
       },
       {
+        id: 'wireless',
+        icon: ICONS.radio,
+        label: 'Wireless & Connections',
+        meta: sys?.wifiConnectedSsid ? `Wi-Fi (${sys.wifiConnectedSsid})` : sys?.bluetoothEnabled ? 'BT On' : 'Wireless Off',
+        title: 'Wireless, Wi-Fi & Bluetooth',
+        subtitle: 'Manage Wi-Fi networks, Bluetooth adapters, controllers, and wireless accessories.'
+      },
+      {
         id: 'profile',
         icon: ICONS.user,
         label: 'Profile & Device',
@@ -5351,15 +5742,6 @@ export class CouchCordHud {
         title: 'Profile & Connected Hardware',
         subtitle:
           'Signed-in Discord account, connected controller hardware status, and live output display summary.'
-      },
-      {
-        id: 'system',
-        icon: ICONS.shield,
-        label: 'System & Updates',
-        meta: this.availableUpdate ? `v${this.availableUpdate.version} ready` : 'v0.3.1 · Uninstall',
-        title: 'System, Updates & Clean Uninstall',
-        subtitle:
-          'Manage CouchCord software updates, DS4Windows profile synchronization, or completely uninstall CouchCord.'
       }
     ];
 
@@ -5667,6 +6049,242 @@ export class CouchCordHud {
           </div>
         </div>
       `;
+        } else if (this.settingsCategory === 'wireless') {
+      detailBodyHtml = `
+        <div class="cc-ps-list">
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Wi-Fi Radio</div>
+              <div class="cc-ps-row-sub">Toggle wireless network adapter state</div>
+            </div>
+            <button type="button"
+                    class="cc-btn cc-btn-sm ${sys?.wifiEnabled ? 'cc-btn-active-green' : ''}"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="set-wifi-toggle"
+                    data-cc-action="sys-wifi-toggle"
+                    data-cc-wifi-next="${sys?.wifiEnabled ? 'false' : 'true'}">
+              ${sys?.wifiEnabled ? 'Wi-Fi On' : 'Wi-Fi Off'}
+            </button>
+          </div>
+          <div class="cc-section-title" style="margin-top:16px;">Nearby Wi-Fi Networks</div>
+          <div class="cc-sys-list" data-cc-scroll-key="settings-wifi">
+            ${
+              sys && sys.wifiNetworks.length > 0
+                ? sys.wifiNetworks
+                    .map(
+                      (net, idx) => `
+                  <button type="button"
+                          class="cc-sys-row ${net.connected ? 'is-active' : ''}"
+                          data-cc-focusable="true"
+                          data-cc-focus-key="set-wifi-${idx}"
+                          data-cc-wifi-ssid="${escapeAttr(net.ssid)}">
+                    <div class="cc-sys-meta cc-text-left">
+                      <div class="cc-sys-title">📶 ${escapeHtml(net.ssid)}</div>
+                      <div class="cc-sys-sub">Signal: ${escapeHtml(net.signal)}</div>
+                    </div>
+                    <span class="cc-badge-pill ${net.connected ? 'is-good' : ''}">${net.connected ? 'Connected' : 'Connect'}</span>
+                  </button>
+                `
+                    )
+                    .join('')
+                : '<div class="cc-empty-inline">No wireless networks detected.</div>'
+            }
+          </div>
+
+          <div class="cc-ps-row" style="margin-top:24px;">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Bluetooth Radio</div>
+              <div class="cc-ps-row-sub">Manage wireless controllers and audio gear</div>
+            </div>
+            <button type="button"
+                    class="cc-btn cc-btn-sm ${sys?.bluetoothEnabled ? 'cc-btn-active-green' : ''}"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="set-bt-toggle"
+                    data-cc-action="sys-bt-radio"
+                    data-cc-bt-next="${sys?.bluetoothEnabled ? 'false' : 'true'}">
+              ${sys?.bluetoothEnabled ? 'Turn Off' : 'Turn On'}
+            </button>
+          </div>
+          <div class="cc-section-title" style="margin-top:16px;">Paired Bluetooth Devices</div>
+          <div class="cc-sys-list" data-cc-scroll-key="settings-bt">
+            ${
+              sys && sys.bluetoothDevices.length > 0
+                ? sys.bluetoothDevices
+                    .map(
+                      (dev, idx) => `
+                  <div class="cc-sys-row ${dev.connected ? 'is-active' : ''}">
+                    <div class="cc-sys-meta">
+                      <div class="cc-sys-title">🎧 ${escapeHtml(dev.name)}</div>
+                      <div class="cc-sys-sub">${dev.connected ? 'Connected' : 'Paired'} • ${escapeHtml(dev.category)}</div>
+                    </div>
+                    <div class="cc-sys-row-actions">
+                      <button type="button"
+                              class="cc-btn cc-btn-sm ${dev.connected ? 'cc-btn-danger' : 'cc-btn-primary'}"
+                              data-cc-focusable="true"
+                              data-cc-focus-key="set-bt-dev-${idx}"
+                              data-cc-bt-id="${escapeAttr(dev.id)}"
+                              data-cc-bt-connect="${dev.connected ? 'false' : 'true'}">
+                        ${dev.connected ? 'Disconnect' : 'Connect'}
+                      </button>
+                    </div>
+                  </div>
+                `
+                    )
+                    .join('')
+                : '<div class="cc-empty-inline">No Bluetooth devices paired.</div>'
+            }
+          </div>
+        </div>
+      `;
+    } else if (this.settingsCategory === 'system') {
+      const activeGame = this.getActiveGame();
+      const fgApp = activeGame || sys?.apps[0] || null;
+      const detectedLaunchers = sys?.launchers || [];
+
+      detailBodyHtml = `
+        <div class="cc-ps-list">
+          <div class="cc-section-title">Quick Launchers &amp; Active Game</div>
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">${fgApp ? escapeHtml(fgApp.title) : 'No Active Game Detected'}</div>
+              <div class="cc-ps-row-sub">${fgApp ? `${fgApp.exeName} • PID ${fgApp.pid}` : 'Launch a game or return to desktop'}</div>
+            </div>
+            <div class="cc-sys-row-actions">
+              <button type="button"
+                      class="cc-btn cc-btn-sm cc-btn-primary"
+                      data-cc-focusable="true"
+                      data-cc-focus-key="sys-return-game"
+                      data-cc-action="refocus-game"
+                      ${activeGame ? '' : 'disabled'}>
+                Return to Game
+              </button>
+              <button type="button"
+                      class="cc-btn cc-btn-sm cc-btn-danger"
+                      data-cc-focusable="true"
+                      data-cc-focus-key="sys-force-kill"
+                      data-cc-action="force-kill-game">
+                Force Kill
+              </button>
+            </div>
+          </div>
+
+          ${
+            detectedLaunchers.length > 0
+              ? `
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Game Launchers</div>
+                <div class="cc-ps-row-sub">Quickly open or focus Steam, Epic, Xbox, or Playnite</div>
+              </div>
+              <div class="cc-sys-row-actions">
+                ${detectedLaunchers
+                  .map(
+                    (launcher, idx) => `
+                  <button type="button"
+                          class="cc-btn cc-btn-sm ${launcher.running ? 'cc-btn-active-green' : ''}"
+                          data-cc-focusable="true"
+                          data-cc-focus-key="sys-launcher-${idx}"
+                          data-cc-launcher-id="${escapeAttr(launcher.id)}"
+                          data-cc-launcher-name="${escapeAttr(launcher.name)}">
+                    ${launcher.running ? `↩ ${escapeHtml(launcher.name)}` : `🚀 ${escapeHtml(launcher.name)}`}
+                  </button>
+                `
+                  )
+                  .join('')}
+              </div>
+            </div>
+          `
+              : ''
+          }
+
+          <div class="cc-section-title" style="margin-top:20px;">CouchCord Updates &amp; System</div>
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">CouchCord Updates</div>
+              <div class="cc-ps-row-sub">${escapeHtml(updateStatusText)}</div>
+            </div>
+            <button type="button"
+                    class="cc-btn cc-btn-primary"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="set-check-updates"
+                    data-cc-action="check-for-updates"
+                    ${updateActionDisabled ? 'disabled' : ''}>
+              ${escapeHtml(updateActionLabel)}
+            </button>
+          </div>
+
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Don't Check Automatically on Open</div>
+              <div class="cc-ps-row-sub">Suppress automatic update prompts when opening Settings</div>
+            </div>
+            ${this.renderConsoleToggle({
+              isOn: this.disableUpdatePrompts,
+              focusKey: 'set-update-opt-out',
+              action: 'toggle-update-prompts'
+            })}
+          </div>
+
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Re-sync DS4Windows Profiles</div>
+              <div class="cc-ps-row-sub">Regenerate CouchCord.xml bindings (${sys?.ds4Synced ? 'Synced' : 'Native Only'})</div>
+            </div>
+            <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="set-resync-ds4" data-cc-action="set-resync-ds4">
+              Re-sync
+            </button>
+          </div>
+
+          <div class="cc-section-title" style="margin-top:20px;">Power &amp; Couch Shell</div>
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Couch Shell Mode</div>
+              <div class="cc-ps-row-sub">Boot straight into console overlay while keeping desktop 1-click away</div>
+            </div>
+            ${this.renderConsoleToggle({
+              isOn: this.couchShellMode,
+              focusKey: 'set-pwr-shell',
+              action: 'set-toggle-shell-mode'
+            })}
+          </div>
+
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Exit to Windows Desktop</div>
+              <div class="cc-ps-row-sub">Minimize overlay and reveal standard Windows desktop</div>
+            </div>
+            <button type="button" class="cc-btn cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="set-pwr-desktop" data-cc-action="exit-to-desktop">
+              Exit to Desktop
+            </button>
+          </div>
+
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">PC Power Actions</div>
+              <div class="cc-ps-row-sub">Put PC to sleep, restart, or shut down</div>
+            </div>
+            <div class="cc-sys-row-actions">
+              <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="set-pwr-sleep" data-cc-power="sleep">Sleep</button>
+              <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="set-pwr-restart" data-cc-power="restart">Restart</button>
+              <button type="button" class="cc-btn cc-btn-danger" data-cc-focusable="true" data-cc-focus-key="set-pwr-shutdown" data-cc-power="shutdown">Shut Down</button>
+            </div>
+          </div>
+
+          <div class="cc-ps-row is-danger" style="margin-top:20px;">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Uninstall CouchCord Completely</div>
+              <div class="cc-ps-row-sub">Remove app, profiles, cache, startup tasks, and drivers</div>
+            </div>
+            <button type="button"
+                    class="cc-btn cc-btn-danger"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="set-uninstall-complete"
+                    data-cc-action="open-uninstall-modal">
+              Uninstall Completely...
+            </button>
+          </div>
+        </div>
+      `;
     } else if (this.settingsCategory === 'profile') {
       detailBodyHtml = `
         <div class="cc-ps-profile-summary">
@@ -5735,8 +6353,67 @@ export class CouchCordHud {
         </div>
       `;
     } else {
+      const activeGame = this.getActiveGame();
+      const fgApp = activeGame || sys?.apps[0] || null;
+      const detectedLaunchers = sys?.launchers || [];
+
       detailBodyHtml = `
         <div class="cc-ps-list">
+          <div class="cc-section-title">Quick Launchers &amp; Active Game</div>
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">${fgApp ? escapeHtml(fgApp.title) : 'No Active Game Detected'}</div>
+              <div class="cc-ps-row-sub">${fgApp ? `${fgApp.exeName} • PID ${fgApp.pid}` : 'Launch a game or return to desktop'}</div>
+            </div>
+            <div class="cc-sys-row-actions">
+              <button type="button"
+                      class="cc-btn cc-btn-sm cc-btn-primary"
+                      data-cc-focusable="true"
+                      data-cc-focus-key="sys-return-game"
+                      data-cc-action="refocus-game"
+                      ${activeGame ? '' : 'disabled'}>
+                Return to Game
+              </button>
+              <button type="button"
+                      class="cc-btn cc-btn-sm cc-btn-danger"
+                      data-cc-focusable="true"
+                      data-cc-focus-key="sys-force-kill"
+                      data-cc-action="force-kill-game">
+                Force Kill
+              </button>
+            </div>
+          </div>
+
+          ${
+            detectedLaunchers.length > 0
+              ? `
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Game Launchers</div>
+                <div class="cc-ps-row-sub">Quickly open or focus Steam, Epic, Xbox, or Playnite</div>
+              </div>
+              <div class="cc-sys-row-actions">
+                ${detectedLaunchers
+                  .map(
+                    (launcher, idx) => `
+                  <button type="button"
+                          class="cc-btn cc-btn-sm ${launcher.running ? 'cc-btn-active-green' : ''}"
+                          data-cc-focusable="true"
+                          data-cc-focus-key="sys-launcher-${idx}"
+                          data-cc-launcher-id="${escapeAttr(launcher.id)}"
+                          data-cc-launcher-name="${escapeAttr(launcher.name)}">
+                    ${launcher.running ? `↩ ${escapeHtml(launcher.name)}` : `🚀 ${escapeHtml(launcher.name)}`}
+                  </button>
+                `
+                  )
+                  .join('')}
+              </div>
+            </div>
+          `
+              : ''
+          }
+
+          <div class="cc-section-title" style="margin-top:20px;">CouchCord Updates &amp; System</div>
           <div class="cc-ps-row">
             <div class="cc-ps-row-copy">
               <div class="cc-ps-row-title">CouchCord Updates</div>
@@ -5755,7 +6432,7 @@ export class CouchCordHud {
           <div class="cc-ps-row">
             <div class="cc-ps-row-copy">
               <div class="cc-ps-row-title">Don't Check Automatically on Open</div>
-              <div class="cc-ps-row-sub">Suppress automatic update prompts when opening Settings; manual checks remain available</div>
+              <div class="cc-ps-row-sub">Suppress automatic update prompts when opening Settings</div>
             </div>
             ${this.renderConsoleToggle({
               isOn: this.disableUpdatePrompts,
@@ -5766,18 +6443,53 @@ export class CouchCordHud {
 
           <div class="cc-ps-row">
             <div class="cc-ps-row-copy">
-              <div class="cc-ps-row-title">Re-sync Legacy DS4Windows Profiles</div>
-              <div class="cc-ps-row-sub">Regenerate CouchCord.xml and Auto Profiles.xml bindings if using external DS4Windows (${sys?.ds4Synced ? 'Synced' : 'Native Only'})</div>
+              <div class="cc-ps-row-title">Re-sync DS4Windows Profiles</div>
+              <div class="cc-ps-row-sub">Regenerate CouchCord.xml bindings (${sys?.ds4Synced ? 'Synced' : 'Native Only'})</div>
             </div>
             <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="set-resync-ds4" data-cc-action="set-resync-ds4">
               Re-sync
             </button>
           </div>
 
-          <div class="cc-ps-row is-danger">
+          <div class="cc-section-title" style="margin-top:20px;">Power &amp; Couch Shell</div>
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Couch Shell Mode</div>
+              <div class="cc-ps-row-sub">Boot straight into console overlay while keeping desktop 1-click away</div>
+            </div>
+            ${this.renderConsoleToggle({
+              isOn: this.couchShellMode,
+              focusKey: 'set-pwr-shell',
+              action: 'set-toggle-shell-mode'
+            })}
+          </div>
+
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Exit to Windows Desktop</div>
+              <div class="cc-ps-row-sub">Minimize overlay and reveal standard Windows desktop</div>
+            </div>
+            <button type="button" class="cc-btn cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="set-pwr-desktop" data-cc-action="exit-to-desktop">
+              Exit to Desktop
+            </button>
+          </div>
+
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">PC Power Actions</div>
+              <div class="cc-ps-row-sub">Put PC to sleep, restart, or shut down</div>
+            </div>
+            <div class="cc-sys-row-actions">
+              <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="set-pwr-sleep" data-cc-power="sleep">Sleep</button>
+              <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="set-pwr-restart" data-cc-power="restart">Restart</button>
+              <button type="button" class="cc-btn cc-btn-danger" data-cc-focusable="true" data-cc-focus-key="set-pwr-shutdown" data-cc-power="shutdown">Shut Down</button>
+            </div>
+          </div>
+
+          <div class="cc-ps-row is-danger" style="margin-top:20px;">
             <div class="cc-ps-row-copy">
               <div class="cc-ps-row-title">Uninstall CouchCord Completely</div>
-              <div class="cc-ps-row-sub">Remove CouchCord app, profiles, WebView cache, startup task, HidHide cloaks, and optionally ViGEmBus/HidHide drivers</div>
+              <div class="cc-ps-row-sub">Remove app, profiles, cache, startup tasks, and drivers</div>
             </div>
             <button type="button"
                     class="cc-btn cc-btn-danger"
@@ -5792,7 +6504,7 @@ export class CouchCordHud {
     }
 
     return `
-      <div class="cc-settings-shell">
+      <div class="cc-settings-shell" data-cc-scroll-key="settings-shell">
         <aside class="cc-settings-sidebar" data-cc-scroll-key="settings-sidebar" aria-label="Settings Categories">
           <div class="cc-settings-sidebar-title">Settings</div>
           <nav class="cc-settings-cat-list">
@@ -6983,6 +7695,22 @@ export class CouchCordHud {
       }
       return;
     }
+    const stPresetBtn = target.closest<HTMLElement>('[data-cc-studio-preset]');
+    if (stPresetBtn) {
+      const preset = stPresetBtn.getAttribute('data-cc-studio-preset') || 'balanced';
+      sfx.select();
+      this.applyStudioPreset(preset);
+      return;
+    }
+    const stFixDriftBtn = target.closest<HTMLElement>('[data-cc-studio-fix-drift]');
+    if (stFixDriftBtn) {
+      sfx.select();
+      this.mutateActiveProfile((p) => {
+        p.leftStick.innerDeadzone = Math.min(0.28, Math.round((p.leftStick.innerDeadzone + 0.03) * 100) / 100);
+        p.rightStick.innerDeadzone = Math.min(0.28, Math.round((p.rightStick.innerDeadzone + 0.03) * 100) / 100);
+      }, 'Stick Drift Guard Increased (+3%)');
+      return;
+    }
     const stCurveBtn = target.closest<HTMLElement>('[data-cc-studio-curve]');
     if (stCurveBtn) {
       const curve = (stCurveBtn.getAttribute('data-cc-studio-curve') || 'linear') as StickCurveKind;
@@ -7872,6 +8600,35 @@ export class CouchCordHud {
       return;
     }
 
+    const gamesFilterBtn = target.closest<HTMLElement>('[data-cc-games-filter]');
+    if (gamesFilterBtn) {
+      const filter = gamesFilterBtn.getAttribute('data-cc-games-filter') || 'all';
+      sfx.nav();
+      this.gamesStoreFilter = filter;
+      this.render(this.lastSnapshot);
+      return;
+    }
+
+    const profHzBtn = target.closest<HTMLElement>('[data-cc-profile-hz]');
+    if (profHzBtn) {
+      const hz = Number(profHzBtn.getAttribute('data-cc-profile-hz') || '120');
+      if (this.currentGameProfile) {
+        sfx.select();
+        this.currentGameProfile.refreshHz = hz;
+        this.render(this.lastSnapshot);
+      }
+      return;
+    }
+
+    const profileInput = target.closest<HTMLInputElement>('[data-cc-profile-field]');
+    if (profileInput) {
+      const field = profileInput.getAttribute('data-cc-profile-field');
+      if (this.currentGameProfile && field) {
+        this.currentGameProfile[field] = profileInput.value;
+      }
+      return;
+    }
+
     const srvBtn = target.closest<HTMLElement>('[data-cc-select-srv]');
     if (srvBtn) {
       const guildId = srvBtn.getAttribute('data-cc-select-srv') || '';
@@ -8553,6 +9310,28 @@ export class CouchCordHud {
         case 'cg-submit':
           this.submitCustomGameModal();
           return;
+        case 'prof-toggle-hdr':
+          if (this.currentGameProfile) {
+            sfx.select();
+            this.currentGameProfile.hdrEnabled = !this.currentGameProfile.hdrEnabled;
+            this.render(this.lastSnapshot);
+          }
+          return;
+        case 'prof-toggle-borderless':
+          if (this.currentGameProfile) {
+            sfx.select();
+            this.currentGameProfile.borderless = !this.currentGameProfile.borderless;
+            this.render(this.lastSnapshot);
+          }
+          return;
+        case 'gm-save-profile':
+          if (this.currentGameProfile) {
+            sfx.select();
+            void ipc.saveGameProfile(this.currentGameProfile).then(() => {
+              this.pushToast('Launch Profile Saved', 'Custom flags, HDR & scripts updated for game', 'green');
+            });
+          }
+          return;
         case 'gm-close':
           sfx.nav();
           this.closeGameManageModal();
@@ -9200,6 +9979,12 @@ export class CouchCordHud {
           });
           return;
         }
+        case 'studio-subtab-prev':
+          this.switchStudioSubTab(-1);
+          return;
+        case 'studio-subtab-next':
+          this.switchStudioSubTab(1);
+          return;
         case 'open-uninstall-modal':
           this.openUninstallModal();
           return;

@@ -1047,6 +1047,20 @@ async fn refresh_game_cover(id: String) -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
+async fn get_game_profile(game_id: String) -> Result<system::GameLaunchProfile, String> {
+    tauri::async_runtime::spawn_blocking(move || system::get_game_profile(&game_id))
+        .await
+        .map_err(|e| format!("Get game profile task failed: {e}"))
+}
+
+#[tauri::command]
+async fn save_game_profile(profile: system::GameLaunchProfile) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || system::save_game_profile(&profile))
+        .await
+        .map_err(|e| format!("Save game profile task failed: {e}"))?
+}
+
+#[tauri::command]
 fn set_air_mouse_enabled(app: AppHandle, enabled: bool) -> Result<bool, String> {
     if enabled {
         dismiss_hud_for_external_focus(&app);
@@ -2281,6 +2295,8 @@ pub fn run() {
             add_custom_game,
             remove_custom_game,
             refresh_game_cover,
+            get_game_profile,
+            save_game_profile,
             set_air_mouse_enabled,
             get_native_controller_state,
             set_controller_stream_active,

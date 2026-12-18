@@ -971,7 +971,7 @@ export class GamepadEngine {
       const sameCol = candidates.filter(
         (el) => el.closest('.cc-dm-sidebar, .cc-dm-chat-panel, .cc-servers-list, .cc-server-inspector, .cc-music-left, .cc-music-right, .cc-settings-sidebar, .cc-settings-detail, .cc-studio-left, .cc-studio-right') === splitCol
       );
-      if (sameCol.length > 0 && !(dir === 'up' && sameCol[0] === this.focusedEl)) {
+      if (sameCol.length > 0) {
         pool = sameCol;
       } else {
         pool = candidates.filter((el) => Boolean(el.closest('.cc-main')));
@@ -1011,6 +1011,10 @@ export class GamepadEngine {
         this.findBestDirectionalCandidate(pool, this.focusedEl, dir);
     } else {
       best = this.findBestDirectionalCandidate(pool, this.focusedEl, dir);
+    }
+
+    if (!best && pool.length > 0 && (dir === 'up' || dir === 'down')) {
+      best = dir === 'up' ? pool[pool.length - 1] : pool[0];
     }
 
     if (best) {
