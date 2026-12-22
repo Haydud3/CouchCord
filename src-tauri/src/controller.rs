@@ -3,8 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use crate::controller_profile::{
-    self, ControllerProfile, GyroAimTrigger, MacroStep, MacroTriggerMode, MappingTargetKind,
-    TouchpadMode,
+    self, GyroAimTrigger, MacroStep, MacroTriggerMode, MappingTargetKind, TouchpadMode,
 };
 use crate::drivers::{self, OutputMode};
 
@@ -27,6 +26,8 @@ pub const BTN_DPAD_RIGHT: u32 = 1 << 15;
 pub const BTN_GUIDE: u32 = 1 << 16;
 pub const BTN_TOUCHPAD: u32 = 1 << 17;
 pub const BTN_MUTE: u32 = 1 << 18;
+pub const BTN_TOUCH_LEFT: u32 = 1 << 19;
+pub const BTN_TOUCH_RIGHT: u32 = 1 << 20;
 
 const XINPUT_GAMEPAD_GUIDE: u16 = 0x0400;
 const GUIDE_LONG_PRESS_MS: u64 = 550;
@@ -59,6 +60,12 @@ impl Default for GyroConfig {
 #[serde(rename_all = "camelCase")]
 pub struct NativeControllerState {
     pub connected: bool,
+    /// Physical controller index assigned by the multi-controller daemon (0-based).
+    #[serde(default)]
+    pub slot: u32,
+    /// Stable key used to bind per-controller profiles (e.g. `hid:vid_...` or `xinput:0`).
+    #[serde(default)]
+    pub device_key: String,
     pub name: String,
     pub kind: String,
     pub transport: String,
@@ -97,9 +104,16 @@ pub enum GlobalChordEvent {
     ToggleHud,
     ToggleOsk,
     ToggleAirMouse,
+    ToggleRadial,
+    QuickClip,
+    ToggleDrawer,
+    ToggleCaptureStudio,
 }
 
 static AIR_MOUSE_ACTIVE: AtomicBool = AtomicBool::new(false);
+static PHYSICAL_XINPUT_SLOT_MASK: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
+static DISCORD_SELF_MUTED: AtomicBool = AtomicBool::new(false);
 static STREAM_TELEMETRY_ACTIVE: AtomicBool = AtomicBool::new(false);
 static VIRTUAL_TARGET_CONNECTED: AtomicBool = AtomicBool::new(false);
 static CLOAKED_DEVICE_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -114,6 +128,15 @@ static GYRO_CONFIG: Mutex<GyroConfig> = Mutex::new(GyroConfig {
     bias_z: 0,
 });
 static LAST_PAD_STATE: Mutex<Option<NativeControllerState>> = Mutex::new(None);
+static ALL_PAD_STATES: Mutex<Vec<NativeControllerState>> = Mutex::new(Vec::new());
+
+pub fn set_discord_self_muted(muted: bool) {
+    DISCORD_SELF_MUTED.store(muted, Ordering::SeqCst);
+}
+
+pub fn get_discord_self_muted() -> bool {
+    DISCORD_SELF_MUTED.load(Ordering::SeqCst)
+}
 
 pub fn is_air_mouse_active() -> bool {
     AIR_MOUSE_ACTIVE.load(Ordering::Relaxed)
@@ -177,6 +200,27 @@ pub fn get_last_native_controller_state() -> NativeControllerState {
     }
     st.air_mouse_active = is_air_mouse_active();
     st
+}
+
+pub fn get_all_native_controller_states() -> Vec<NativeControllerState> {
+    let air_mouse = is_air_mouse_active();
+    let mut guard = match ALL_PAD_STATES.lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    };
+    for st in guard.iter_mut() {
+        st.air_mouse_active = air_mouse;
+    }
+    guard.clone()
+}
+
+pub fn set_all_native_controller_states(mut states: Vec<NativeControllerState>) {
+    states.sort_by_key(|s| s.slot);
+    let mut guard = match ALL_PAD_STATES.lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    };
+    *guard = states;
 }
 
 fn norm_u8_axis(raw: u8) -> f32 {
@@ -674,7 +718,9 @@ pub struct ChordTracker {
     prev_buttons: u32,
     guide_down_ms: Option<u64>,
     guide_chord_consumed: bool,
+    guide_long_press_suppressed: bool,
     prev_air_chord: bool,
+    share_chord_consumed: bool,
 }
 
 impl ChordTracker {
@@ -684,44 +730,104 @@ impl ChordTracker {
 
     pub fn update(&mut self, buttons: u32, now_ms: u64) -> Option<GlobalChordEvent> {
         let just_pressed = buttons & !self.prev_buttons;
+        let just_released = self.prev_buttons & !buttons;
         let guide_down = (buttons & BTN_GUIDE) != 0;
         let guide_was_down = (self.prev_buttons & BTN_GUIDE) != 0;
+        let share_down = (buttons & BTN_SHARE) != 0;
+
+        if share_down && (guide_down || (buttons & (BTN_L1 | BTN_R1)) != 0) {
+            self.share_chord_consumed = true;
+        }
 
         let mut emitted: Option<GlobalChordEvent> = None;
 
         if guide_down && !guide_was_down {
             self.guide_down_ms = Some(now_ms);
             self.guide_chord_consumed = false;
+            self.guide_long_press_suppressed = (buttons & !BTN_GUIDE) != 0;
         } else if !guide_down {
             self.guide_down_ms = None;
             self.guide_chord_consumed = false;
+            self.guide_long_press_suppressed = false;
         }
 
         let air_chord_down = guide_down && (buttons & BTN_L1) != 0 && (buttons & BTN_R1) != 0;
         if air_chord_down && !self.prev_air_chord {
             self.guide_chord_consumed = true;
+            self.guide_long_press_suppressed = true;
             emitted = Some(GlobalChordEvent::ToggleAirMouse);
         } else if guide_down && !self.guide_chord_consumed {
-            if (just_pressed & BTN_NORTH) != 0 {
+            if (buttons & BTN_NORTH) != 0 && (just_pressed & (BTN_GUIDE | BTN_NORTH)) != 0 {
                 self.guide_chord_consumed = true;
+                self.guide_long_press_suppressed = true;
                 emitted = Some(GlobalChordEvent::ToggleHud);
-            } else if (just_pressed & BTN_WEST) != 0 {
+            } else if (buttons & BTN_WEST) != 0 && (just_pressed & (BTN_GUIDE | BTN_WEST)) != 0 {
                 self.guide_chord_consumed = true;
+                self.guide_long_press_suppressed = true;
                 emitted = Some(GlobalChordEvent::ToggleOsk);
+            } else if (buttons & BTN_SOUTH) != 0 && (just_pressed & (BTN_GUIDE | BTN_SOUTH)) != 0 {
+                self.guide_chord_consumed = true;
+                self.guide_long_press_suppressed = true;
+                emitted = Some(GlobalChordEvent::ToggleRadial);
+            } else if (buttons & BTN_EAST) != 0 && (just_pressed & (BTN_GUIDE | BTN_EAST)) != 0 {
+                self.guide_chord_consumed = true;
+                self.guide_long_press_suppressed = true;
+                emitted = Some(GlobalChordEvent::ToggleAirMouse);
+            } else if (buttons & BTN_OPTIONS) != 0 && (just_pressed & (BTN_GUIDE | BTN_OPTIONS)) != 0 {
+                self.guide_chord_consumed = true;
+                self.guide_long_press_suppressed = true;
+                emitted = Some(GlobalChordEvent::ToggleDrawer);
+            } else if (buttons & BTN_SHARE) != 0 && (just_pressed & (BTN_GUIDE | BTN_SHARE)) != 0 {
+                self.guide_chord_consumed = true;
+                self.guide_long_press_suppressed = true;
+                self.share_chord_consumed = true;
+                emitted = Some(GlobalChordEvent::ToggleCaptureStudio);
             } else if let Some(down_at) = self.guide_down_ms {
                 let any_other = (buttons & !BTN_GUIDE) != 0;
                 if any_other {
-                    self.guide_chord_consumed = true;
-                } else if now_ms.saturating_sub(down_at) >= GUIDE_LONG_PRESS_MS {
+                    self.guide_long_press_suppressed = true;
+                } else if !self.guide_long_press_suppressed
+                    && now_ms.saturating_sub(down_at) >= GUIDE_LONG_PRESS_MS
+                {
                     self.guide_chord_consumed = true;
                     emitted = Some(GlobalChordEvent::ToggleHud);
                 }
             }
+        } else if !guide_down
+            && (just_released & BTN_SHARE) != 0
+            && !self.share_chord_consumed
+            && (self.prev_buttons & (BTN_L1 | BTN_R1)) == 0
+        {
+            emitted = Some(GlobalChordEvent::QuickClip);
+        }
+
+        if !share_down {
+            self.share_chord_consumed = false;
         }
 
         self.prev_air_chord = air_chord_down;
         self.prev_buttons = buttons;
         emitted
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct MuteButtonEdge {
+    pub prev_mute_down: bool,
+    pub last_mute_fire_ms: u64,
+}
+
+impl MuteButtonEdge {
+    pub fn update(&mut self, connected: bool, buttons: u32, now_ms: u64) -> bool {
+        let mute_down = connected && (buttons & BTN_MUTE) != 0;
+        let should_fire = mute_down
+            && !self.prev_mute_down
+            && now_ms.saturating_sub(self.last_mute_fire_ms) >= 250;
+        if should_fire {
+            self.last_mute_fire_ms = now_ms;
+        }
+        self.prev_mute_down = mute_down;
+        should_fire
     }
 }
 
@@ -732,9 +838,11 @@ mod win_input {
     use std::sync::OnceLock;
     use windows_sys::core::GUID;
     use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
-        SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW,
-        SetupDiGetDeviceInterfaceDetailW, DIGCF_DEVICEINTERFACE, DIGCF_PRESENT,
-        SP_DEVICE_INTERFACE_DATA, SP_DEVICE_INTERFACE_DETAIL_DATA_W,
+        CM_Get_DevNode_Registry_PropertyW, CM_Get_Device_IDW, CM_Get_Parent, CM_Locate_DevNodeW,
+        CM_DRP_HARDWAREID, CM_LOCATE_DEVNODE_NORMAL, CR_SUCCESS, SetupDiDestroyDeviceInfoList,
+        SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW, SetupDiGetDeviceInterfaceDetailW,
+        DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, SP_DEVICE_INTERFACE_DATA,
+        SP_DEVICE_INTERFACE_DETAIL_DATA_W,
     };
     use windows_sys::Win32::Devices::HumanInterfaceDevice::{
         HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetFeature, HidD_GetHidGuid,
@@ -742,13 +850,17 @@ mod win_input {
         HidP_GetCaps, HIDD_ATTRIBUTES, HIDP_CAPS, HIDP_STATUS_SUCCESS, PHIDP_PREPARSED_DATA,
     };
     use windows_sys::Win32::Foundation::{
-        CloseHandle, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
+        CloseHandle, GetLastError, ERROR_IO_INCOMPLETE, ERROR_IO_PENDING, ERROR_SUCCESS,
+        GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, WriteFile, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        CreateFileW, ReadFile, WriteFile, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        OPEN_EXISTING,
     };
+    use windows_sys::Win32::System::IO::{CancelIo, GetOverlappedResult, OVERLAPPED};
     use windows_sys::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+        CreateEventW, OpenProcess, QueryFullProcessImageNameW, ResetEvent, WaitForSingleObject,
+        PROCESS_QUERY_LIMITED_INFORMATION,
     };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
@@ -756,8 +868,13 @@ mod win_input {
         MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT,
     };
     use windows_sys::Win32::UI::Input::XboxController::{
-        XInputGetCapabilities, XInputGetState, XINPUT_CAPABILITIES, XINPUT_FLAG_GAMEPAD,
-        XINPUT_STATE,
+        XInputGetBatteryInformation, XInputGetCapabilities, XInputGetState,
+        BATTERY_DEVTYPE_GAMEPAD, XINPUT_BATTERY_INFORMATION, XINPUT_CAPABILITIES,
+        XINPUT_CAPS_WIRELESS,
+        XINPUT_DEVSUBTYPE_ARCADE_PAD, XINPUT_DEVSUBTYPE_ARCADE_STICK, XINPUT_DEVSUBTYPE_DANCE_PAD,
+        XINPUT_DEVSUBTYPE_DRUM_KIT, XINPUT_DEVSUBTYPE_FLIGHT_STICK, XINPUT_DEVSUBTYPE_GAMEPAD,
+        XINPUT_DEVSUBTYPE_GUITAR, XINPUT_DEVSUBTYPE_GUITAR_ALTERNATE,
+        XINPUT_DEVSUBTYPE_GUITAR_BASS, XINPUT_DEVSUBTYPE_WHEEL, XINPUT_FLAG_GAMEPAD, XINPUT_STATE,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
@@ -793,9 +910,156 @@ mod win_input {
         })
     }
 
+    #[link(name = "hid")]
+    extern "system" {
+        fn HidD_SetNumInputBuffers(hid_device_object: HANDLE, number_buffers: u32) -> u8;
+    }
+
+    /// Detects HID nodes that sit under the ViGEmBus virtual gamepad emulator (e.g. our own
+    /// virtual DualShock 4 or a DS4Windows ViGEm pad) so they are never read as physical input.
+    pub fn is_vigem_virtual_hid_path(path_str: &str) -> bool {
+        let Some(instance_id) = controller_profile::hid_path_to_instance_id(path_str) else {
+            return false;
+        };
+        let wide_id: Vec<u16> = instance_id.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut devinst = 0u32;
+        // SAFETY: Standard Configuration Manager device-node walk for the HID interface path.
+        unsafe {
+            if CM_Locate_DevNodeW(&mut devinst, wide_id.as_ptr(), CM_LOCATE_DEVNODE_NORMAL)
+                != CR_SUCCESS
+            {
+                return false;
+            }
+            for _ in 0..12 {
+                let mut name_buf = [0u16; 256];
+                if CM_Get_Device_IDW(
+                    devinst,
+                    name_buf.as_mut_ptr(),
+                    name_buf.len() as u32,
+                    0,
+                ) == CR_SUCCESS
+                {
+                    let len = name_buf
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(name_buf.len());
+                    let id = String::from_utf16_lossy(&name_buf[..len]);
+                    if id.to_ascii_lowercase().contains("vigem") {
+                        return true;
+                    }
+                }
+                let mut reg_type = 0u32;
+                let mut hw_buf = [0u8; 2048];
+                let mut hw_len = hw_buf.len() as u32;
+                if CM_Get_DevNode_Registry_PropertyW(
+                    devinst,
+                    CM_DRP_HARDWAREID,
+                    &mut reg_type,
+                    hw_buf.as_mut_ptr().cast(),
+                    &mut hw_len,
+                    0,
+                ) == CR_SUCCESS
+                {
+                    let byte_len = (hw_len as usize).min(hw_buf.len());
+                    let words: Vec<u16> = hw_buf[..byte_len]
+                        .chunks_exact(2)
+                        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                        .collect();
+                    let ids = String::from_utf16_lossy(&words).to_ascii_lowercase();
+                    if ids.contains("vigem") {
+                        return true;
+                    }
+                }
+                let mut parent = 0u32;
+                if CM_Get_Parent(&mut parent, devinst, 0) != CR_SUCCESS {
+                    break;
+                }
+                devinst = parent;
+            }
+        }
+        false
+    }
+
+    pub fn enumerate_hid_interface_paths() -> Vec<String> {
+        let mut paths = Vec::new();
+        // SAFETY: Standard SetupAPI enumeration of present HID device interfaces.
+        unsafe {
+            let mut hid_guid: GUID = std::mem::zeroed();
+            HidD_GetHidGuid(&mut hid_guid);
+            let dev_info = SetupDiGetClassDevsW(
+                &hid_guid,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
+            );
+            if dev_info == (INVALID_HANDLE_VALUE as isize) || dev_info == 0 {
+                return paths;
+            }
+            let mut index = 0u32;
+            loop {
+                let mut iface_data: SP_DEVICE_INTERFACE_DATA = std::mem::zeroed();
+                iface_data.cbSize = std::mem::size_of::<SP_DEVICE_INTERFACE_DATA>() as u32;
+                if SetupDiEnumDeviceInterfaces(
+                    dev_info,
+                    std::ptr::null(),
+                    &hid_guid,
+                    index,
+                    &mut iface_data,
+                ) == 0
+                {
+                    break;
+                }
+                index += 1;
+
+                let mut req_size = 0u32;
+                SetupDiGetDeviceInterfaceDetailW(
+                    dev_info,
+                    &iface_data,
+                    std::ptr::null_mut(),
+                    0,
+                    &mut req_size,
+                    std::ptr::null_mut(),
+                );
+                if req_size < std::mem::size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32 {
+                    continue;
+                }
+                let words = (req_size as usize).div_ceil(std::mem::size_of::<u64>());
+                let mut detail_buf = vec![0u64; words];
+                let detail_ptr =
+                    detail_buf.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
+                (*detail_ptr).cbSize =
+                    std::mem::size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;
+                if SetupDiGetDeviceInterfaceDetailW(
+                    dev_info,
+                    &iface_data,
+                    detail_ptr,
+                    req_size,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                ) == 0
+                {
+                    continue;
+                }
+                let path_ptr = std::ptr::addr_of!((*detail_ptr).DevicePath) as *const u16;
+                let mut path_len = 0usize;
+                while *path_ptr.add(path_len) != 0 {
+                    path_len += 1;
+                }
+                paths.push(String::from_utf16_lossy(std::slice::from_raw_parts(
+                    path_ptr, path_len,
+                )));
+            }
+            SetupDiDestroyDeviceInfoList(dev_info);
+        }
+        paths.sort();
+        paths.dedup();
+        paths
+    }
+
     pub struct CachedSonyHid {
         handle: HANDLE,
         writable: bool,
+        path_key: String,
         name: String,
         instance_id: Option<String>,
         is_dualsense: bool,
@@ -803,6 +1067,11 @@ mod win_input {
         input_len: usize,
         last_scan_ms: u64,
         bt_seq: u8,
+        read_event: HANDLE,
+        read_ov: OVERLAPPED,
+        read_pending: bool,
+        read_buf: Vec<u8>,
+        last_valid_state: Option<NativeControllerState>,
     }
 
     // SAFETY: Raw Win32 file HANDLE owned exclusively by the dedicated controller thread.
@@ -813,6 +1082,7 @@ mod win_input {
             Self {
                 handle: std::ptr::null_mut(),
                 writable: false,
+                path_key: String::new(),
                 name: String::new(),
                 instance_id: None,
                 is_dualsense: true,
@@ -820,6 +1090,11 @@ mod win_input {
                 input_len: 0,
                 last_scan_ms: 0,
                 bt_seq: 0,
+                read_event: std::ptr::null_mut(),
+                read_ov: unsafe { std::mem::zeroed() },
+                read_pending: false,
+                read_buf: Vec::new(),
+                last_valid_state: None,
             }
         }
 
@@ -827,231 +1102,219 @@ mod win_input {
             self.instance_id.as_deref()
         }
 
+        pub fn path_key(&self) -> &str {
+            &self.path_key
+        }
+
+        pub fn is_closed(&self) -> bool {
+            self.handle.is_null() || self.handle == INVALID_HANDLE_VALUE
+        }
+
         fn close(&mut self) {
             if !self.handle.is_null() && self.handle != INVALID_HANDLE_VALUE {
                 // SAFETY: Valid open HANDLE owned by this struct.
                 unsafe {
+                    if self.read_pending {
+                        // CancelIo cancels the outstanding overlapped ReadFile; wait for its
+                        // completion before freeing the OVERLAPPED/read buffer so the kernel
+                        // never writes into released memory.
+                        let _ = CancelIo(self.handle);
+                        let mut xfer = 0u32;
+                        let _ = GetOverlappedResult(self.handle, &self.read_ov, &mut xfer, 1);
+                        self.read_pending = false;
+                    }
                     CloseHandle(self.handle);
                 }
             }
+            if !self.read_event.is_null() && self.read_event != INVALID_HANDLE_VALUE {
+                unsafe {
+                    CloseHandle(self.read_event);
+                }
+            }
             self.handle = std::ptr::null_mut();
+            self.read_event = std::ptr::null_mut();
+            self.read_ov = unsafe { std::mem::zeroed() };
+            self.read_pending = false;
+            self.read_buf.clear();
+            self.last_valid_state = None;
             self.input_len = 0;
         }
 
-        fn try_open_first(&mut self) {
-            self.close();
+        fn try_open_candidate_path(&mut self, path_str: &str) -> bool {
             const SONY_VID: u16 = 0x054C;
+            let wide_path: Vec<u16> = path_str.encode_utf16().chain(std::iter::once(0)).collect();
+            let path_ptr = wide_path.as_ptr();
 
-            // SAFETY: Standard SetupAPI + HidD synchronous device enumeration.
+            // SAFETY: Standard HidD device inspection with overlapped I/O.
             unsafe {
-                let mut hid_guid: GUID = std::mem::zeroed();
-                HidD_GetHidGuid(&mut hid_guid);
-                let dev_info = SetupDiGetClassDevsW(
-                    &hid_guid,
+                let mut writable = true;
+                let mut handle = CreateFileW(
+                    path_ptr,
+                    GENERIC_READ | GENERIC_WRITE,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
                     std::ptr::null(),
+                    OPEN_EXISTING,
+                    FILE_FLAG_OVERLAPPED,
                     std::ptr::null_mut(),
-                    DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
                 );
-                if dev_info == (INVALID_HANDLE_VALUE as isize) || dev_info == 0 {
-                    return;
-                }
-
-                let mut index = 0u32;
-                loop {
-                    let mut iface_data: SP_DEVICE_INTERFACE_DATA = std::mem::zeroed();
-                    iface_data.cbSize = std::mem::size_of::<SP_DEVICE_INTERFACE_DATA>() as u32;
-                    if SetupDiEnumDeviceInterfaces(
-                        dev_info,
-                        std::ptr::null(),
-                        &hid_guid,
-                        index,
-                        &mut iface_data,
-                    ) == 0
-                    {
-                        break;
-                    }
-                    index += 1;
-
-                    let mut req_size = 0u32;
-                    SetupDiGetDeviceInterfaceDetailW(
-                        dev_info,
-                        &iface_data,
-                        std::ptr::null_mut(),
-                        0,
-                        &mut req_size,
-                        std::ptr::null_mut(),
-                    );
-                    if req_size < std::mem::size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32 {
-                        continue;
-                    }
-
-                    let words = (req_size as usize).div_ceil(std::mem::size_of::<u64>());
-                    let mut detail_buf = vec![0u64; words];
-                    let detail_ptr =
-                        detail_buf.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
-                    (*detail_ptr).cbSize =
-                        std::mem::size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;
-
-                    if SetupDiGetDeviceInterfaceDetailW(
-                        dev_info,
-                        &iface_data,
-                        detail_ptr,
-                        req_size,
-                        std::ptr::null_mut(),
-                        std::ptr::null_mut(),
-                    ) == 0
-                    {
-                        continue;
-                    }
-
-                    let path_ptr = std::ptr::addr_of!((*detail_ptr).DevicePath) as *const u16;
-                    let mut path_len = 0usize;
-                    while *path_ptr.add(path_len) != 0 {
-                        path_len += 1;
-                    }
-                    let path_str =
-                        String::from_utf16_lossy(std::slice::from_raw_parts(path_ptr, path_len));
-                    let mut writable = true;
-                    let mut handle = CreateFileW(
+                if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+                    writable = false;
+                    handle = CreateFileW(
                         path_ptr,
-                        GENERIC_READ | GENERIC_WRITE,
+                        GENERIC_READ,
                         FILE_SHARE_READ | FILE_SHARE_WRITE,
                         std::ptr::null(),
                         OPEN_EXISTING,
-                        0,
+                        FILE_FLAG_OVERLAPPED,
                         std::ptr::null_mut(),
                     );
-                    if handle == INVALID_HANDLE_VALUE || handle.is_null() {
-                        writable = false;
-                        handle = CreateFileW(
-                            path_ptr,
-                            GENERIC_READ,
-                            FILE_SHARE_READ | FILE_SHARE_WRITE,
-                            std::ptr::null(),
-                            OPEN_EXISTING,
-                            0,
-                            std::ptr::null_mut(),
-                        );
-                    }
-                    if handle == INVALID_HANDLE_VALUE || handle.is_null() {
-                        writable = false;
-                        handle = CreateFileW(
-                            path_ptr,
-                            0,
-                            FILE_SHARE_READ | FILE_SHARE_WRITE,
-                            std::ptr::null(),
-                            OPEN_EXISTING,
-                            0,
-                            std::ptr::null_mut(),
-                        );
-                    }
-                    if handle == INVALID_HANDLE_VALUE || handle.is_null() {
-                        continue;
-                    }
+                }
+                if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+                    writable = false;
+                    handle = CreateFileW(
+                        path_ptr,
+                        0,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        std::ptr::null(),
+                        OPEN_EXISTING,
+                        FILE_FLAG_OVERLAPPED,
+                        std::ptr::null_mut(),
+                    );
+                }
+                if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+                    return false;
+                }
 
-                    let mut attrs = HIDD_ATTRIBUTES {
-                        Size: std::mem::size_of::<HIDD_ATTRIBUTES>() as u32,
-                        ..Default::default()
+                let mut attrs = HIDD_ATTRIBUTES {
+                    Size: std::mem::size_of::<HIDD_ATTRIBUTES>() as u32,
+                    ..Default::default()
+                };
+                if HidD_GetAttributes(handle, &mut attrs) != 0 && attrs.VendorID == SONY_VID {
+                    let model = match attrs.ProductID {
+                        0x0CE6 => Some(("DualSense", true)),
+                        0x0DF2 => Some(("DualSense Edge", true)),
+                        0x05C4 | 0x09CC => Some(("DualShock 4", false)),
+                        _ => None,
                     };
-                    if HidD_GetAttributes(handle, &mut attrs) != 0 && attrs.VendorID == SONY_VID {
-                        let model = match attrs.ProductID {
-                            0x0CE6 => Some(("DualSense", true)),
-                            0x0DF2 => Some(("DualSense Edge", true)),
-                            0x05C4 | 0x09CC => Some(("DualShock 4", false)),
-                            _ => None,
-                        };
-                        if let Some((fallback_name, is_dualsense)) = model {
-                            let mut ppd: PHIDP_PREPARSED_DATA = 0;
-                            let mut is_gamepad = false;
-                            let mut input_len = 0usize;
-                            if HidD_GetPreparsedData(handle, &mut ppd) != 0 && ppd != 0 {
-                                let mut caps: HIDP_CAPS = std::mem::zeroed();
-                                if HidP_GetCaps(ppd, &mut caps) == HIDP_STATUS_SUCCESS {
-                                    is_gamepad = caps.UsagePage == 0x01
-                                        && (caps.Usage == 0x05 || caps.Usage == 0x04);
-                                    input_len = caps.InputReportByteLength as usize;
-                                }
-                                HidD_FreePreparsedData(ppd);
+                    if let Some((fallback_name, is_dualsense)) = model {
+                        let mut ppd: PHIDP_PREPARSED_DATA = 0;
+                        let mut is_gamepad = false;
+                        let mut input_len = 0usize;
+                        if HidD_GetPreparsedData(handle, &mut ppd) != 0 && ppd != 0 {
+                            let mut caps: HIDP_CAPS = std::mem::zeroed();
+                            if HidP_GetCaps(ppd, &mut caps) == HIDP_STATUS_SUCCESS {
+                                is_gamepad = caps.UsagePage == 0x01
+                                    && (caps.Usage == 0x05 || caps.Usage == 0x04);
+                                input_len = caps.InputReportByteLength as usize;
                             }
+                            HidD_FreePreparsedData(ppd);
+                        }
 
-                            if is_gamepad && input_len >= 10 {
-                                let is_bt = input_len != 64;
-                                // Enable extended full-sensor/PS-button reports on Bluetooth
-                                if is_bt && input_len >= 78 {
-                                    if is_dualsense {
-                                        let mut feat = [0u8; 41];
-                                        feat[0] = 0x05;
-                                        let _ = HidD_GetFeature(
-                                            handle,
-                                            feat.as_mut_ptr().cast(),
-                                            feat.len() as u32,
-                                        );
-                                    } else {
-                                        let mut feat = [0u8; 37];
-                                        feat[0] = 0x02;
-                                        let _ = HidD_GetFeature(
-                                            handle,
-                                            feat.as_mut_ptr().cast(),
-                                            feat.len() as u32,
-                                        );
-                                    }
-                                }
-
-                                let mut prod_buf = [0u16; 128];
-                                let prod_name = if HidD_GetProductString(
-                                    handle,
-                                    prod_buf.as_mut_ptr().cast(),
-                                    (prod_buf.len() * 2) as u32,
-                                ) != 0
-                                {
-                                    let len = prod_buf
-                                        .iter()
-                                        .position(|&c| c == 0)
-                                        .unwrap_or(prod_buf.len());
-                                    let s = String::from_utf16_lossy(&prod_buf[..len])
-                                        .trim()
-                                        .to_string();
-                                    if s.is_empty() {
-                                        fallback_name.to_string()
-                                    } else {
-                                        s
-                                    }
+                        if is_gamepad && input_len >= 10 {
+                            let _ = HidD_SetNumInputBuffers(handle, 2);
+                            let is_bt = input_len != 64;
+                            // Enable extended full-sensor/PS-button reports on Bluetooth
+                            if is_bt && input_len >= 78 {
+                                if is_dualsense {
+                                    let mut feat = [0u8; 41];
+                                    feat[0] = 0x05;
+                                    let _ = HidD_GetFeature(
+                                        handle,
+                                        feat.as_mut_ptr().cast(),
+                                        feat.len() as u32,
+                                    );
                                 } else {
-                                    fallback_name.to_string()
-                                };
-
-                                self.handle = handle;
-                                self.writable = writable;
-                                self.name = prod_name;
-                                self.instance_id =
-                                    controller_profile::hid_path_to_instance_id(&path_str);
-                                self.is_dualsense = is_dualsense;
-                                self.is_bt = is_bt;
-                                self.input_len = input_len;
-                                SetupDiDestroyDeviceInfoList(dev_info);
-                                return;
+                                    let mut feat = [0u8; 37];
+                                    feat[0] = 0x02;
+                                    let _ = HidD_GetFeature(
+                                        handle,
+                                        feat.as_mut_ptr().cast(),
+                                        feat.len() as u32,
+                                    );
+                                }
                             }
+
+                            let mut prod_buf = [0u16; 128];
+                            let prod_name = if HidD_GetProductString(
+                                handle,
+                                prod_buf.as_mut_ptr().cast(),
+                                (prod_buf.len() * 2) as u32,
+                            ) != 0
+                            {
+                                let len = prod_buf
+                                    .iter()
+                                    .position(|&c| c == 0)
+                                    .unwrap_or(prod_buf.len());
+                                let s = String::from_utf16_lossy(&prod_buf[..len])
+                                    .trim()
+                                    .to_string();
+                                if s.is_empty() {
+                                    fallback_name.to_string()
+                                } else {
+                                    s
+                                }
+                            } else {
+                                fallback_name.to_string()
+                            };
+
+                            // Auto-reset event: waiting on completing I/O clears it, and we also
+                            // reset before every ReadFile so a synchronously completed read can
+                            // never leave a stale signaled state for the next overlapped request.
+                            let read_event = CreateEventW(std::ptr::null(), 0, 0, std::ptr::null());
+                            self.handle = handle;
+                            self.writable = writable;
+                            self.path_key = path_str.to_string();
+                            self.name = prod_name;
+                            self.instance_id =
+                                controller_profile::hid_path_to_instance_id(path_str);
+                            self.is_dualsense = is_dualsense;
+                            self.is_bt = is_bt;
+                            self.input_len = input_len;
+                            self.read_event = read_event;
+                            self.read_ov = std::mem::zeroed();
+                            self.read_ov.hEvent = read_event;
+                            self.read_pending = false;
+                            self.read_buf = vec![0u8; input_len];
+                            self.last_valid_state = None;
+                            return true;
                         }
                     }
-                    CloseHandle(handle);
                 }
-                SetupDiDestroyDeviceInfoList(dev_info);
+                CloseHandle(handle);
+                false
             }
         }
 
-        pub fn poll(&mut self, now_ms: u64) -> Option<NativeControllerState> {
-            if self.handle.is_null() {
-                if now_ms.saturating_sub(self.last_scan_ms) < 1600 {
-                    return None;
+        pub fn try_open_path(&mut self, target_path: &str) -> bool {
+            self.close();
+            self.try_open_candidate_path(target_path)
+        }
+
+        pub fn try_open_first(&mut self) {
+            self.close();
+            for path in enumerate_hid_interface_paths() {
+                if is_vigem_virtual_hid_path(&path) {
+                    continue;
                 }
-                self.last_scan_ms = now_ms;
-                self.try_open_first();
-                if self.handle.is_null() {
-                    return None;
+                if self.try_open_candidate_path(&path) {
+                    return;
                 }
             }
+        }
 
-            let len = self.input_len.max(78);
+        fn parse_report_slice(&self, report: &[u8]) -> Option<NativeControllerState> {
+            if self.is_dualsense {
+                parse_dualsense_input_report(report, self.is_bt, &self.name)
+            } else {
+                parse_ds4_input_report(report, self.is_bt, &self.name)
+            }
+        }
+
+        fn poll_input_report_fallback(&mut self, now_ms: u64) -> Option<NativeControllerState> {
+            let len = self.input_len;
+            if len == 0 {
+                return None;
+            }
             let mut report = vec![0u8; len];
             report[0] = if self.is_bt && len >= 78 {
                 if self.is_dualsense {
@@ -1063,15 +1326,15 @@ mod win_input {
                 0x01
             };
 
-            // SAFETY: Valid cached HID handle and report buffer sized to HidP_GetCaps InputReportByteLength.
+            // SAFETY: Valid cached HID handle and report buffer sized to exact InputReportByteLength.
             let mut ok = unsafe {
                 HidD_GetInputReport(self.handle, report.as_mut_ptr().cast(), len as u32) != 0
             };
 
-            if !ok && self.is_bt {
+            if !ok && self.is_bt && len >= 10 {
                 report.fill(0);
                 report[0] = 0x01;
-                let fallback_len = self.input_len.min(64).max(10);
+                let fallback_len = len.min(64).max(10);
                 ok = unsafe {
                     HidD_GetInputReport(
                         self.handle,
@@ -1087,14 +1350,122 @@ mod win_input {
                 return None;
             }
 
-            if self.is_dualsense {
-                parse_dualsense_input_report(&report, self.is_bt, &self.name)
-            } else {
-                parse_ds4_input_report(&report, self.is_bt, &self.name)
+            let parsed = self.parse_report_slice(&report);
+            if let Some(ref st) = parsed {
+                self.last_valid_state = Some(st.clone());
             }
+            parsed
         }
 
-        pub fn send_output(&mut self, rumble_l: u8, rumble_r: u8, rgb: [u8; 3], player_leds: bool) {
+        pub fn poll(&mut self, now_ms: u64) -> Option<NativeControllerState> {
+            if self.handle.is_null() {
+                if now_ms.saturating_sub(self.last_scan_ms) < 1600 {
+                    return None;
+                }
+                self.last_scan_ms = now_ms;
+                self.try_open_first();
+                if self.handle.is_null() {
+                    return None;
+                }
+            }
+
+            if self.read_event.is_null() || self.read_buf.len() != self.input_len {
+                return self.poll_input_report_fallback(now_ms);
+            }
+
+            let mut latest_parsed: Option<NativeControllerState> = None;
+            let mut saw_fatal_err = false;
+
+            // Drain up to 16 queued interrupt reports via non-blocking overlapped ReadFile
+            // so we always process the freshest low-latency packet.
+            unsafe {
+                for _ in 0..16 {
+                    if self.read_pending {
+                        let wait = WaitForSingleObject(self.read_event, 0);
+                        if wait != WAIT_OBJECT_0 {
+                            break;
+                        }
+                        let mut xfer = 0u32;
+                        let ok = GetOverlappedResult(self.handle, &self.read_ov, &mut xfer, 0);
+                        if ok != 0 && xfer > 0 {
+                            self.read_pending = false;
+                            let slice_len = (xfer as usize).min(self.read_buf.len());
+                            if let Some(parsed) = self.parse_report_slice(&self.read_buf[..slice_len]) {
+                                latest_parsed = Some(parsed);
+                            }
+                        } else {
+                            let err = GetLastError();
+                            if err == ERROR_IO_INCOMPLETE {
+                                // Still in flight; keep the pending request for the next poll.
+                                break;
+                            }
+                            self.read_pending = false;
+                            saw_fatal_err = true;
+                            break;
+                        }
+                    }
+
+                    ResetEvent(self.read_event);
+                    self.read_ov = std::mem::zeroed();
+                    self.read_ov.hEvent = self.read_event;
+                    let mut read_bytes = 0u32;
+                    let ok = ReadFile(
+                        self.handle,
+                        self.read_buf.as_mut_ptr().cast(),
+                        self.read_buf.len() as u32,
+                        &mut read_bytes,
+                        &mut self.read_ov,
+                    );
+                    if ok != 0 {
+                        if read_bytes > 0 {
+                            let slice_len = (read_bytes as usize).min(self.read_buf.len());
+                            if let Some(parsed) = self.parse_report_slice(&self.read_buf[..slice_len]) {
+                                latest_parsed = Some(parsed);
+                            }
+                        }
+                    } else {
+                        let err = GetLastError();
+                        if err == ERROR_IO_PENDING {
+                            self.read_pending = true;
+                            break;
+                        } else {
+                            saw_fatal_err = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if saw_fatal_err {
+                // Fall back once to exact-length HidD_GetInputReport; if that fails, close cleanly.
+                return self.poll_input_report_fallback(now_ms);
+            }
+
+            if let Some(parsed) = latest_parsed {
+                self.last_valid_state = Some(parsed.clone());
+                return Some(parsed);
+            }
+
+            self.last_valid_state.clone()
+        }
+
+        pub fn send_mute_led_only(&mut self, muted: bool) {
+            if !self.is_dualsense || self.handle.is_null() || self.handle == INVALID_HANDLE_VALUE {
+                return;
+            }
+            self.bt_seq = self.bt_seq.wrapping_add(1) & 0x0f;
+            let pkt = drivers::build_dualsense_mute_led_report(self.is_bt, self.bt_seq, muted);
+            self.write_output_packet(&pkt);
+        }
+
+        pub fn send_output(
+            &mut self,
+            rumble_l: u8,
+            rumble_r: u8,
+            rgb: [u8; 3],
+            player_leds: bool,
+            mute_led: Option<bool>,
+        ) {
             if self.handle.is_null() || self.handle == INVALID_HANDLE_VALUE {
                 return;
             }
@@ -1108,22 +1479,44 @@ mod win_input {
                     rgb,
                     leds,
                     self.bt_seq,
+                    mute_led,
                 )
             } else {
                 drivers::build_ds4_output_report(self.is_bt, rumble_l, rumble_r, rgb)
             };
+            self.write_output_packet(&pkt);
+        }
 
-            // SAFETY: Valid HID device handle with properly framed USB/BT output report.
+        fn write_output_packet(&self, pkt: &[u8]) {
+            // SAFETY: Valid overlapped HID handle with properly framed USB/BT output report.
             unsafe {
-                let mut written = 0u32;
                 let ok = if self.writable {
-                    WriteFile(
-                        self.handle,
-                        pkt.as_ptr(),
-                        pkt.len() as u32,
-                        &mut written,
-                        std::ptr::null_mut(),
-                    ) != 0
+                    let evt = CreateEventW(std::ptr::null(), 1, 0, std::ptr::null());
+                    if !evt.is_null() {
+                        let mut ov: OVERLAPPED = std::mem::zeroed();
+                        ov.hEvent = evt;
+                        let mut written = 0u32;
+                        let w_ok = WriteFile(
+                            self.handle,
+                            pkt.as_ptr(),
+                            pkt.len() as u32,
+                            &mut written,
+                            &mut ov,
+                        );
+                        let res = if w_ok != 0 {
+                            true
+                        } else if GetLastError() == ERROR_IO_PENDING {
+                            let mut xfer = 0u32;
+                            WaitForSingleObject(evt, 25) == WAIT_OBJECT_0
+                                && GetOverlappedResult(self.handle, &ov, &mut xfer, 0) != 0
+                        } else {
+                            false
+                        };
+                        CloseHandle(evt);
+                        res
+                    } else {
+                        false
+                    }
                 } else {
                     false
                 };
@@ -1144,10 +1537,253 @@ mod win_input {
         }
     }
 
-    pub fn poll_all_xinput() -> Option<NativeControllerState> {
-        let ex_fn = resolve_xinput_ex();
-        let mut best: Option<(u32, NativeControllerState)> = None;
+    #[derive(Clone)]
+    struct XinputSlotMeta {
+        name: String,
+        transport: String,
+        battery_percent: Option<u32>,
+        charging: bool,
+        instance_ids: Vec<String>,
+    }
 
+    /// Returns HID device instance IDs for a connected XInput slot so HidHide can hide
+    /// the physical Xbox pad while a virtual controller is active.
+    pub fn xinput_slot_instance_ids(slot: u32) -> Vec<String> {
+        let guard = match XINPUT_META.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        guard
+            .as_ref()
+            .and_then(|(metas, _, _)| metas.get(slot as usize))
+            .and_then(|m| m.as_ref())
+            .map(|m| m.instance_ids.clone())
+            .unwrap_or_default()
+    }
+
+    static XINPUT_META: Mutex<Option<([Option<XinputSlotMeta>; 4], u64, u32)>> = Mutex::new(None);
+    static VIRTUAL_X360_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+    pub fn set_virtual_x360_active(active: bool) {
+        VIRTUAL_X360_ACTIVE.store(active, Ordering::Relaxed);
+    }
+
+    fn xinput_subtype_label(subtype: u8) -> &'static str {
+        match subtype {
+            XINPUT_DEVSUBTYPE_GAMEPAD => "Gamepad",
+            XINPUT_DEVSUBTYPE_WHEEL => "Racing Wheel",
+            XINPUT_DEVSUBTYPE_ARCADE_STICK => "Arcade Stick",
+            XINPUT_DEVSUBTYPE_FLIGHT_STICK => "Flight Stick",
+            XINPUT_DEVSUBTYPE_DANCE_PAD => "Dance Pad",
+            XINPUT_DEVSUBTYPE_GUITAR => "Guitar",
+            XINPUT_DEVSUBTYPE_GUITAR_ALTERNATE => "Guitar",
+            XINPUT_DEVSUBTYPE_GUITAR_BASS => "Bass Guitar",
+            XINPUT_DEVSUBTYPE_DRUM_KIT => "Drum Kit",
+            XINPUT_DEVSUBTYPE_ARCADE_PAD => "Arcade Pad",
+            _ => "Controller",
+        }
+    }
+
+    struct XboxHidDevice {
+        name: String,
+        instance_ids: Vec<String>,
+    }
+
+    /// Enumerates Microsoft Xbox HID interfaces (VID 045E) so XInput slots can display
+    /// their real product model name (Xbox 360, Wireless Controller, Elite, etc.) and so
+    /// HidHide can cloak the physical pad when emulating a virtual controller.
+    fn scan_xbox_hid_names() -> Vec<XboxHidDevice> {
+        let mut found: Vec<(String, String, Vec<String>)> = Vec::new();
+        for path in enumerate_hid_interface_paths() {
+            if is_vigem_virtual_hid_path(&path) {
+                continue;
+            }
+            let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+            // SAFETY: Query-only HID handle and descriptor inspection.
+            unsafe {
+                let handle = CreateFileW(
+                    wide.as_ptr(),
+                    0,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    std::ptr::null(),
+                    OPEN_EXISTING,
+                    0,
+                    std::ptr::null_mut(),
+                );
+                if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+                    continue;
+                }
+                let mut attrs = HIDD_ATTRIBUTES {
+                    Size: std::mem::size_of::<HIDD_ATTRIBUTES>() as u32,
+                    ..Default::default()
+                };
+                let mut accepted = false;
+                if HidD_GetAttributes(handle, &mut attrs) != 0 && attrs.VendorID == 0x045E {
+                    let mut ppd: PHIDP_PREPARSED_DATA = 0;
+                    let mut is_gamepad = false;
+                    if HidD_GetPreparsedData(handle, &mut ppd) != 0 && ppd != 0 {
+                        let mut caps: HIDP_CAPS = std::mem::zeroed();
+                        if HidP_GetCaps(ppd, &mut caps) == HIDP_STATUS_SUCCESS {
+                            is_gamepad = caps.UsagePage == 0x01
+                                && (caps.Usage == 0x05 || caps.Usage == 0x04);
+                        }
+                        HidD_FreePreparsedData(ppd);
+                    }
+                    if is_gamepad {
+                        let mut prod_buf = [0u16; 128];
+                        if HidD_GetProductString(
+                            handle,
+                            prod_buf.as_mut_ptr().cast(),
+                            (prod_buf.len() * 2) as u32,
+                        ) != 0
+                        {
+                            let len = prod_buf
+                                .iter()
+                                .position(|&c| c == 0)
+                                .unwrap_or(prod_buf.len());
+                            let s = String::from_utf16_lossy(&prod_buf[..len])
+                                .trim()
+                                .to_string();
+                            if !s.is_empty() {
+                                // Deduplicate multiple HID interfaces belonging to one physical pad,
+                                // while collecting every interface instance ID for HidHide.
+                                let key = path
+                                    .split("#{")
+                                    .next()
+                                    .unwrap_or(&path)
+                                    .to_string();
+                                let instance = controller_profile::hid_path_to_instance_id(&path);
+                                if let Some((_, _, ids)) = found.iter_mut().find(|(k, _, _)| *k == key) {
+                                    if let Some(id) = instance {
+                                        if !ids.contains(&id) {
+                                            ids.push(id);
+                                        }
+                                    }
+                                } else {
+                                    found.push((
+                                        key,
+                                        s,
+                                        instance.into_iter().collect::<Vec<_>>(),
+                                    ));
+                                }
+                                accepted = true;
+                            }
+                        }
+                    }
+                }
+                let _ = accepted;
+                CloseHandle(handle);
+            }
+        }
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        found
+            .into_iter()
+            .map(|(_, name, instance_ids)| XboxHidDevice {
+                name,
+                instance_ids,
+            })
+            .collect()
+    }
+
+    fn refresh_xinput_meta(now_ms: u64, connected_mask: u32) -> [Option<XinputSlotMeta>; 4] {
+        {
+            let guard = match XINPUT_META.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            if let Some((metas, ts, mask)) = guard.as_ref() {
+                if *mask == connected_mask
+                    && (now_ms.saturating_sub(*ts) < 4000
+                        || VIRTUAL_X360_ACTIVE.load(Ordering::Relaxed))
+                {
+                    return metas.clone();
+                }
+            }
+        }
+
+        // Never pick up our own virtual Xbox 360 HID node as a physical pad.
+        let hid_names = if VIRTUAL_X360_ACTIVE.load(Ordering::Relaxed) {
+            Vec::new()
+        } else {
+            scan_xbox_hid_names()
+        };
+        let mut metas: [Option<XinputSlotMeta>; 4] = Default::default();
+        let mut hid_index = 0usize;
+        for slot in 0u32..4u32 {
+            let mut caps = XINPUT_CAPABILITIES::default();
+            let has_caps =
+                unsafe { XInputGetCapabilities(slot, XINPUT_FLAG_GAMEPAD, &mut caps) }
+                    == ERROR_SUCCESS;
+            let mut bat = XINPUT_BATTERY_INFORMATION::default();
+            let has_bat = unsafe {
+                XInputGetBatteryInformation(slot, BATTERY_DEVTYPE_GAMEPAD, &mut bat)
+            } == ERROR_SUCCESS;
+            if !has_caps && !has_bat {
+                continue;
+            }
+            if (connected_mask & (1 << slot)) == 0 {
+                continue;
+            }
+            let is_wireless = (caps.Flags & XINPUT_CAPS_WIRELESS) != 0;
+            let battery = if has_bat {
+                crate::system::parse_xinput_battery(
+                    slot,
+                    bat.BatteryType,
+                    bat.BatteryLevel,
+                    is_wireless,
+                )
+            } else {
+                None
+            };
+            let hid_device = hid_names.get(hid_index);
+            let hid_name = hid_device.map(|d| d.name.clone());
+            let instance_ids = hid_device
+                .map(|d| d.instance_ids.clone())
+                .unwrap_or_default();
+            if hid_device.is_some() {
+                hid_index += 1;
+            }
+            let fallback = format!(
+                "Xbox Controller {} ({})",
+                slot + 1,
+                xinput_subtype_label(caps.SubType)
+            );
+            let subtype_name = xinput_subtype_label(caps.SubType);
+            let name = hid_name
+                .or_else(|| {
+                    if subtype_name != "Controller" {
+                        Some(format!("Xbox {}", subtype_name))
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(fallback);
+            metas[slot as usize] = Some(XinputSlotMeta {
+                name,
+                transport: if is_wireless { "wireless" } else { "usb" }.to_string(),
+                battery_percent: battery.as_ref().and_then(|b| b.percent),
+                charging: battery
+                    .as_ref()
+                    .map(|b| b.charging)
+                    .unwrap_or(false)
+                    || (is_wireless && has_bat && bat.BatteryType == 1),
+                instance_ids,
+            });
+        }
+
+        {
+            let mut guard = match XINPUT_META.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            *guard = Some((metas.clone(), now_ms, connected_mask));
+        }
+        metas
+    }
+
+    pub fn connected_xinput_slots() -> Vec<u32> {
+        let ex_fn = resolve_xinput_ex();
+        let mut out = Vec::new();
         for slot in 0u32..4u32 {
             let mut st = XINPUT_STATE::default();
             // SAFETY: Standard XInputGetStateEx / XInputGetState poll into stack struct.
@@ -1157,20 +1793,59 @@ mod win_input {
                     None => XInputGetState(slot, &mut st),
                 }
             };
-            if res != ERROR_SUCCESS {
-                continue;
+            if res == ERROR_SUCCESS {
+                out.push(slot);
             }
+        }
+        out
+    }
 
-            let mut caps = XINPUT_CAPABILITIES::default();
-            let has_caps = unsafe { XInputGetCapabilities(slot, XINPUT_FLAG_GAMEPAD, &mut caps) }
-                == ERROR_SUCCESS;
-            let name = if has_caps {
-                format!("Xbox Controller {}", slot + 1)
-            } else {
-                format!("XInput Pad {}", slot + 1)
+    /// Polls every XInput slot so multiple Xbox controllers can be used at once.
+    pub fn poll_xinput_slots(now_ms: u64) -> Vec<NativeControllerState> {
+        poll_xinput_slots_filtered(now_ms, None)
+    }
+
+    /// Polls allowed physical XInput slots, excluding any ViGEm virtual Xbox slots.
+    pub fn poll_xinput_slots_filtered(
+        now_ms: u64,
+        allowed_slots: Option<&std::collections::HashSet<u32>>,
+    ) -> Vec<NativeControllerState> {
+        let ex_fn = resolve_xinput_ex();
+        let mut raw: Vec<(u32, XINPUT_STATE)> = Vec::new();
+        let mut connected_mask = 0u32;
+        for slot in 0u32..4u32 {
+            let mut st = XINPUT_STATE::default();
+            // SAFETY: Standard XInputGetStateEx / XInputGetState poll into stack struct.
+            let res = unsafe {
+                match ex_fn {
+                    Some(f) => f(slot, &mut st),
+                    None => XInputGetState(slot, &mut st),
+                }
             };
-
-            let pad = parse_xinput_raw_state(
+            if res == ERROR_SUCCESS {
+                if let Some(allowed) = allowed_slots {
+                    if !allowed.contains(&slot) {
+                        continue;
+                    }
+                }
+                connected_mask |= 1 << slot;
+                raw.push((slot, st));
+            }
+        }
+        if raw.is_empty() {
+            // Refresh the cache so disconnects are picked up promptly.
+            let _ = refresh_xinput_meta(now_ms, 0);
+            return Vec::new();
+        }
+        let metas = refresh_xinput_meta(now_ms, connected_mask);
+        let mut out = Vec::with_capacity(raw.len());
+        for (slot, st) in raw {
+            let meta = metas[slot as usize].clone();
+            let name = meta
+                .as_ref()
+                .map(|m| m.name.clone())
+                .unwrap_or_else(|| format!("Xbox Controller {}", slot + 1));
+            let mut pad = parse_xinput_raw_state(
                 st.Gamepad.wButtons,
                 st.Gamepad.bLeftTrigger,
                 st.Gamepad.bRightTrigger,
@@ -1180,14 +1855,28 @@ mod win_input {
                 st.Gamepad.sThumbRY,
                 &name,
             );
-            let score = pad_activity_score(&pad);
-            match &best {
-                Some((best_score, _)) if *best_score >= score => {}
-                _ => best = Some((score, pad)),
+            pad.slot = slot;
+            if let Some(m) = meta {
+                pad.name = m.name;
+                pad.transport = m.transport;
+                pad.battery_percent = m.battery_percent;
+                pad.charging = m.charging;
             }
+            out.push(pad);
         }
+        out
+    }
 
-        best.map(|(_, pad)| pad)
+    pub fn poll_all_xinput() -> Option<NativeControllerState> {
+        let mask = super::PHYSICAL_XINPUT_SLOT_MASK.load(Ordering::Relaxed);
+        if mask == 0 {
+            return None;
+        }
+        let allowed: std::collections::HashSet<u32> =
+            (0..4u32).filter(|slot| (mask & (1 << slot)) != 0).collect();
+        poll_xinput_slots_filtered(now_epoch_ms(), Some(&allowed))
+            .into_iter()
+            .max_by_key(pad_activity_score)
     }
 
     pub fn send_mouse_input(flags: u32, dx: i32, dy: i32, mouse_data: u32) {
@@ -1338,10 +2027,87 @@ fn map_button_name_to_bit(name: &str) -> Option<u32> {
         "options" | "start" | "menu" => Some(BTN_OPTIONS),
         "l3" | "ls" => Some(BTN_L3),
         "r3" | "rs" => Some(BTN_R3),
-        "touch_left" | "touchleft" | "touchpad" => Some(BTN_TOUCHPAD),
+        "touch_left" | "touchleft" => Some(BTN_TOUCH_LEFT),
+        "touch_right" | "touchright" => Some(BTN_TOUCH_RIGHT),
+        "touchpad" => Some(BTN_TOUCHPAD),
         "mute" => Some(BTN_MUTE),
         _ => None,
     }
+}
+
+static COUCH_ACTION_HANDLER: std::sync::OnceLock<std::sync::Arc<dyn Fn(&str) + Send + Sync>> =
+    std::sync::OnceLock::new();
+
+pub fn set_couch_action_handler<F>(handler: F)
+where
+    F: Fn(&str) + Send + Sync + 'static,
+{
+    let _ = COUCH_ACTION_HANDLER.set(std::sync::Arc::new(handler));
+}
+
+pub fn dispatch_couch_action(action: &str) {
+    if let Some(h) = COUCH_ACTION_HANDLER.get() {
+        h(action);
+    }
+}
+
+pub fn send_vk_tap(vk: u16) {
+    #[cfg(target_os = "windows")]
+    {
+        if vk != 0 {
+            win_input::send_vk_key(vk, false);
+            std::thread::sleep(std::time::Duration::from_millis(24));
+            win_input::send_vk_key(vk, true);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = vk;
+    }
+}
+
+pub fn send_alt_enter() {
+    #[cfg(target_os = "windows")]
+    {
+        win_input::send_vk_key(0x12, false); // VK_MENU (Alt)
+        std::thread::sleep(std::time::Duration::from_millis(16));
+        win_input::send_vk_key(0x0D, false); // VK_RETURN (Enter)
+        std::thread::sleep(std::time::Duration::from_millis(24));
+        win_input::send_vk_key(0x0D, true);
+        std::thread::sleep(std::time::Duration::from_millis(16));
+        win_input::send_vk_key(0x12, true);
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn validate_macro_application_target(value: &str) -> Result<&str, String> {
+    let target = value.trim();
+    if target.is_empty() || target.contains('\0') {
+        return Err("Application macro needs an executable name or path".to_string());
+    }
+    let path = std::path::Path::new(target);
+    let is_executable = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(|extension| {
+            extension.eq_ignore_ascii_case("exe") || extension.eq_ignore_ascii_case("com")
+        })
+        .unwrap_or(false);
+    if !is_executable {
+        return Err("Application macro target must be an .exe or .com executable".to_string());
+    }
+    if path.is_absolute() {
+        if !path.is_file() {
+            return Err("Application macro executable was not found".to_string());
+        }
+    } else if path.components().count() != 1
+        || target.chars().any(|ch| {
+            !ch.is_ascii_alphanumeric() && !matches!(ch, '_' | '-' | '.' | ' ')
+        })
+    {
+        return Err("Use a bare executable name or an absolute executable path".to_string());
+    }
+    Ok(target)
 }
 
 #[cfg(target_os = "windows")]
@@ -1352,6 +2118,9 @@ fn run_macro_steps_async(steps: Vec<MacroStep>) {
                 "wait_ms" => {
                     let ms = step.value.parse::<u64>().unwrap_or(step.delay_ms as u64).min(2000);
                     std::thread::sleep(std::time::Duration::from_millis(ms));
+                }
+                "couch_action" => {
+                    dispatch_couch_action(&step.value);
                 }
                 "key_down" => {
                     win_input::send_vk_key(vk_from_label(&step.value), false);
@@ -1374,6 +2143,11 @@ fn run_macro_steps_async(steps: Vec<MacroStep>) {
                         win_input::send_mouse_input(win_input::mouse_left_down(), 0, 0, 0);
                         std::thread::sleep(std::time::Duration::from_millis(24));
                         win_input::send_mouse_input(win_input::mouse_left_up(), 0, 0, 0);
+                    }
+                }
+                "launch_application" => {
+                    if let Ok(target) = validate_macro_application_target(&step.value) {
+                        let _ = std::process::Command::new(target).spawn();
                     }
                 }
                 _ => {}
@@ -1501,6 +2275,7 @@ where
                 prev_guide = (seed_pad.buttons & BTN_GUIDE) != 0;
             }
 
+            let started_ms = now_epoch_ms();
             while AIR_MOUSE_ACTIVE.load(Ordering::SeqCst) {
                 let now_ms = now_epoch_ms();
                 let sony = sony_hid.poll(now_ms);
@@ -1524,7 +2299,8 @@ where
                     let east_down = (pad.buttons & BTN_EAST) != 0;
                     let guide_down = (pad.buttons & BTN_GUIDE) != 0;
 
-                    if (east_down && !prev_east) || (guide_down && !prev_guide) {
+                    let allow_exit = now_ms.saturating_sub(started_ms) >= 350;
+                    if allow_exit && ((east_down && !prev_east) || (guide_down && !prev_guide)) {
                         AIR_MOUSE_ACTIVE.store(false, Ordering::SeqCst);
                         if left_held {
                             win_input::send_mouse_input(win_input::mouse_left_up(), 0, 0, 0);
@@ -1638,7 +2414,8 @@ pub fn calibrate_gyro_zero_now() -> Result<GyroConfig, String> {
 /// - Reads Sony DualSense/DualShock 4 Raw HID and all 4 XInput slots (including Xbox Guide via XInputGetStateEx)
 /// - Emits global chords (`PS/Guide + Y/Triangle`, `Hold PS/Guide`, `PS/Guide + X/Square`, `PS/Guide + LB + RB`)
 /// - Updates `LAST_PAD_STATE` and pushes live telemetry to the HUD while OOBE / controller tester is active.
-pub fn start_controller_daemon<C, T, S>(on_chord: C, on_telemetry: T, is_hud_or_oobe_visible: S)
+#[allow(dead_code)]
+fn start_controller_daemon_legacy<C, T, S>(on_chord: C, on_telemetry: T, is_hud_or_oobe_visible: S)
 where
     C: Fn(GlobalChordEvent) + Send + 'static,
     T: Fn(&NativeControllerState) + Send + 'static,
@@ -1653,10 +2430,14 @@ where
                 let mut vigem = drivers::VigemSession::new();
                 let mut chords = ChordTracker::new();
                 let mut last_telemetry_ms = 0u64;
+                let mut last_emitted_buttons = 0u32;
                 let mut last_fg_scan_ms = 0u64;
                 let mut last_output_report_ms = 0u64;
+                let mut last_synced_mute_led: Option<bool> = None;
+                let mut last_mute_led_sync_ms: u64 = 0;
                 let mut cached_fg_exe: Option<String> = None;
                 let mut prev_mapped_buttons = 0u32;
+                let mut mute_edge = MuteButtonEdge::default();
                 let mut active_vk_holds: std::collections::HashSet<u16> = std::collections::HashSet::new();
                 let mut toggle_macros: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
                 let mut prev_touch_active = false;
@@ -1702,8 +2483,11 @@ where
                     }
 
                     let hud_visible = is_hud_or_oobe_visible();
-                    let (profile, auto_matched) =
-                        controller_profile::resolve_profile_for_foreground_exe(cached_fg_exe.as_deref());
+                    let (profile, auto_matched) = controller_profile::resolve_profile_for_foreground_exe(
+                        cached_fg_exe.as_deref(),
+                        Some(active_pad.kind.as_str()),
+                        None,
+                    );
 
                     {
                         let mut m = match ACTIVE_OUTPUT_MODE.lock() {
@@ -1714,8 +2498,10 @@ where
                     }
 
                     // Manage HidHide anti-double-input cloaking & ViGEmBus target lifecycle
+                    let air_mouse_now = is_air_mouse_active();
                     let want_virtual = profile.output_mode != OutputMode::Passthrough && active_pad.connected;
-                    let want_cloak = want_virtual && profile.hide_physical_pad;
+                    let want_cloak = active_pad.connected
+                        && ((want_virtual && profile.hide_physical_pad) || hud_visible || air_mouse_now);
                     if let Some(inst_id) = sony.instance_id().map(|s| s.to_string()) {
                         if want_cloak != last_hidhide_want_cloak
                             || (want_cloak && last_cloaked_id.as_deref() != Some(&inst_id))
@@ -1776,11 +2562,48 @@ where
                     active_pad.active_output_mode = profile.output_mode;
                     active_pad.auto_switched_exe = if auto_matched { cached_fg_exe.clone() } else { None };
 
+                    // DualSense hardware mute button works even while HUD is visible.
+                    if mute_edge.update(active_pad.connected, active_pad.buttons, now_ms) {
+                        let mut handled_by_rule = false;
+                        if let Some(rule) = profile
+                            .mappings
+                            .iter()
+                            .find(|r| r.source.eq_ignore_ascii_case("mute"))
+                        {
+                            match rule.target_kind {
+                                MappingTargetKind::Unbound => {
+                                    handled_by_rule = true;
+                                }
+                                MappingTargetKind::Macro => {
+                                    if let Some(mid) = rule.macro_id.as_deref() {
+                                        if let Some(mac) = profile.macros.iter().find(|m| m.id == mid) {
+                                            run_macro_steps_async(mac.steps.clone());
+                                            handled_by_rule = true;
+                                        }
+                                    }
+                                }
+                                MappingTargetKind::KeyboardKey => {
+                                    let vk = vk_from_label(&rule.target_value);
+                                    if vk != 0 {
+                                        send_vk_tap(vk);
+                                        handled_by_rule = true;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        if !handled_by_rule && profile.mute_button_discord {
+                            dispatch_couch_action("discord_mute_toggle");
+                        }
+                    }
+
                     // Execute game remapping, macros, touchpad mouse & gyro aim ONLY when HUD is not blocking
                     let air_mouse = is_air_mouse_active();
                     if !hud_visible && !air_mouse && active_pad.connected {
                         let mut virtual_buttons = active_pad.buttons;
+                        let mut pending_gamepad_or = 0u32;
 
+                        // Pass 1: Clear all mapped source bits and trigger non-gamepad actions.
                         for rule in &profile.mappings {
                             if let Some(src_bit) = map_button_name_to_bit(&rule.source) {
                                 let down = (active_pad.buttons & src_bit) != 0;
@@ -1794,7 +2617,7 @@ where
                                         virtual_buttons &= !src_bit;
                                         if down {
                                             if let Some(dst_bit) = map_button_name_to_bit(&rule.target_value) {
-                                                virtual_buttons |= dst_bit;
+                                                pending_gamepad_or |= dst_bit;
                                             }
                                         }
                                     }
@@ -1851,6 +2674,9 @@ where
                                 }
                             }
                         }
+
+                        // Pass 2: OR all remapped gamepad destination bits so swaps (e.g. south <-> east) never collide.
+                        virtual_buttons |= pending_gamepad_or;
 
                         // Touchpad Mouse (1-finger move + 2-finger scroll)
                         if profile.touchpad.mode == TouchpadMode::TouchMouse && active_pad.touch_active {
@@ -2002,19 +2828,46 @@ where
                     active_pad.rumble_left = out_l;
                     active_pad.rumble_right = out_r;
 
-                    // Periodically update Sony HID lightbar + rumble output report (at ~20Hz or whenever rumbling)
+                    // Keep the DualSense profile lightbar applied even while CouchCord's HUD is hidden.
+                    // DS4 passthrough retains native-game ownership unless CouchCord otherwise owns the pad.
+                    let discord_muted = get_discord_self_muted();
+                    let mute_led_changed = last_synced_mute_led != Some(discord_muted);
+                    let sync_profile_leds = active_pad.kind == "dualsense"
+                        || out_l > 0
+                        || out_r > 0
+                        || hud_visible
+                        || profile.output_mode != OutputMode::Passthrough;
                     if active_pad.connected
+                        && sync_profile_leds
                         && (active_pad.kind == "dualsense" || active_pad.kind == "ds4")
-                        && (out_l > 0 || out_r > 0 || now_ms.saturating_sub(last_output_report_ms) >= 90)
+                        && (mute_led_changed
+                            || out_l > 0
+                            || out_r > 0
+                            || now_ms.saturating_sub(last_output_report_ms) >= 90)
                     {
                         last_output_report_ms = now_ms;
+                        last_synced_mute_led = Some(discord_muted);
+                        last_mute_led_sync_ms = now_ms;
                         let rgb = controller_profile::effective_lightbar_rgb(
                             &profile.lightbar,
                             active_pad.battery_percent,
                             active_pad.charging,
                             now_ms,
                         );
-                        sony.send_output(out_l, out_r, rgb, profile.lightbar.player_leds);
+                        sony.send_output(
+                            out_l,
+                            out_r,
+                            rgb,
+                            profile.lightbar.player_leds,
+                            Some(discord_muted),
+                        );
+                    } else if active_pad.connected
+                        && active_pad.kind == "dualsense"
+                        && (mute_led_changed || now_ms.saturating_sub(last_mute_led_sync_ms) >= 500)
+                    {
+                        last_synced_mute_led = Some(discord_muted);
+                        last_mute_led_sync_ms = now_ms;
+                        sony.send_mute_led_only(discord_muted);
                     }
 
                     {
@@ -2025,26 +2878,1056 @@ where
                         *guard = Some(active_pad.clone());
                     }
 
-                    if !air_mouse {
-                        if let Some(ev) = chords.update(active_pad.buttons, now_ms) {
-                            on_chord(ev);
+                    if let Some(ev) = chords.update(active_pad.buttons, now_ms) {
+                        if air_mouse && ev != GlobalChordEvent::ToggleAirMouse {
+                            // Ignore other chords while Air Mouse is active; PS + Circle toggles Air Mouse off.
+                        } else {
+                            let chord_source = match ev {
+                                GlobalChordEvent::ToggleHud => "ps_north",
+                                GlobalChordEvent::ToggleOsk => "ps_west",
+                                GlobalChordEvent::ToggleRadial => "ps_south",
+                                GlobalChordEvent::ToggleCaptureStudio => "ps_share",
+                                GlobalChordEvent::QuickClip => "share",
+                                GlobalChordEvent::ToggleDrawer => "ps_options",
+                                GlobalChordEvent::ToggleAirMouse => "ps_east",
+                            };
+                            let mut handled_by_rule = false;
+                            if let Some(rule) = profile
+                                .mappings
+                                .iter()
+                                .find(|r| r.source.eq_ignore_ascii_case(chord_source))
+                            {
+                                match rule.target_kind {
+                                    MappingTargetKind::Unbound => {
+                                        handled_by_rule = true;
+                                    }
+                                    MappingTargetKind::Macro => {
+                                        if let Some(mid) = rule.macro_id.as_deref() {
+                                            if let Some(mac) = profile.macros.iter().find(|m| m.id == mid) {
+                                                run_macro_steps_async(mac.steps.clone());
+                                                handled_by_rule = true;
+                                            }
+                                        }
+                                    }
+                                    MappingTargetKind::KeyboardKey => {
+                                        let vk = vk_from_label(&rule.target_value);
+                                        if vk != 0 {
+                                            send_vk_tap(vk);
+                                            handled_by_rule = true;
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            if !handled_by_rule {
+                                on_chord(ev);
+                            }
                         }
                     }
 
                     let stream_on = STREAM_TELEMETRY_ACTIVE.load(Ordering::Relaxed);
-                    let interval_ms = if stream_on {
+                    let interval_ms = if hud_visible {
+                        16
+                    } else if stream_on {
                         40
-                    } else if hud_visible {
-                        120
                     } else {
                         0
                     };
-                    if interval_ms > 0 && now_ms.saturating_sub(last_telemetry_ms) >= interval_ms {
+                    let buttons_changed = active_pad.buttons != last_emitted_buttons;
+                    if interval_ms > 0
+                        && (buttons_changed || now_ms.saturating_sub(last_telemetry_ms) >= interval_ms)
+                    {
                         last_telemetry_ms = now_ms;
+                        last_emitted_buttons = active_pad.buttons;
                         on_telemetry(&active_pad);
                     }
 
                     let sleep_ms = if want_virtual || stream_on || hud_visible || air_mouse {
+                        4
+                    } else {
+                        30
+                    };
+                    std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
+                }
+            });
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (on_chord, on_telemetry, is_hud_or_oobe_visible);
+    }
+}
+
+#[cfg(target_os = "windows")]
+struct SonyHidHub {
+    // Boxed so pending overlapped HID reads keep a stable OVERLAPPED address
+    // even when more controllers are hot-plugged into the Vec.
+    devices: Vec<Box<win_input::CachedSonyHid>>,
+    last_scan_ms: u64,
+    has_scanned: bool,
+}
+
+#[cfg(target_os = "windows")]
+impl SonyHidHub {
+    fn new() -> Self {
+        Self {
+            devices: Vec::new(),
+            last_scan_ms: 0,
+            has_scanned: false,
+        }
+    }
+
+    fn looks_like_ds4_path(path: &str) -> bool {
+        let lower = path.to_ascii_lowercase();
+        lower.contains("vid_054c") && (lower.contains("pid_05c4") || lower.contains("pid_09cc"))
+    }
+
+    fn rescan(&mut self, now_ms: u64, virtual_ds4_active: bool) {
+        if now_ms.saturating_sub(self.last_scan_ms) < 1200 {
+            return;
+        }
+        self.last_scan_ms = now_ms;
+        let paths = win_input::enumerate_hid_interface_paths();
+        self.devices
+            .retain(|d| !d.is_closed() && paths.iter().any(|p| p == d.path_key()));
+        for path in paths {
+            if self.devices.iter().any(|d| d.path_key() == path) {
+                continue;
+            }
+            // ViGEm virtual controllers (our own DS4 or another tool's) expose HID paths under
+            // the ViGEmBus emulator. Skip them structurally so a virtual pad can never shadow
+            // or replace the physical controller.
+            if win_input::is_vigem_virtual_hid_path(&path) {
+                continue;
+            }
+            // Extra guard for any virtual DS4 path that appears after a virtual target is active.
+            if self.has_scanned && virtual_ds4_active && Self::looks_like_ds4_path(&path) {
+                continue;
+            }
+            let mut dev = Box::new(win_input::CachedSonyHid::new());
+            if dev.try_open_path(&path) {
+                // Prime the first report so hot-plugged pads appear immediately.
+                let _ = dev.poll(now_ms);
+                self.devices.push(dev);
+            }
+        }
+        self.has_scanned = true;
+    }
+
+    fn prune(&mut self) {
+        self.devices.retain(|d| !d.is_closed());
+    }
+}
+
+#[cfg(target_os = "windows")]
+struct PadRuntime {
+    display_slot: u32,
+    serial_no: u32,
+    vigem: drivers::VigemSession,
+    chords: ChordTracker,
+    mute_edge: MuteButtonEdge,
+    prev_mapped_buttons: u32,
+    active_vk_holds: std::collections::HashSet<u16>,
+    toggle_macros: std::collections::HashMap<String, bool>,
+    macro_repeat_ms: std::collections::HashMap<String, u64>,
+    prev_touch_active: bool,
+    prev_touch_x: f32,
+    prev_touch_y: f32,
+    touch_tap_start_ms: u64,
+    touch_tap_travel: f32,
+    touch_accum_x: f32,
+    touch_accum_y: f32,
+    gyro_accum_x: f32,
+    gyro_accum_y: f32,
+    last_output_report_ms: u64,
+    last_synced_mute_led: Option<bool>,
+    last_mute_led_sync_ms: u64,
+    latest_rumble: (u8, u8),
+}
+
+#[cfg(target_os = "windows")]
+impl PadRuntime {
+    fn new(display_slot: u32, serial_no: u32) -> Self {
+        Self {
+            display_slot,
+            serial_no,
+            vigem: drivers::VigemSession::new_with_serial(serial_no),
+            chords: ChordTracker::new(),
+            mute_edge: MuteButtonEdge::default(),
+            prev_mapped_buttons: 0,
+            active_vk_holds: std::collections::HashSet::new(),
+            toggle_macros: std::collections::HashMap::new(),
+            macro_repeat_ms: std::collections::HashMap::new(),
+            prev_touch_active: false,
+            prev_touch_x: 0.0,
+            prev_touch_y: 0.0,
+            touch_tap_start_ms: 0,
+            touch_tap_travel: 0.0,
+            touch_accum_x: 0.0,
+            touch_accum_y: 0.0,
+            gyro_accum_x: 0.0,
+            gyro_accum_y: 0.0,
+            last_output_report_ms: 0,
+            last_synced_mute_led: None,
+            last_mute_led_sync_ms: 0,
+            latest_rumble: (0, 0),
+        }
+    }
+
+    fn release_inputs(&mut self) {
+        for vk in self.active_vk_holds.drain() {
+            win_input::send_vk_key(vk, true);
+        }
+        self.prev_mapped_buttons = 0;
+        self.prev_touch_active = false;
+        self.macro_repeat_ms.clear();
+    }
+
+    fn shutdown(&mut self) {
+        self.release_inputs();
+        self.vigem.unplug();
+    }
+}
+
+/// Starts the zero-setup native controller daemon with multi-controller support:
+/// - Polls every Sony DualSense/DualShock 4 HID gamepad and all 4 XInput slots at once
+/// - Assigns each physical pad its own profile, chords, mapping state and virtual ViGEm target
+/// - Streams the most-active pad to the HUD as primary telemetry while exposing all pads via
+///   `get_all_native_controller_states`.
+pub fn start_controller_daemon<C, T, S>(on_chord: C, on_telemetry: T, is_hud_or_oobe_visible: S)
+where
+    C: Fn(GlobalChordEvent) + Send + 'static,
+    T: Fn(&NativeControllerState) + Send + 'static,
+    S: Fn() -> bool + Send + 'static,
+{
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::thread::Builder::new()
+            .name("couchcord-controller-daemon".to_string())
+            .spawn(move || {
+                let mut hub = SonyHidHub::new();
+                let mut runtimes: std::collections::HashMap<String, PadRuntime> =
+                    std::collections::HashMap::new();
+                let mut last_telemetry_ms = 0u64;
+                let mut last_emitted_buttons = 0u32;
+                let mut last_primary_key = String::new();
+                let mut last_fg_scan_ms = 0u64;
+                let mut cached_fg_exe: Option<String> = None;
+                let mut last_cloak_ids: Vec<String> = Vec::new();
+                // Tracks physical XInput slots so our own ViGEm virtual Xbox 360 pads
+                // (which also appear as XInput devices) are never read back as input.
+                let mut allowed_xinput_slots: std::collections::HashSet<u32> =
+                    std::collections::HashSet::new();
+
+                loop {
+                    let now_ms = now_epoch_ms();
+                    if now_ms.saturating_sub(last_fg_scan_ms) >= 350 {
+                        last_fg_scan_ms = now_ms;
+                        cached_fg_exe = win_input::foreground_exe_name();
+                        controller_profile::set_last_foreground_exe(cached_fg_exe.clone());
+                    }
+
+                    let virtual_x360_now = runtimes
+                        .values()
+                        .any(|r| r.vigem.active_kind() == Some(OutputMode::VirtualX360));
+                    let virtual_ds4_now = runtimes
+                        .values()
+                        .any(|r| r.vigem.active_kind() == Some(OutputMode::VirtualDs4));
+                    win_input::set_virtual_x360_active(virtual_x360_now);
+                    if virtual_x360_now {
+                        let present = win_input::connected_xinput_slots();
+                        allowed_xinput_slots.retain(|slot| present.contains(slot));
+                    } else {
+                        for slot in win_input::connected_xinput_slots() {
+                            allowed_xinput_slots.insert(slot);
+                        }
+                    }
+                    let mut physical_xinput_mask = 0u32;
+                    for slot in &allowed_xinput_slots {
+                        if *slot < 32 {
+                            physical_xinput_mask |= 1 << *slot;
+                        }
+                    }
+                    PHYSICAL_XINPUT_SLOT_MASK.store(physical_xinput_mask, Ordering::Relaxed);
+                    hub.rescan(now_ms, virtual_ds4_now);
+                    let hud_visible = is_hud_or_oobe_visible();
+                    let air_mouse_now = is_air_mouse_active();
+                    let discord_muted = get_discord_self_muted();
+
+                    // Shared rumble test pulse (applied to every connected pad).
+                    let mut test_pulse = (0u8, 0u8);
+                    {
+                        let mut pulse_g = match TEST_RUMBLE_REQUEST.lock() {
+                            Ok(g) => g,
+                            Err(p) => p.into_inner(),
+                        };
+                        if let Some((pl, pr, until)) = *pulse_g {
+                            if now_ms < until {
+                                test_pulse = (pl, pr);
+                            } else {
+                                *pulse_g = None;
+                            }
+                        }
+                    }
+
+                    // Gather all physical pads for this cycle.
+                    let x_pads = win_input::poll_xinput_slots_filtered(
+                        now_ms,
+                        Some(&allowed_xinput_slots),
+                    );
+                    let sony_len = hub.devices.len();
+                    let mut entries: Vec<(String, NativeControllerState, Option<usize>)> =
+                        Vec::new();
+                    for mut pad in x_pads {
+                        let slot = pad.slot;
+                        if let Some(instance) = win_input::xinput_slot_instance_ids(slot)
+                            .into_iter()
+                            .next()
+                        {
+                            pad.device_key = format!("hid:{}", instance.to_ascii_lowercase());
+                        } else {
+                            pad.device_key = format!("xinput:{slot}");
+                        }
+                        entries.push((format!("xinput:{slot}"), pad, None));
+                    }
+                    let mut open_sony_keys: std::collections::HashSet<String> =
+                        std::collections::HashSet::new();
+                    for idx in 0..sony_len {
+                        let key = hub.devices[idx].path_key().to_string();
+                        if hub.devices[idx].is_closed() {
+                            continue;
+                        }
+                        open_sony_keys.insert(key.clone());
+                        if let Some(mut st) = hub.devices[idx].poll(now_ms) {
+                            st.device_key = controller_profile::hid_path_to_instance_id(&key)
+                                .map(|instance| format!("hid:{}", instance.to_ascii_lowercase()))
+                                .unwrap_or_else(|| key.clone());
+                            entries.push((key, st, Some(idx)));
+                        }
+                    }
+
+                    // Drop runtimes for controllers that were unplugged.
+                    let live_keys: std::collections::HashSet<String> = entries
+                        .iter()
+                        .map(|(k, _, _)| k.clone())
+                        .chain(open_sony_keys.iter().cloned())
+                        .collect();
+                    runtimes.retain(|key, rt| {
+                        if live_keys.contains(key) {
+                            true
+                        } else {
+                            rt.shutdown();
+                            false
+                        }
+                    });
+
+                    let mut pads_for_states: Vec<NativeControllerState> = Vec::new();
+                    let mut cloak_wants: std::collections::HashMap<String, bool> =
+                        std::collections::HashMap::new();
+                    let mut xinput_cloak_ids: Vec<String> = Vec::new();
+                    let mut primary: Option<(u32, String, NativeControllerState, OutputMode)> = None;
+                    let mut any_virtual = false;
+
+                    for (key, mut active_pad, sony_dev_idx) in entries {
+                        if !runtimes.contains_key(&key) {
+                            let used_slots: Vec<u32> =
+                                runtimes.values().map(|r| r.display_slot).collect();
+                            let mut slot = 0u32;
+                            while used_slots.contains(&slot) {
+                                slot += 1;
+                            }
+                            let used_serials: std::collections::HashSet<u32> =
+                                runtimes.values().map(|r| r.serial_no).collect();
+                            let mut serial = 1u32;
+                            while used_serials.contains(&serial) {
+                                serial += 1;
+                            }
+                            runtimes.insert(key.clone(), PadRuntime::new(slot, serial));
+                        }
+                        let rt = match runtimes.get_mut(&key) {
+                            Some(r) => r,
+                            None => continue,
+                        };
+
+                        let (profile, auto_matched) =
+                            controller_profile::resolve_profile_for_foreground_exe(
+                                cached_fg_exe.as_deref(),
+                                Some(active_pad.kind.as_str()),
+                                Some(active_pad.device_key.as_str()),
+                            );
+
+                        // Shape sticks & triggers using pure-Rust DSP
+                        let (slx, sly) = controller_profile::shape_stick_pair(
+                            active_pad.lx,
+                            active_pad.ly,
+                            &profile.left_stick,
+                        );
+                        let (srx, sry) = controller_profile::shape_stick_pair(
+                            active_pad.rx,
+                            active_pad.ry,
+                            &profile.right_stick,
+                        );
+                        let sl2 = controller_profile::shape_trigger(active_pad.l2, &profile.l2);
+                        let sr2 = controller_profile::shape_trigger(active_pad.r2, &profile.r2);
+
+                        active_pad.slot = rt.display_slot;
+                        active_pad.shaped_lx = slx;
+                        active_pad.shaped_ly = sly;
+                        active_pad.shaped_rx = srx;
+                        active_pad.shaped_ry = sry;
+                        active_pad.active_profile_id = profile.id.clone();
+                        active_pad.active_profile_name = profile.name.clone();
+                        active_pad.active_output_mode = profile.output_mode;
+                        active_pad.auto_switched_exe =
+                            if auto_matched { cached_fg_exe.clone() } else { None };
+
+                        // DualSense hardware mute button works even while HUD is visible.
+                        if rt.mute_edge.update(active_pad.connected, active_pad.buttons, now_ms) {
+                            let mut handled_by_rule = false;
+                            if let Some(rule) = profile
+                                .mappings
+                                .iter()
+                                .find(|r| r.source.eq_ignore_ascii_case("mute"))
+                            {
+                                match rule.target_kind {
+                                    MappingTargetKind::Unbound => {
+                                        handled_by_rule = true;
+                                    }
+                                    MappingTargetKind::Macro => {
+                                        if let Some(mid) = rule.macro_id.as_deref() {
+                                            if let Some(mac) =
+                                                profile.macros.iter().find(|m| m.id == mid)
+                                            {
+                                                run_macro_steps_async(mac.steps.clone());
+                                                handled_by_rule = true;
+                                            }
+                                        }
+                                    }
+                                    MappingTargetKind::KeyboardKey => {
+                                        let vk = vk_from_label(&rule.target_value);
+                                        if vk != 0 {
+                                            send_vk_tap(vk);
+                                            handled_by_rule = true;
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            if !handled_by_rule && profile.mute_button_discord {
+                                dispatch_couch_action("discord_mute_toggle");
+                            }
+                        }
+
+                        // Manage per-pad virtual ViGEm target lifecycle.
+                        let want_virtual = profile.output_mode != OutputMode::Passthrough
+                            && active_pad.connected;
+                        if want_virtual {
+                            if rt.vigem.ensure_connected(profile.output_mode).is_ok() {
+                                any_virtual = true;
+                            }
+                        } else if rt.vigem.active_kind().is_some() {
+                            rt.vigem.unplug();
+                        }
+
+                        // Execute game remapping, macros, touchpad mouse & gyro aim ONLY when HUD is not blocking
+                        if !hud_visible && !air_mouse_now && active_pad.connected {
+                            let mut virtual_buttons = active_pad.buttons;
+                            // Synthesize touchpad zone bits (left/right half) for zone_buttons mode.
+                            let mut source_buttons = active_pad.buttons;
+                            if profile.touchpad.mode == TouchpadMode::ZoneButtons
+                                && active_pad.touch_active
+                            {
+                                source_buttons |= if active_pad.touch_x < 0.5 {
+                                    BTN_TOUCH_LEFT
+                                } else {
+                                    BTN_TOUCH_RIGHT
+                                };
+                            }
+                            let mut pending_gamepad_or = 0u32;
+
+                            // Pass 1: Clear all mapped source bits and trigger non-gamepad actions.
+                            for rule in &profile.mappings {
+                                // Share and the DualSense mic button are handled once by the
+                                // dedicated chord / edge detectors so they never double-fire.
+                                if rule.source.eq_ignore_ascii_case("share")
+                                    || rule.source.eq_ignore_ascii_case("mute")
+                                {
+                                    continue;
+                                }
+                                if let Some(src_bit) = map_button_name_to_bit(&rule.source) {
+                                    let down = (source_buttons & src_bit) != 0;
+                                    let was_down = (rt.prev_mapped_buttons & src_bit) != 0;
+
+                                    match rule.target_kind {
+                                        MappingTargetKind::Unbound => {
+                                            virtual_buttons &= !src_bit;
+                                        }
+                                        MappingTargetKind::GamepadButton => {
+                                            virtual_buttons &= !src_bit;
+                                            if down {
+                                                if let Some(dst_bit) =
+                                                    map_button_name_to_bit(&rule.target_value)
+                                                {
+                                                    pending_gamepad_or |= dst_bit;
+                                                }
+                                            }
+                                        }
+                                        MappingTargetKind::KeyboardKey => {
+                                            virtual_buttons &= !src_bit;
+                                            let vk = vk_from_label(&rule.target_value);
+                                            if down && !was_down && vk != 0 {
+                                                win_input::send_vk_key(vk, false);
+                                                rt.active_vk_holds.insert(vk);
+                                            } else if !down && was_down && vk != 0 {
+                                                win_input::send_vk_key(vk, true);
+                                                rt.active_vk_holds.remove(&vk);
+                                            }
+                                        }
+                                        MappingTargetKind::MouseButton => {
+                                            virtual_buttons &= !src_bit;
+                                            let is_right = rule
+                                                .target_value
+                                                .to_ascii_lowercase()
+                                                .contains("right");
+                                            if down && !was_down {
+                                                win_input::send_mouse_input(
+                                                    if is_right {
+                                                        win_input::mouse_right_down()
+                                                    } else {
+                                                        win_input::mouse_left_down()
+                                                    },
+                                                    0,
+                                                    0,
+                                                    0,
+                                                );
+                                            } else if !down && was_down {
+                                                win_input::send_mouse_input(
+                                                    if is_right {
+                                                        win_input::mouse_right_up()
+                                                    } else {
+                                                        win_input::mouse_left_up()
+                                                    },
+                                                    0,
+                                                    0,
+                                                    0,
+                                                );
+                                            }
+                                        }
+                                        MappingTargetKind::Macro => {
+                                            virtual_buttons &= !src_bit;
+                                            if let Some(mid) = rule.macro_id.as_deref() {
+                                                if let Some(mac) =
+                                                    profile.macros.iter().find(|m| m.id == mid)
+                                                {
+                                                    let fire = match mac.mode {
+                                                        MacroTriggerMode::Toggle => {
+                                                            if down && !was_down {
+                                                                let st = rt
+                                                                    .toggle_macros
+                                                                    .entry(mac.id.clone())
+                                                                    .or_insert(false);
+                                                                *st = !*st;
+                                                                *st
+                                                            } else {
+                                                                false
+                                                            }
+                                                        }
+                                                        MacroTriggerMode::WhileHeld => {
+                                                            if down {
+                                                                let last = rt
+                                                                    .macro_repeat_ms
+                                                                    .get(&mac.id)
+                                                                    .copied()
+                                                                    .unwrap_or(0);
+                                                                if !was_down
+                                                                    || now_ms.saturating_sub(last)
+                                                                        >= 160
+                                                                {
+                                                                    rt.macro_repeat_ms
+                                                                        .insert(mac.id.clone(), now_ms);
+                                                                    true
+                                                                } else {
+                                                                    false
+                                                                }
+                                                            } else {
+                                                                rt.macro_repeat_ms.remove(&mac.id);
+                                                                false
+                                                            }
+                                                        }
+                                                        MacroTriggerMode::OnPress => {
+                                                            down && !was_down
+                                                        }
+                                                    };
+                                                    if fire {
+                                                        run_macro_steps_async(mac.steps.clone());
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Pass 2: OR all remapped gamepad destination bits so swaps never collide.
+                            virtual_buttons |= pending_gamepad_or;
+
+                            // Touchpad Mouse (1-finger move + 2-finger scroll + tap-to-click)
+                            if profile.touchpad.mode == TouchpadMode::TouchMouse
+                                && active_pad.touch_active
+                            {
+                                if !rt.prev_touch_active {
+                                    rt.touch_tap_start_ms = now_ms;
+                                    rt.touch_tap_travel = 0.0;
+                                } else {
+                                    let dx_norm = active_pad.touch_x - rt.prev_touch_x;
+                                    let dy_norm = active_pad.touch_y - rt.prev_touch_y;
+                                    rt.touch_tap_travel += dx_norm.abs() + dy_norm.abs();
+                                    if active_pad.touch_count >= 2
+                                        && profile.touchpad.two_finger_scroll
+                                    {
+                                        let dir = if profile.touchpad.invert_scroll {
+                                            -1.0
+                                        } else {
+                                            1.0
+                                        };
+                                        let wheel = (dy_norm * -420.0 * dir).round() as i32;
+                                        if wheel != 0 {
+                                            win_input::send_mouse_input(
+                                                win_input::mouse_wheel(),
+                                                0,
+                                                0,
+                                                wheel as u32,
+                                            );
+                                        }
+                                    } else {
+                                        let scale =
+                                            960.0 * profile.touchpad.sensitivity.clamp(0.4, 3.0);
+                                        rt.touch_accum_x += dx_norm * scale;
+                                        rt.touch_accum_y += dy_norm * (scale * 0.6);
+                                        let mx = rt.touch_accum_x.trunc() as i32;
+                                        let my = rt.touch_accum_y.trunc() as i32;
+                                        rt.touch_accum_x -= mx as f32;
+                                        rt.touch_accum_y -= my as f32;
+                                        if mx != 0 || my != 0 {
+                                            win_input::send_mouse_input(
+                                                win_input::mouse_move(),
+                                                mx,
+                                                my,
+                                                0,
+                                            );
+                                        }
+                                    }
+                                }
+                                rt.prev_touch_active = true;
+                                rt.prev_touch_x = active_pad.touch_x;
+                                rt.prev_touch_y = active_pad.touch_y;
+                            } else {
+                                if rt.prev_touch_active
+                                    && profile.touchpad.mode == TouchpadMode::TouchMouse
+                                    && profile.touchpad.tap_to_click
+                                    && now_ms.saturating_sub(rt.touch_tap_start_ms) <= 280
+                                    && rt.touch_tap_travel < 0.04
+                                {
+                                    win_input::send_mouse_input(
+                                        win_input::mouse_left_down(),
+                                        0,
+                                        0,
+                                        0,
+                                    );
+                                    std::thread::sleep(std::time::Duration::from_millis(16));
+                                    win_input::send_mouse_input(
+                                        win_input::mouse_left_up(),
+                                        0,
+                                        0,
+                                        0,
+                                    );
+                                }
+                                rt.prev_touch_active = false;
+                                rt.touch_tap_travel = 0.0;
+                            }
+
+                            // Gyro Aim inside games (AlwaysOn / HoldL2 / HoldR1)
+                            let gyro_armed = match profile.gyro.trigger {
+                                GyroAimTrigger::AlwaysOn => true,
+                                GyroAimTrigger::HoldL2 => {
+                                    sl2 > 0.35 || (active_pad.buttons & BTN_L2) != 0
+                                }
+                                GyroAimTrigger::HoldR1 => (active_pad.buttons & BTN_R1) != 0,
+                                GyroAimTrigger::AirMouseOnly => false,
+                            };
+                            if gyro_armed && active_pad.has_gyro {
+                                let mut g_cfg = get_gyro_config();
+                                g_cfg.sensitivity = profile.gyro.sensitivity;
+                                g_cfg.invert_y = profile.gyro.invert_y;
+                                let mut temp_pad = active_pad.clone();
+                                temp_pad.rx = 0.0;
+                                temp_pad.ry = 0.0;
+                                let (dx, dy) = compute_gyro_and_stick_cursor_delta(
+                                    &temp_pad,
+                                    &g_cfg,
+                                    &mut rt.gyro_accum_x,
+                                    &mut rt.gyro_accum_y,
+                                );
+                                if dx != 0 || dy != 0 {
+                                    win_input::send_mouse_input(
+                                        win_input::mouse_move(),
+                                        dx,
+                                        dy,
+                                        0,
+                                    );
+                                }
+                            }
+
+                            rt.prev_mapped_buttons = source_buttons;
+
+                            // Stream Virtual Xbox 360 or Virtual DS4 output report
+                            match profile.output_mode {
+                                OutputMode::VirtualX360 => {
+                                    let report = drivers::XusbReport {
+                                        buttons: to_xusb_buttons(virtual_buttons),
+                                        left_trigger: (sl2 * 255.0).round().clamp(0.0, 255.0)
+                                            as u8,
+                                        right_trigger: (sr2 * 255.0).round().clamp(0.0, 255.0)
+                                            as u8,
+                                        thumb_lx: float_to_i16(slx),
+                                        thumb_ly: float_to_i16(-sly),
+                                        thumb_rx: float_to_i16(srx),
+                                        thumb_ry: float_to_i16(-sry),
+                                    };
+                                    let _ = rt.vigem.submit_x360(report);
+                                    if let Some((l, r)) = rt.vigem.poll_xusb_feedback() {
+                                        rt.latest_rumble = (l, r);
+                                    }
+                                }
+                                OutputMode::VirtualDs4 => {
+                                    let (btns, special) = to_ds4_buttons(virtual_buttons);
+                                    let report = drivers::Ds4Report {
+                                        thumb_lx: float_to_u8_axis(slx),
+                                        thumb_ly: float_to_u8_axis(sly),
+                                        thumb_rx: float_to_u8_axis(srx),
+                                        thumb_ry: float_to_u8_axis(sry),
+                                        buttons: btns,
+                                        special,
+                                        trigger_l: (sl2 * 255.0).round().clamp(0.0, 255.0) as u8,
+                                        trigger_r: (sr2 * 255.0).round().clamp(0.0, 255.0) as u8,
+                                    };
+                                    let _ = rt.vigem.submit_ds4(report);
+                                }
+                                OutputMode::Passthrough => {
+                                    rt.latest_rumble = (0, 0);
+                                }
+                            }
+                        } else {
+                            // HUD Isolation Gate: release held virtual keys and neutralize the pad.
+                            rt.release_inputs();
+                            match rt.vigem.active_kind() {
+                                Some(OutputMode::VirtualX360) => {
+                                    let _ = rt.vigem.submit_x360(drivers::XusbReport {
+                                        buttons: 0,
+                                        left_trigger: 0,
+                                        right_trigger: 0,
+                                        thumb_lx: 0,
+                                        thumb_ly: 0,
+                                        thumb_rx: 0,
+                                        thumb_ry: 0,
+                                    });
+                                }
+                                Some(OutputMode::VirtualDs4) => {
+                                    let _ = rt.vigem.submit_ds4(drivers::Ds4Report {
+                                        thumb_lx: 128,
+                                        thumb_ly: 128,
+                                        thumb_rx: 128,
+                                        thumb_ry: 128,
+                                        buttons: 8,
+                                        special: 0,
+                                        trigger_l: 0,
+                                        trigger_r: 0,
+                                    });
+                                }
+                                _ => {}
+                            }
+                        }
+
+                        // Compute rumble motors (ViGEm feedback scaled by profile OR Test pulse)
+                        let mut out_l = ((rt.latest_rumble.0 as u16
+                            * profile.rumble_left_pct as u16)
+                            / 100) as u8;
+                        let mut out_r = ((rt.latest_rumble.1 as u16
+                            * profile.rumble_right_pct as u16)
+                            / 100) as u8;
+                        out_l = out_l.max(test_pulse.0);
+                        out_r = out_r.max(test_pulse.1);
+                        active_pad.rumble_left = out_l;
+                        active_pad.rumble_right = out_r;
+
+                        // Keep the profile lightbar + mic LED applied even while HUD is hidden.
+                        let mute_led_changed = rt.last_synced_mute_led != Some(discord_muted);
+                        let sync_profile_leds = active_pad.kind == "dualsense"
+                            || out_l > 0
+                            || out_r > 0
+                            || hud_visible
+                            || profile.output_mode != OutputMode::Passthrough;
+                        if active_pad.connected
+                            && sync_profile_leds
+                            && (active_pad.kind == "dualsense" || active_pad.kind == "ds4")
+                        {
+                            if mute_led_changed
+                                || out_l > 0
+                                || out_r > 0
+                                || now_ms.saturating_sub(rt.last_output_report_ms) >= 90
+                            {
+                                rt.last_output_report_ms = now_ms;
+                                rt.last_synced_mute_led = Some(discord_muted);
+                                rt.last_mute_led_sync_ms = now_ms;
+                                let rgb = controller_profile::effective_lightbar_rgb(
+                                    &profile.lightbar,
+                                    active_pad.battery_percent,
+                                    active_pad.charging,
+                                    now_ms,
+                                );
+                                if let Some(dev_idx) = sony_dev_idx {
+                                    if let Some(dev) = hub.devices.get_mut(dev_idx) {
+                                        dev.send_output(
+                                            out_l,
+                                            out_r,
+                                            rgb,
+                                            profile.lightbar.player_leds,
+                                            Some(discord_muted),
+                                        );
+                                    }
+                                }
+                            } else if active_pad.kind == "dualsense"
+                                && (mute_led_changed
+                                    || now_ms.saturating_sub(rt.last_mute_led_sync_ms) >= 500)
+                            {
+                                rt.last_synced_mute_led = Some(discord_muted);
+                                rt.last_mute_led_sync_ms = now_ms;
+                                if let Some(dev_idx) = sony_dev_idx {
+                                    if let Some(dev) = hub.devices.get_mut(dev_idx) {
+                                        dev.send_mute_led_only(discord_muted);
+                                    }
+                                }
+                            }
+                        }
+
+                        // Record HidHide cloaking wish for this controller.
+                        let want_cloak = active_pad.connected
+                            && ((profile.output_mode != OutputMode::Passthrough
+                                && profile.hide_physical_pad)
+                                || hud_visible
+                                || air_mouse_now);
+                        cloak_wants.insert(key.clone(), want_cloak);
+                        if want_cloak {
+                            if let Some(slot_str) = key.strip_prefix("xinput:") {
+                                if let Ok(slot) = slot_str.parse::<u32>() {
+                                    xinput_cloak_ids
+                                        .extend(win_input::xinput_slot_instance_ids(slot));
+                                }
+                            }
+                        }
+
+                        if rt.vigem.active_kind().is_some() {
+                            any_virtual = true;
+                        }
+
+                        // Global chords (PS/Guide combinations)
+                        if let Some(ev) = rt.chords.update(active_pad.buttons, now_ms) {
+                            if air_mouse_now && ev != GlobalChordEvent::ToggleAirMouse {
+                                // Ignore other chords while Air Mouse is active.
+                            } else {
+                                let chord_source = match ev {
+                                    GlobalChordEvent::ToggleHud => "ps_north",
+                                    GlobalChordEvent::ToggleOsk => "ps_west",
+                                    GlobalChordEvent::ToggleRadial => "ps_south",
+                                    GlobalChordEvent::ToggleCaptureStudio => "ps_share",
+                                    GlobalChordEvent::QuickClip => "share",
+                                    GlobalChordEvent::ToggleDrawer => "ps_options",
+                                    GlobalChordEvent::ToggleAirMouse => "ps_east",
+                                };
+                                let mut handled_by_rule = false;
+                                if let Some(rule) = profile
+                                    .mappings
+                                    .iter()
+                                    .find(|r| r.source.eq_ignore_ascii_case(chord_source))
+                                {
+                                    match rule.target_kind {
+                                        MappingTargetKind::Unbound => {
+                                            handled_by_rule = true;
+                                        }
+                                        MappingTargetKind::Macro => {
+                                            if let Some(mid) = rule.macro_id.as_deref() {
+                                                if let Some(mac) =
+                                                    profile.macros.iter().find(|m| m.id == mid)
+                                                {
+                                                    run_macro_steps_async(mac.steps.clone());
+                                                    handled_by_rule = true;
+                                                }
+                                            }
+                                        }
+                                        MappingTargetKind::KeyboardKey => {
+                                            let vk = vk_from_label(&rule.target_value);
+                                            if vk != 0 {
+                                                send_vk_tap(vk);
+                                                handled_by_rule = true;
+                                            }
+                                        }
+                                        MappingTargetKind::MouseButton => {
+                                            let is_right = rule
+                                                .target_value
+                                                .to_ascii_lowercase()
+                                                .contains("right");
+                                            win_input::send_mouse_input(
+                                                if is_right {
+                                                    win_input::mouse_right_down()
+                                                } else {
+                                                    win_input::mouse_left_down()
+                                                },
+                                                0,
+                                                0,
+                                                0,
+                                            );
+                                            std::thread::sleep(std::time::Duration::from_millis(16));
+                                            win_input::send_mouse_input(
+                                                if is_right {
+                                                    win_input::mouse_right_up()
+                                                } else {
+                                                    win_input::mouse_left_up()
+                                                },
+                                                0,
+                                                0,
+                                                0,
+                                            );
+                                            handled_by_rule = true;
+                                        }
+                                        MappingTargetKind::GamepadButton => {
+                                            handled_by_rule = true;
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                if !handled_by_rule {
+                                    on_chord(ev);
+                                }
+                            }
+                        }
+
+                        // Track most-active pad as primary (ties keep last primary for stability).
+                        let mut score = pad_activity_score(&active_pad);
+                        if key == last_primary_key {
+                            score = score.saturating_add(2);
+                        }
+                        if primary
+                            .as_ref()
+                            .map(|(best_score, _, _, _)| score > *best_score)
+                            .unwrap_or(true)
+                        {
+                            primary = Some((
+                                score,
+                                key.clone(),
+                                active_pad.clone(),
+                                profile.output_mode,
+                            ));
+                        }
+
+                        pads_for_states.push(active_pad);
+                    }
+
+                    hub.prune();
+
+                    // Apply HidHide cloaking for all Sony pads that need it.
+                    let mut cloak_ids: Vec<String> = hub
+                        .devices
+                        .iter()
+                        .filter(|d| cloak_wants.get(d.path_key()).copied().unwrap_or(false))
+                        .filter_map(|d| d.instance_id().map(|s| s.to_string()))
+                        .collect();
+                    cloak_ids.extend(xinput_cloak_ids);
+                    cloak_ids.sort();
+                    cloak_ids.dedup();
+                    if cloak_ids != last_cloak_ids {
+                        // Remove any previously cloaked devices that are no longer in the list first.
+                        if !last_cloak_ids.is_empty() {
+                            let _ = drivers::hidhide_apply_cloaking(false, &last_cloak_ids);
+                        }
+                        if cloak_ids.is_empty() {
+                            CLOAKED_DEVICE_COUNT.store(0, Ordering::Relaxed);
+                        } else {
+                            match drivers::hidhide_apply_cloaking(true, &cloak_ids) {
+                                Ok(count) => {
+                                    CLOAKED_DEVICE_COUNT.store(count, Ordering::Relaxed);
+                                }
+                                Err(_) => {
+                                    CLOAKED_DEVICE_COUNT.store(0, Ordering::Relaxed);
+                                }
+                            }
+                        }
+                        last_cloak_ids = cloak_ids;
+                    }
+
+                    VIRTUAL_TARGET_CONNECTED.store(any_virtual, Ordering::Relaxed);
+
+                    let (primary_pad, primary_mode) = match primary {
+                        Some((_, key, pad, mode)) => {
+                            last_primary_key = key;
+                            (pad, Some(mode))
+                        }
+                        None => {
+                            last_primary_key.clear();
+                            (
+                                NativeControllerState {
+                                    connected: false,
+                                    kind: "none".to_string(),
+                                    transport: "none".to_string(),
+                                    air_mouse_active: air_mouse_now,
+                                    ..Default::default()
+                                },
+                                None,
+                            )
+                        }
+                    };
+                    let mode_for_status = primary_mode.unwrap_or_else(|| {
+                        controller_profile::resolve_profile_for_foreground_exe(
+                            cached_fg_exe.as_deref(),
+                            None,
+                            None,
+                        )
+                        .0
+                        .output_mode
+                    });
+                    {
+                        let mut m = match ACTIVE_OUTPUT_MODE.lock() {
+                            Ok(g) => g,
+                            Err(p) => p.into_inner(),
+                        };
+                        *m = mode_for_status;
+                    }
+
+                    {
+                        let mut guard = match LAST_PAD_STATE.lock() {
+                            Ok(g) => g,
+                            Err(p) => p.into_inner(),
+                        };
+                        *guard = Some(primary_pad.clone());
+                    }
+                    set_all_native_controller_states(pads_for_states);
+
+                    let stream_on = STREAM_TELEMETRY_ACTIVE.load(Ordering::Relaxed);
+                    let interval_ms = if hud_visible {
+                        16
+                    } else if stream_on {
+                        40
+                    } else {
+                        0
+                    };
+                    let buttons_changed = primary_pad.buttons != last_emitted_buttons;
+                    if interval_ms > 0
+                        && (buttons_changed || now_ms.saturating_sub(last_telemetry_ms) >= interval_ms)
+                    {
+                        last_telemetry_ms = now_ms;
+                        last_emitted_buttons = primary_pad.buttons;
+                        on_telemetry(&primary_pad);
+                    }
+
+                    let sleep_ms = if any_virtual || stream_on || hud_visible || air_mouse_now {
                         4
                     } else {
                         30
@@ -2102,6 +3985,62 @@ mod tests {
             tracker.update(BTN_GUIDE | BTN_L1 | BTN_R1, 6020),
             Some(GlobalChordEvent::ToggleAirMouse)
         );
+        assert_eq!(tracker.update(0, 6050), None);
+
+        // Share alone -> QuickClip on release
+        assert_eq!(tracker.update(BTN_SHARE, 7000), None);
+        assert_eq!(tracker.update(0, 7060), Some(GlobalChordEvent::QuickClip));
+
+        // Share pressed slightly before Guide -> ToggleCaptureStudio, never QuickClip
+        assert_eq!(tracker.update(BTN_SHARE, 8000), None);
+        assert_eq!(
+            tracker.update(BTN_SHARE | BTN_GUIDE, 8016),
+            Some(GlobalChordEvent::ToggleCaptureStudio)
+        );
+        assert_eq!(tracker.update(BTN_GUIDE, 8050), None);
+        assert_eq!(tracker.update(0, 8080), None);
+    }
+
+    #[test]
+    fn chord_tracker_fires_ps_triangle_when_triangle_precedes_ps_and_with_l2_held() {
+        let mut tracker = ChordTracker::new();
+        // Triangle held 1 tick before PS -> must still fire ToggleHud when PS presses
+        assert_eq!(tracker.update(BTN_NORTH, 100), None);
+        assert_eq!(
+            tracker.update(BTN_NORTH | BTN_GUIDE, 116),
+            Some(GlobalChordEvent::ToggleHud)
+        );
+        assert_eq!(tracker.update(0, 150), None);
+
+        // L2 held simultaneously with PS then Triangle -> must still fire ToggleHud,
+        // and Guide long-press alone must NOT fire while L2 is held.
+        assert_eq!(tracker.update(BTN_L2 | BTN_GUIDE, 1000), None);
+        assert_eq!(tracker.update(BTN_L2 | BTN_GUIDE, 1650), None);
+        assert_eq!(
+            tracker.update(BTN_L2 | BTN_GUIDE | BTN_NORTH, 1680),
+            Some(GlobalChordEvent::ToggleHud)
+        );
+    }
+
+    #[test]
+    fn guide_then_share_opens_studio_and_never_quick_clips_on_release() {
+        let mut tracker = ChordTracker::new();
+        assert_eq!(tracker.update(BTN_GUIDE, 10_000), None);
+        assert_eq!(
+            tracker.update(BTN_GUIDE | BTN_SHARE, 10_016),
+            Some(GlobalChordEvent::ToggleCaptureStudio)
+        );
+        assert_eq!(tracker.update(BTN_SHARE, 10_040), None);
+        assert_eq!(tracker.update(0, 10_080), None);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn macro_application_target_requires_a_bare_or_absolute_executable() {
+        assert_eq!(validate_macro_application_target("notepad.exe"), Ok("notepad.exe"));
+        assert!(validate_macro_application_target("notepad.exe && calc.exe").is_err());
+        assert!(validate_macro_application_target(r"relative\\folder\\app.exe").is_err());
+        assert!(validate_macro_application_target(r"C:\\Apps\\missing.exe").is_err());
     }
 
     #[test]
@@ -2170,5 +4109,64 @@ mod tests {
         let (dx, dy) = compute_gyro_and_stick_cursor_delta(&ds, &cfg, &mut ax, &mut ay);
         assert!(dx > 10);
         assert_eq!(dy, 0);
+    }
+
+    #[test]
+    fn mute_button_edge_fires_once_while_held_even_when_hud_visible() {
+        let mut edge = super::MuteButtonEdge::default();
+        // First press at t=1000 fires once
+        assert!(edge.update(true, BTN_MUTE, 1000));
+        // Held continuously at t=1016, t=1100, t=1500 must NOT re-fire
+        assert!(!edge.update(true, BTN_MUTE, 1016));
+        assert!(!edge.update(true, BTN_MUTE, 1100));
+        assert!(!edge.update(true, BTN_MUTE, 1500));
+        // Release at t=1520
+        assert!(!edge.update(true, 0, 1520));
+        // Re-press too soon (within 250ms of last fire? No, 1550-1000=550 >= 250) fires again
+        assert!(edge.update(true, BTN_MUTE, 1550));
+        // Release and rapid re-press within 250ms debounce window does NOT fire
+        assert!(!edge.update(true, 0, 1600));
+        assert!(!edge.update(true, BTN_MUTE, 1700));
+        // Disconnected pad never fires and resets edge
+        assert!(!edge.update(false, BTN_MUTE, 2500));
+        assert!(edge.update(true, BTN_MUTE, 2600));
+    }
+
+    #[test]
+    fn multi_controller_registry_sorts_by_slot_and_refreshes_air_mouse() {
+        let mut first = parse_xinput_raw_state(0, 0, 0, 0, 0, 0, 0, "Xbox Wireless Controller");
+        first.slot = 2;
+        let mut second = parse_xinput_raw_state(0, 0, 0, 0, 0, 0, 0, "Xbox Controller");
+        second.slot = 0;
+        set_all_native_controller_states(vec![first, second]);
+        let states = get_all_native_controller_states();
+        assert_eq!(states.len(), 2);
+        assert_eq!(states[0].slot, 0);
+        assert_eq!(states[1].slot, 2);
+        assert_eq!(states[0].kind, "xinput");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn parses_dualsense_mute_button_bit() {
+        let mut usb = [0u8; 64];
+        usb[0] = 0x01;
+        usb[10] = 0x04;
+        let parsed = parse_dualsense_input_report(&usb, false, "DualSense").expect("valid USB");
+        assert_ne!(parsed.buttons & BTN_MUTE, 0);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn hub_filter_recognizes_virtual_ds4_hid_paths() {
+        assert!(SonyHidHub::looks_like_ds4_path(
+            r"\\?\hid#vid_054c&pid_05c4&ig_00#7&1a2b3c4d&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}"
+        ));
+        assert!(SonyHidHub::looks_like_ds4_path(
+            r"\\?\hid#vid_054c&pid_09cc&ig_00#7&1a2b3c4d&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}"
+        ));
+        assert!(!SonyHidHub::looks_like_ds4_path(
+            r"\\?\hid#vid_054c&pid_0ce6&ig_00#7&1a2b3c4d&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}"
+        ));
     }
 }

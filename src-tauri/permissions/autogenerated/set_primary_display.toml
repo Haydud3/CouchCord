@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-primary-display"
+description = "Enables the set_primary_display command without any pre-configured scope."
+commands.allow = ["set_primary_display"]
+
+[[permission]]
+identifier = "deny-set-primary-display"
+description = "Denies the set_primary_display command without any pre-configured scope."
+commands.deny = ["set_primary_display"]

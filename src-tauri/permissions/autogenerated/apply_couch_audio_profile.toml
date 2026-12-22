@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-apply-couch-audio-profile"
+description = "Enables the apply_couch_audio_profile command without any pre-configured scope."
+commands.allow = ["apply_couch_audio_profile"]
+
+[[permission]]
+identifier = "deny-apply-couch-audio-profile"
+description = "Denies the apply_couch_audio_profile command without any pre-configured scope."
+commands.deny = ["apply_couch_audio_profile"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-test-virtual-driver"
+description = "Enables the test_virtual_driver command without any pre-configured scope."
+commands.allow = ["test_virtual_driver"]
+
+[[permission]]
+identifier = "deny-test-virtual-driver"
+description = "Denies the test_virtual_driver command without any pre-configured scope."
+commands.deny = ["test_virtual_driver"]

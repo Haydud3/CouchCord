@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-native-controller-states"
+description = "Enables the get_native_controller_states command without any pre-configured scope."
+commands.allow = ["get_native_controller_states"]
+
+[[permission]]
+identifier = "deny-get-native-controller-states"
+description = "Denies the get_native_controller_states command without any pre-configured scope."
+commands.deny = ["get_native_controller_states"]

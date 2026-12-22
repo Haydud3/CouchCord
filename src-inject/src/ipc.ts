@@ -1,9 +1,15 @@
 import type {
+  ActionResult,
   AppSettings,
+  CaptureItem,
+  CaptureSettings,
   ControllerBatteryInfo,
   ControllerStudioStore,
+  CouchAudioProfile,
+  CouchAudioSettings,
   CouchCordState,
   DirectoryListing,
+  DisplayDeviceInfo,
   DisplaySummary,
   DriverStatus,
   Ds4ImportResult,
@@ -12,7 +18,10 @@ import type {
   GyroConfig,
   HudMode,
   NativeControllerState,
+  OutputMode,
   PipTelemetryPayload,
+  PowerPlan,
+  ReplayStatus,
   SpotifySnapshot,
   SystemSnapshot,
   UninstallPlanSummary
@@ -25,10 +34,18 @@ interface TauriInternals {
 declare global {
   interface Window {
     __TAURI_INTERNALS__?: TauriInternals;
-    __TAURI__?: { core?: TauriInternals };
+    __TAURI__?: {
+      core?: TauriInternals & {
+        convertFileSrc?: (filePath: string, protocol?: string) => string;
+      };
+    };
     __COUCHCORD_SYNC__?: (snapshot: CouchCordState) => void;
     __COUCHCORD_OPEN_OSK__?: () => void;
+    __COUCHCORD_OPEN_OVERLAY__?: (kind: string, standalone?: boolean) => void;
+    __COUCHCORD_TOGGLE_STANDALONE_OVERLAY__?: (kind: string) => void;
     __COUCHCORD_TOGGLE_MUTE__?: () => void;
+    __COUCHCORD_TOGGLE_DEAFEN__?: () => void;
+    __COUCHCORD_TOGGLE_CLASSIC__?: () => void;
     __COUCHCORD_SPOTIFY_SYNC__?: (snapshot: SpotifySnapshot) => void;
     __COUCHCORD_BATTERY_SYNC__?: (controllers: ControllerBatteryInfo[]) => void;
     __COUCHCORD_PIP_TELEMETRY__?: (perf: PipTelemetryPayload) => void;
@@ -71,6 +88,10 @@ export const ipc = {
     return invokeTauri<CouchCordState>('set_voice_state', { inVoice });
   },
 
+  setDiscordMuteState(muted: boolean): Promise<void> {
+    return invokeTauri<void>('set_discord_mute_state', { muted }).then(() => undefined);
+  },
+
   overlayPaintReady(generation: number): Promise<void> {
     return invokeTauri<void>('overlay_paint_ready', { generation }).then(() => undefined);
   },
@@ -85,6 +106,10 @@ export const ipc = {
 
   toggleMaximize(): Promise<CouchCordState | null> {
     return invokeTauri<CouchCordState>('toggle_hud_maximize');
+  },
+
+  startWindowDrag(): Promise<void> {
+    return invokeTauri<void>('start_window_drag').then(() => undefined);
   },
 
   quitApp(): Promise<void> {
@@ -136,6 +161,25 @@ export const ipc = {
   },
   setDisplayMode(width: number, height: number, refreshHz: number): Promise<DisplaySummary | null> {
     return invokeTauri<DisplaySummary>('set_display_mode', { width, height, refreshHz });
+  },
+  getDisplayDevices(): Promise<DisplayDeviceInfo[] | null> {
+    return invokeTauri<DisplayDeviceInfo[]>('get_display_devices');
+  },
+  setPrimaryDisplay(deviceName: string): Promise<DisplaySummary | null> {
+    return invokeTauri<DisplaySummary>('set_primary_display', { deviceName });
+  },
+  setDisplayModeFor(
+    deviceName: string,
+    width: number,
+    height: number,
+    refreshHz: number
+  ): Promise<DisplaySummary | null> {
+    return invokeTauri<DisplaySummary>('set_display_mode_for', {
+      deviceName,
+      width,
+      height,
+      refreshHz
+    });
   },
   confirmDisplayMode(): Promise<void> {
     return invokeTauri<void>('confirm_display_mode').then(() => undefined);
@@ -285,8 +329,8 @@ export const ipc = {
     return invokeTauri<Record<string, string>>('get_game_covers', { ids });
   },
 
-  launchGame(launchUri: string): Promise<string | null> {
-    return invokeTauri<string>('launch_game', { launchUri });
+  launchGame(launchUri: string, gameId?: string | null): Promise<string | null> {
+    return invokeTauri<string>('launch_game', { launchUri, gameId: gameId ?? null });
   },
 
   browseGameDirectory(path?: string | null): Promise<DirectoryListing | null> {
@@ -326,6 +370,14 @@ export const ipc = {
 
   getNativeControllerState(): Promise<NativeControllerState | null> {
     return invokeTauri<NativeControllerState>('get_native_controller_state');
+  },
+
+  getNativeControllerStates(): Promise<NativeControllerState[] | null> {
+    return invokeTauri<NativeControllerState[]>('get_native_controller_states');
+  },
+
+  dispatchCouchAction(action: string): Promise<void | null> {
+    return invokeTauri<void>('dispatch_couch_action', { action });
   },
 
   setControllerStreamActive(active: boolean): Promise<void> {
@@ -375,6 +427,10 @@ export const ipc = {
     return invokeTauri<string>('install_virtual_drivers', { target });
   },
 
+  testVirtualDriver(mode: OutputMode): Promise<string | null> {
+    return invokeTauri<string>('test_virtual_driver', { mode });
+  },
+
   testControllerRumble(left: number, right: number): Promise<void> {
     return invokeTauri<void>('test_controller_rumble', { left, right }).then(() => undefined);
   },
@@ -395,5 +451,148 @@ export const ipc = {
 
   executeCompleteUninstall(removeDrivers: boolean): Promise<string | null> {
     return invokeTauri<string>('execute_complete_uninstall', { removeDrivers });
+  },
+
+  takeScreenshot(): Promise<CaptureItem | string | null> {
+    return invokeTauri<CaptureItem | string>('take_screenshot');
+  },
+
+  convertCaptureFileSrc(path: string): string | null {
+    const convertFileSrc = window.__TAURI__?.core?.convertFileSrc;
+    return convertFileSrc ? convertFileSrc(path) : null;
+  },
+
+  listCaptures(): Promise<CaptureItem[] | null> {
+    return invokeTauri<CaptureItem[]>('list_captures');
+  },
+
+  deleteCapture(path: string): Promise<boolean> {
+    return invokeTauri<unknown>('delete_capture', { path }).then((res) => res !== null || !lastIpcError);
+  },
+
+  trimCapture(path: string, startSec: number, endSec: number): Promise<CaptureItem | string | null> {
+    return invokeTauri<CaptureItem | string>('trim_capture', { path, startSec, endSec });
+  },
+
+  getReplayStatus(): Promise<ReplayStatus | null> {
+    return invokeTauri<ReplayStatus>('get_replay_status');
+  },
+
+  startReplayBuffer(seconds: number): Promise<ReplayStatus | null> {
+    return invokeTauri<ReplayStatus>('start_replay_buffer', { seconds });
+  },
+
+  stopReplayBuffer(): Promise<ReplayStatus | null> {
+    return invokeTauri<ReplayStatus>('stop_replay_buffer');
+  },
+
+  saveReplayNow(seconds: number): Promise<CaptureItem | string | null> {
+    return invokeTauri<CaptureItem | string>('save_replay_now', { seconds });
+  },
+
+  getPowerPlan(): Promise<PowerPlan | null> {
+    return invokeTauri<PowerPlan>('get_power_plan');
+  },
+
+  setPowerPlan(plan: PowerPlan): Promise<PowerPlan | null> {
+    return invokeTauri<PowerPlan>('set_power_plan', { plan });
+  },
+
+  suspendGameProcess(pid: number): Promise<boolean | null> {
+    return invokeTauri<boolean>('suspend_game_process', { pid });
+  },
+
+  resumeGameProcess(pid: number): Promise<boolean | null> {
+    return invokeTauri<boolean>('resume_game_process', { pid });
+  },
+
+  getSuspendedPids(): Promise<number[] | null> {
+    return invokeTauri<number[]>('get_suspended_pids');
+  },
+
+  getCouchAudioSettings(): Promise<CouchAudioSettings | null> {
+    return invokeTauri<CouchAudioSettings>('get_couch_audio_settings');
+  },
+
+  saveCouchAudioSettings(settings: CouchAudioSettings): Promise<CouchAudioSettings | null> {
+    return invokeTauri<CouchAudioSettings>('save_couch_audio_settings', { settings });
+  },
+
+  applyCouchAudioProfile(profile: CouchAudioProfile): Promise<CouchAudioSettings | null> {
+    return invokeTauri<CouchAudioSettings>('apply_couch_audio_profile', { profile });
+  },
+
+  wakeTvCec(): Promise<{ ok: boolean; message: string } | null> {
+    return invokeTauri<{ ok: boolean; message: string }>('wake_tv_cec');
+  },
+
+  exportBugReport(): Promise<{ path: string; sizeBytes: number } | null> {
+    return invokeTauri<{ path: string; sizeBytes: number }>('export_bug_report');
+  },
+
+  getCaptureSettings(): Promise<CaptureSettings | null> {
+    return invokeTauri<CaptureSettings>('get_capture_settings');
+  },
+
+  saveCaptureSettings(settings: CaptureSettings): Promise<CaptureSettings | null> {
+    return invokeTauri<CaptureSettings>('save_capture_settings', { settings });
+  },
+
+  getCaptureStreamUrl(path: string): Promise<string | null> {
+    return invokeTauri<string>('get_capture_stream_url', { path });
+  },
+
+  async readCaptureBytes(path: string): Promise<ArrayBuffer | null> {
+    const internals = window.__TAURI_INTERNALS__;
+    if (!internals?.invoke) return null;
+    try {
+      const buf = await internals.invoke<ArrayBuffer>('read_capture_bytes', { path });
+      return buf || null;
+    } catch (err) {
+      lastIpcError = err instanceof Error ? err.message : String(err);
+      return null;
+    }
+  },
+
+  async getCaptureBlobUrl(path: string, kind: 'clip' | 'screenshot'): Promise<string | null> {
+    const internals = window.__TAURI_INTERNALS__;
+    if (!internals?.invoke) return null;
+    try {
+      const buf = await internals.invoke<ArrayBuffer>('read_capture_bytes', { path });
+      if (!buf) return null;
+      const ext = path.split('.').pop()?.toLowerCase() || '';
+      const mime =
+        kind === 'clip'
+          ? ext === 'webm'
+            ? 'video/webm'
+            : 'video/mp4'
+          : ext === 'jpg' || ext === 'jpeg'
+            ? 'image/jpeg'
+            : ext === 'webp'
+              ? 'image/webp'
+              : 'image/png';
+      return URL.createObjectURL(new Blob([buf], { type: mime }));
+    } catch (err) {
+      lastIpcError = err instanceof Error ? err.message : String(err);
+      return null;
+    }
+  },
+
+  openExternalUrl(url: string): Promise<ActionResult | null> {
+    return invokeTauri<ActionResult>('open_external_url', { url });
+  },
+
+  exportBackupBundle(passphrase: string, destPath?: string | null): Promise<ActionResult | null> {
+    return invokeTauri<ActionResult>('export_backup_bundle', {
+      passphrase,
+      destPath: destPath ?? null
+    });
+  },
+
+  importBackupBundle(passphrase: string, srcPath?: string | null): Promise<ActionResult | null> {
+    return invokeTauri<ActionResult>('import_backup_bundle', {
+      passphrase,
+      srcPath: srcPath ?? null
+    });
   }
 };

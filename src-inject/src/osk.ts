@@ -48,6 +48,7 @@ export class ControllerOsk {
   private onFocusReset: ((key?: string | null) => void) | null = null;
   private onSubmitTextCb: ((text: string) => void) | null = null;
   private customLabel: string | null = null;
+  private required = false;
   private closeTimer: number | null = null;
 
   constructor(bridge: DiscordDomBridge) {
@@ -89,6 +90,7 @@ export class ControllerOsk {
       onSubmitText?: (text: string) => void;
       targetLabel?: string;
       initialText?: string;
+      required?: boolean;
     }
   ): void {
     this.standalone = false;
@@ -100,6 +102,7 @@ export class ControllerOsk {
     this.onFocusReset = opts?.onFocusReset ?? null;
     this.onSubmitTextCb = opts?.onSubmitText ?? null;
     this.customLabel = opts?.targetLabel ?? null;
+    this.required = Boolean(opts?.required);
     this.revealRoot();
   }
 
@@ -113,6 +116,7 @@ export class ControllerOsk {
     this.onFocusReset = opts?.onFocusReset ?? null;
     this.onSubmitTextCb = null;
     this.customLabel = null;
+    this.required = false;
     this.revealRoot();
   }
 
@@ -124,6 +128,7 @@ export class ControllerOsk {
     if (!this.openState) return;
     this.openState = false;
     this.standalone = false;
+    this.required = false;
     this.root.classList.remove('is-open');
     if (this.closeTimer !== null) {
       window.clearTimeout(this.closeTimer);
@@ -193,6 +198,15 @@ export class ControllerOsk {
   submit(pressEnter = true): void {
     const text = this.buffer;
     if (!text.trim()) {
+      if (this.required) {
+        sfx.nav();
+        const previewEl = this.root.querySelector<HTMLElement>('.cc-osk-preview-text');
+        if (previewEl) {
+          previewEl.textContent = 'Required — type something with Cross (✕)';
+          previewEl.classList.remove('is-placeholder');
+        }
+        return;
+      }
       this.close();
       return;
     }

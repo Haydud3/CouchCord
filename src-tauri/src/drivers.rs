@@ -68,15 +68,23 @@ pub fn build_dualsense_output_report(
     rgb: [u8; 3],
     player_leds: u8,
     bt_seq: u8,
+    mute_led: Option<bool>,
 ) -> Vec<u8> {
+    let mute_flag = if mute_led.is_some() { 0x01 } else { 0x00 };
+    let mute_mode = match mute_led {
+        Some(true) => 0x01,
+        Some(false) => 0x00,
+        None => 0x00,
+    };
     if is_bt {
         let mut buf = vec![0u8; 78];
         buf[0] = 0x31;
         buf[1] = 0x02 | ((bt_seq & 0x0f) << 4);
         buf[2] = 0x03; // Enable rumble emulation + motor flags
-        buf[3] = 0x04 | 0x01; // Enable player LEDs + lightbar color
+        buf[3] = 0x04 | mute_flag | if player_leds != 0 { 0x10 } else { 0x00 };
         buf[4] = rumble_right;
         buf[5] = rumble_left;
+        buf[10] = mute_mode;
         // Player LEDs & brightness
         buf[45] = player_leds & 0x3f;
         // Lightbar RGB
@@ -94,13 +102,41 @@ pub fn build_dualsense_output_report(
         let mut buf = vec![0u8; 48];
         buf[0] = 0x02;
         buf[1] = 0x03;
-        buf[2] = 0x04 | 0x01;
+        buf[2] = 0x04 | mute_flag | if player_leds != 0 { 0x10 } else { 0x00 };
         buf[3] = rumble_right;
         buf[4] = rumble_left;
+        buf[9] = mute_mode;
         buf[44] = player_leds & 0x3f;
         buf[45] = rgb[0];
         buf[46] = rgb[1];
         buf[47] = rgb[2];
+        buf
+    }
+}
+
+/// Builds a DualSense output report that ONLY updates the microphone mute LED,
+/// leaving rumble, lightbar RGB, and player LEDs untouched for passthrough games.
+pub fn build_dualsense_mute_led_report(is_bt: bool, bt_seq: u8, muted: bool) -> Vec<u8> {
+    let mute_mode = if muted { 0x01 } else { 0x00 };
+    if is_bt {
+        let mut buf = vec![0u8; 78];
+        buf[0] = 0x31;
+        buf[1] = 0x02 | ((bt_seq & 0x0f) << 4);
+        buf[2] = 0x00;
+        buf[3] = 0x01; // valid_flag1 bit 0: mic mute LED
+        buf[10] = mute_mode;
+        let mut with_seed = Vec::with_capacity(75);
+        with_seed.push(0xA2);
+        with_seed.extend_from_slice(&buf[0..74]);
+        let crc = crc32_ieee(&with_seed);
+        buf[74..78].copy_from_slice(&crc.to_le_bytes());
+        buf
+    } else {
+        let mut buf = vec![0u8; 48];
+        buf[0] = 0x02;
+        buf[1] = 0x00;
+        buf[2] = 0x01; // valid_flag1 bit 0: mic mute LED
+        buf[9] = mute_mode;
         buf
     }
 }
@@ -227,12 +263,12 @@ mod win_drivers {
     use windows_sys::Win32::System::IO::{DeviceIoControl, GetOverlappedResult, OVERLAPPED};
     use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
-    // ViGEmBus device interface GUID: {96E42B22-F5FE-4A08-B3F3-1792B67C39D9}
+    // ViGEmBus device interface GUID: {96E42B22-F5E9-42F8-B043-ED0F932F014F}
     const VIGEM_BUS_GUID: GUID = GUID {
         data1: 0x96E4_2B22,
-        data2: 0xF5FE,
-        data3: 0x4A08,
-        data4: [0xB3, 0xF3, 0x17, 0x92, 0xB6, 0x7C, 0x39, 0xD9],
+        data2: 0xF5E9,
+        data3: 0x42F8,
+        data4: [0xB0, 0x43, 0xED, 0x0F, 0x93, 0x2F, 0x01, 0x4F],
     };
 
     const VIGEM_COMMON_VERSION: u32 = 0x0001;
@@ -243,9 +279,9 @@ mod win_drivers {
     const IOCTL_VIGEM_UNPLUG_TARGET: u32 = 0x002A_A008;
     const IOCTL_VIGEM_CHECK_VERSION: u32 = 0x002A_A00C;
     const IOCTL_VIGEM_WAIT_DEVICE_READY: u32 = 0x002A_A010;
-    const IOCTL_XUSB_REQUEST_NOTIFICATION: u32 = 0x002A_A808;
-    const IOCTL_XUSB_SUBMIT_REPORT: u32 = 0x002A_A80C;
-    const IOCTL_DS4_SUBMIT_REPORT: u32 = 0x002A_A810;
+    const IOCTL_XUSB_REQUEST_NOTIFICATION: u32 = 0x002A_A804;
+    const IOCTL_XUSB_SUBMIT_REPORT: u32 = 0x002A_A808;
+    const IOCTL_DS4_SUBMIT_REPORT: u32 = 0x002A_A80C;
 
     const IOCTL_HIDHIDE_GET_WHITELIST: u32 = 0x8001_6000;
     const IOCTL_HIDHIDE_SET_WHITELIST: u32 = 0x8001_6004;
@@ -397,6 +433,20 @@ mod win_drivers {
         }
     }
 
+    pub fn is_vigem_service_running() -> bool {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if let Ok(out) = std::process::Command::new("sc.exe")
+            .args(["query", "ViGEmBus"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            return text.contains("RUNNING");
+        }
+        false
+    }
+
     pub fn is_vigem_installed() -> bool {
         if find_vigem_device_path().is_some() {
             return true;
@@ -405,31 +455,32 @@ mod win_drivers {
             .encode_utf16()
             .chain(std::iter::once(0))
             .collect();
-        // SAFETY: Quick probe of ViGEmBus symbolic link.
+        // SAFETY: Quick probe of ViGEmBus symbolic link (0 access first, then RW).
         unsafe {
-            let h = CreateFileW(
-                link.as_ptr(),
-                GENERIC_READ | GENERIC_WRITE,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                std::ptr::null(),
-                OPEN_EXISTING,
-                FILE_FLAG_OVERLAPPED,
-                std::ptr::null_mut(),
-            );
-            if !h.is_null() && h != INVALID_HANDLE_VALUE {
-                CloseHandle(h);
-                true
-            } else {
-                false
+            for access in [0u32, GENERIC_READ | GENERIC_WRITE] {
+                let h = CreateFileW(
+                    link.as_ptr(),
+                    access,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    std::ptr::null(),
+                    OPEN_EXISTING,
+                    FILE_FLAG_OVERLAPPED,
+                    std::ptr::null_mut(),
+                );
+                if !h.is_null() && h != INVALID_HANDLE_VALUE {
+                    CloseHandle(h);
+                    return true;
+                }
             }
         }
+        false
     }
 
     pub struct VigemSession {
         handle: HANDLE,
         serial_no: u32,
         plugged_kind: Option<OutputMode>,
-        notify_overlapped: Option<(OVERLAPPED, HANDLE, Box<XusbRequestNotification>)>,
+        notify_overlapped: Option<(Box<OVERLAPPED>, HANDLE, Box<XusbRequestNotification>)>,
     }
 
     // SAFETY: Owned exclusively by controller daemon thread.
@@ -437,9 +488,13 @@ mod win_drivers {
 
     impl VigemSession {
         pub fn new() -> Self {
+            Self::new_with_serial(1)
+        }
+
+        pub fn new_with_serial(serial_no: u32) -> Self {
             Self {
                 handle: std::ptr::null_mut(),
-                serial_no: 1,
+                serial_no,
                 plugged_kind: None,
                 notify_overlapped: None,
             }
@@ -573,7 +628,7 @@ mod win_drivers {
                 if evt.is_null() {
                     return;
                 }
-                let mut ov: OVERLAPPED = std::mem::zeroed();
+                let mut ov: Box<OVERLAPPED> = Box::new(unsafe { std::mem::zeroed() });
                 ov.hEvent = evt;
                 let mut pkt = Box::new(XusbRequestNotification {
                     size: std::mem::size_of::<XusbRequestNotification>() as u32,
@@ -593,23 +648,27 @@ mod win_drivers {
                     ptr,
                     size,
                     &mut bytes,
-                    &mut ov,
+                    ov.as_mut(),
                 );
                 self.notify_overlapped = Some((ov, evt, pkt));
             }
         }
 
         pub fn poll_xusb_feedback(&mut self) -> Option<(u8, u8)> {
-            let (ov, evt, pkt) = self.notify_overlapped.as_ref()?;
+            let (ov, evt, pkt) = self.notify_overlapped.as_mut()?;
             // SAFETY: Non-blocking 0ms wait on pending notification event.
             let signaled = unsafe { WaitForSingleObject(*evt, 0) == WAIT_OBJECT_0 };
             if !signaled {
                 return None;
             }
+            let mut bytes = 0u32;
+            // SAFETY: Overlapped buffer is boxed and pinned for the lifetime of the request.
+            let _ = unsafe {
+                GetOverlappedResult(self.handle, ov.as_mut(), &mut bytes, 0)
+            };
             let out = (pkt.large_motor, pkt.small_motor);
-            unsafe { CloseHandle(*evt) };
-            let _ = ov;
-            self.notify_overlapped = None;
+            let (_, evt_owned, _) = self.notify_overlapped.take()?;
+            unsafe { CloseHandle(evt_owned) };
             self.arm_xusb_notification();
             Some(out)
         }
@@ -840,6 +899,22 @@ mod win_drivers {
         }
     }
 
+    /// Ensures this executable can still enumerate blacklisted controllers from a previous
+    /// session (for example after a crash or forced close left HidHide active).
+    pub fn hidhide_ensure_self_whitelisted() {
+        let Some(h) = open_hidhide() else {
+            return;
+        };
+        if let Some(nt) = std::env::current_exe().ok().and_then(|p| to_nt_device_path(&p)) {
+            let mut wl = hidhide_get_list(h, IOCTL_HIDHIDE_GET_WHITELIST);
+            if !wl.iter().any(|w| w.eq_ignore_ascii_case(&nt)) {
+                wl.push(nt);
+                let _ = hidhide_set_list(h, IOCTL_HIDHIDE_SET_WHITELIST, &wl);
+            }
+        }
+        unsafe { CloseHandle(h) };
+    }
+
     pub fn hidhide_clear_all_for_uninstall() {
         let Some(h) = open_hidhide() else {
             return;
@@ -871,8 +946,9 @@ mod win_drivers {
 
 #[cfg(target_os = "windows")]
 pub use win_drivers::{
-    hidhide_apply_cloaking, hidhide_clear_all_for_uninstall, hidhide_get_active,
-    is_hidhide_installed, is_vigem_installed, Ds4Report, VigemSession, XusbReport,
+    hidhide_apply_cloaking, hidhide_clear_all_for_uninstall, hidhide_ensure_self_whitelisted,
+    hidhide_get_active, is_hidhide_installed, is_vigem_installed, Ds4Report, VigemSession,
+    XusbReport,
 };
 
 #[cfg(not(target_os = "windows"))]
@@ -892,6 +968,9 @@ pub fn hidhide_apply_cloaking(_cloak: bool, _device_instances: &[String]) -> Res
     Ok(0)
 }
 #[cfg(not(target_os = "windows"))]
+pub fn hidhide_ensure_self_whitelisted() {}
+
+#[cfg(not(target_os = "windows"))]
 pub fn hidhide_clear_all_for_uninstall() {}
 
 pub fn get_driver_status(
@@ -910,13 +989,24 @@ pub fn get_driver_status(
         virtual_target_connected,
         cloaked_device_count,
         vigem_version_note: if vigem {
-            "ViGEmBus kernel driver active".to_string()
+            "Ready".to_string()
         } else {
-            "Optional — install only for Virtual Xbox 360 / DS4 games".to_string()
+            #[cfg(target_os = "windows")]
+            {
+                if win_drivers::is_vigem_service_running() {
+                    "Service running — reboot PC or re-install ViGEmBus to enumerate device".to_string()
+                } else {
+                    "Optional — install only for Virtual Xbox 360 / DS4 games".to_string()
+                }
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                "Optional — install only for Virtual Xbox 360 / DS4 games".to_string()
+            }
         },
         hidhide_note: if hidhide {
             if hh_active {
-                "Physical Sony pad cloaked while Virtual profile active".to_string()
+                "Physical controller cloaked while Virtual profile active".to_string()
             } else {
                 "HidHide ready (uncloaked in Passthrough)".to_string()
             }
@@ -926,58 +1016,199 @@ pub fn get_driver_status(
     }
 }
 
-/// Installs signed ViGEmBus and HidHide kernel drivers on Windows using winget (official Nefarius packages)
-/// with elevated UAC prompt fallback.
+/// Installs signed ViGEmBus and HidHide kernel drivers on Windows by downloading the
+/// official Nefarius release installers over HTTPS (TLS 1.2) and executing them with
+/// UAC elevation (`-Verb RunAs`).
 pub fn install_virtual_controller_drivers(driver: &str) -> Result<String, String> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let id = match driver {
-            "vigem" => "Nefarius.ViGEmBus",
-            "hidhide" => "Nefarius.HidHide",
-            "both" => {
-                let mut results = Vec::new();
-                if !is_vigem_installed() {
-                    results.push(install_virtual_controller_drivers("vigem")?);
-                }
-                if !is_hidhide_installed() {
-                    results.push(install_virtual_controller_drivers("hidhide")?);
-                }
-                if results.is_empty() {
-                    return Ok("ViGEmBus & HidHide are already installed".to_string());
-                }
-                return Ok(results.join(" • "));
+
+        if driver == "both" {
+            let mut results = Vec::new();
+            if !is_vigem_installed() {
+                results.push(install_virtual_controller_drivers("vigem")?);
             }
+            if !is_hidhide_installed() {
+                results.push(install_virtual_controller_drivers("hidhide")?);
+            }
+            if results.is_empty() {
+                return Ok("ViGEmBus & HidHide are already installed".to_string());
+            }
+            return Ok(results.join(" • "));
+        }
+
+        let (label, exe_name, silent_args, ps_url_resolver) = match driver {
+            "vigem" => (
+                "ViGEmBus",
+                "ViGEmBus_installer.exe",
+                "/qn /norestart",
+                "$url = 'https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe'".to_string(),
+            ),
+            "hidhide" => (
+                "HidHide",
+                "HidHide_installer.exe",
+                "/exenoui /qn /norestart",
+                "$url = 'https://github.com/nefarius/HidHide/releases/download/v1.5.230.0/HidHide_1.5.230_x64.exe'; \
+                 try { \
+                   $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/nefarius/HidHide/releases/latest' -Headers @{ 'User-Agent' = 'CouchCord' } -TimeoutSec 12; \
+                   $asset = $rel.assets | Where-Object { $_.name -match '\\.exe$' } | Select-Object -First 1; \
+                   if ($asset -and $asset.browser_download_url) { $url = $asset.browser_download_url } \
+                 } catch {}"
+                    .to_string(),
+            ),
             _ => return Err("Unknown driver target".to_string()),
         };
 
-        let status = std::process::Command::new("winget.exe")
+        let repair_broken_vigem = if driver == "vigem" && !is_vigem_installed() && win_drivers::is_vigem_service_running() {
+            "$uninst = Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*', 'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -match 'ViGEm' } | Select-Object -First 1; \
+             if ($uninst -and $uninst.PSChildName) { Start-Process 'msiexec.exe' -ArgumentList \"/x $($uninst.PSChildName) /qn /norestart\" -Verb RunAs -Wait | Out-Null }; "
+        } else {
+            ""
+        };
+
+        let ps_script = format!(
+            "$ErrorActionPreference = 'Stop'; \
+             [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; \
+             $dir = Join-Path $env:TEMP 'CouchCordDrivers'; \
+             if (-not (Test-Path $dir)) {{ New-Item -ItemType Directory -Path $dir -Force | Out-Null }}; \
+             $out = Join-Path $dir '{exe_name}'; \
+             {ps_url_resolver}; \
+             Invoke-WebRequest -Uri $url -OutFile $out -UseBasicParsing -Headers @{{ 'User-Agent' = 'CouchCord' }}; \
+             if (-not (Test-Path $out)) {{ throw 'Downloaded installer file is missing' }}; \
+             $len = (Get-Item $out).Length; \
+             if ($len -lt 102400) {{ throw \"Downloaded installer is unexpectedly small ($len bytes)\" }}; \
+             {repair_broken_vigem}\
+             $p = Start-Process -FilePath $out -ArgumentList '{silent_args}' -Verb RunAs -Wait -PassThru; \
+             $code = $p.ExitCode; \
+             if ($code -ne 0 -and $code -ne 3010) {{ \
+               $p2 = Start-Process -FilePath $out -ArgumentList '/passive /norestart' -Verb RunAs -Wait -PassThru; \
+               $code = $p2.ExitCode; \
+             }}; \
+             Write-Output \"EXIT_CODE=$code\""
+        );
+
+        let output = std::process::Command::new("powershell.exe")
             .args([
-                "install",
-                "--id",
-                id,
-                "-e",
-                "--accept-package-agreements",
-                "--accept-source-agreements",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                &ps_script,
             ])
             .creation_flags(CREATE_NO_WINDOW)
-            .status()
-            .map_err(|e| format!("Failed to invoke winget: {e}"))?;
+            .output()
+            .map_err(|e| format!("Failed to invoke PowerShell driver installer: {e}"))?;
 
-        if status.success() {
-            Ok(format!("Installed {id} cleanly"))
-        } else {
-            Err(format!(
-                "winget returned exit code {:?} for {id}. Try running as administrator or install via nefarius.at",
-                status.code()
-            ))
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let exit_code = stdout
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("EXIT_CODE="))
+            .and_then(|s| s.parse::<i32>().ok());
+
+        if !output.status.success() {
+            let detail = stderr.trim();
+            return Err(format!(
+                "Failed to install {label}: {}",
+                if detail.is_empty() {
+                    "UAC prompt was cancelled or download failed"
+                } else {
+                    detail
+                }
+            ));
+        }
+
+        match exit_code {
+            Some(0) => {
+                if driver == "hidhide" && !is_hidhide_installed() {
+                    Ok("Installed HidHide cleanly. Reboot Windows to activate HidHide.".to_string())
+                } else if driver == "vigem" && !is_vigem_installed() {
+                    Err("ViGEmBus installer finished, but the virtual bus device is not enumerated yet. Please reboot Windows and test again.".to_string())
+                } else {
+                    Ok(format!("Installed {label} cleanly"))
+                }
+            }
+            Some(3010) => {
+                if driver == "hidhide" {
+                    Ok("Installed HidHide (reboot required). Reboot Windows to activate HidHide.".to_string())
+                } else {
+                    Ok(format!("Installed {label} cleanly (reboot recommended)"))
+                }
+            }
+            Some(other) => Err(format!(
+                "{label} installer returned exit code {other}. Try running CouchCord as administrator or install manually from nefarius.at"
+            )),
+            None => Err(format!(
+                "{label} installer did not report an exit code. {}",
+                stderr.trim()
+            )),
         }
     }
     #[cfg(not(target_os = "windows"))]
     {
         let _ = driver;
         Err("Driver installation is only supported on Windows".to_string())
+    }
+}
+
+pub fn test_virtual_driver(mode: OutputMode) -> Result<String, String> {
+    #[cfg(target_os = "windows")]
+    {
+        if mode == OutputMode::Passthrough {
+            return Ok("Passthrough mode uses your physical controller directly (no ViGEmBus target needed).".to_string());
+        }
+        static TEST_SERIAL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(2);
+        let serial = 2 + (TEST_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 14);
+        let mut session = VigemSession::new_with_serial(serial);
+        if let Err(err) = session.ensure_connected(mode) {
+            if !win_drivers::is_vigem_installed() && win_drivers::is_vigem_service_running() {
+                return Err("ViGEmBus service is running, but its virtual bus device is not enumerated. Reboot PC or re-run Install Drivers.".to_string());
+            }
+            return Err(err);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        let submit_ok = match mode {
+            OutputMode::VirtualX360 => session.submit_x360(XusbReport {
+                buttons: 0,
+                left_trigger: 0,
+                right_trigger: 0,
+                thumb_lx: 0,
+                thumb_ly: 0,
+                thumb_rx: 0,
+                thumb_ry: 0,
+            }),
+            OutputMode::VirtualDs4 => session.submit_ds4(Ds4Report {
+                thumb_lx: 128,
+                thumb_ly: 128,
+                thumb_rx: 128,
+                thumb_ry: 128,
+                buttons: 8,
+                special: 0,
+                trigger_l: 0,
+                trigger_r: 0,
+            }),
+            OutputMode::Passthrough => true,
+        };
+        session.unplug();
+        if !submit_ok {
+            return Err("ViGEmBus target connected, but report submission failed".to_string());
+        }
+        let label = match mode {
+            OutputMode::VirtualX360 => "Virtual Xbox 360",
+            OutputMode::VirtualDs4 => "Virtual DS4",
+            OutputMode::Passthrough => "Passthrough",
+        };
+        Ok(format!("{label} target plugged in and verified cleanly via ViGEmBus."))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = mode;
+        Err("Virtual driver testing is only supported on Windows".to_string())
     }
 }
 
@@ -1135,7 +1366,7 @@ mod tests {
 
     #[test]
     fn dualsense_bt_output_report_includes_valid_crc32_and_rgb() {
-        let pkt = build_dualsense_output_report(true, 128, 64, [0x63, 0x66, 0xF1], 0x01, 3);
+        let pkt = build_dualsense_output_report(true, 128, 64, [0x63, 0x66, 0xF1], 0x01, 3, None);
         assert_eq!(pkt.len(), 78);
         assert_eq!(pkt[0], 0x31);
         assert_eq!(pkt[4], 64);

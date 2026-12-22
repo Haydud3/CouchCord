@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
@@ -10,6 +10,15 @@ const SPOTIFY_JS: &str = include_str!("../../src-inject/dist/spotify_bridge.js")
 
 static NOW_PLAYING_GEN: AtomicU64 = AtomicU64::new(0);
 static SPOTIFY_IDLE_STATE: Mutex<IdleTimerState> = Mutex::new(IdleTimerState::new());
+static SPOTIFY_LOGIN_OPEN: AtomicBool = AtomicBool::new(false);
+
+pub fn set_spotify_login_open(open: bool) {
+    SPOTIFY_LOGIN_OPEN.store(open, Ordering::SeqCst);
+}
+
+pub fn is_spotify_login_open() -> bool {
+    SPOTIFY_LOGIN_OPEN.load(Ordering::SeqCst)
+}
 
 #[derive(Debug, Default)]
 struct IdleTimerState {
@@ -96,6 +105,14 @@ pub struct SpotifyTrackItem {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
+pub struct SpotifyDeviceItem {
+    pub id: String,
+    pub name: String,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct SpotifySnapshot {
     pub active: bool,
     pub authenticated: bool,
@@ -120,6 +137,8 @@ pub struct SpotifySnapshot {
     pub active_lyric_index: Option<u32>,
     pub active_view: String,
     pub search_query: String,
+    pub devices: Vec<SpotifyDeviceItem>,
+    pub active_device_name: String,
 }
 
 pub fn build_spotify_bootstrap_script() -> String {
@@ -183,6 +202,7 @@ pub fn should_trigger_now_playing_toast(
 
 pub const SPOTIFY_LOGIN_URL: &str =
     "https://accounts.spotify.com/en/login?continue=https%3A%2F%2Fopen.spotify.com%2F";
+pub const SPOTIFY_WEBVIEW_ARGS: &str = "--js-flags=--max-old-space-size=256 --disable-features=Translate,BackForwardCache,MediaRouter,OptimizationHints,SidePanelPinning,msEdgeShoppingAssist,SpareRendererForSitePerProcess,Prerender2,SpeculationRules --disk-cache-size=33554432 --media-cache-size=33554432";
 
 pub fn navigate_spotify_to_login(win: &WebviewWindow) -> Result<(), String> {
     let login_url: tauri::Url = SPOTIFY_LOGIN_URL
@@ -192,6 +212,8 @@ pub fn navigate_spotify_to_login(win: &WebviewWindow) -> Result<(), String> {
     if !current.contains("accounts.spotify.com") {
         win.navigate(login_url)
             .map_err(|e| format!("Failed navigating Spotify to sign-in page: {e}"))?;
+    } else {
+        let _ = win.eval("if (document.body && document.body.innerText.trim().length < 20) { window.location.reload(); }");
     }
     Ok(())
 }
@@ -224,12 +246,172 @@ pub fn ensure_spotify_window(app: &AppHandle, shared_args: &str) -> Result<Webvi
 
     let _ = win.set_focusable(false);
     platform::set_webview_memory_usage_target(&win, true);
+    let win_for_close = win.clone();
+    let app_for_close = app.clone();
+    win.on_window_event(move |event| match event {
+        tauri::WindowEvent::CloseRequested { api, .. } => {
+            if is_spotify_login_open() {
+                api.prevent_close();
+                set_spotify_login_open(false);
+                let _ = win_for_close.hide();
+                let snap = {
+                    let state_ref = app_for_close.state::<Mutex<crate::AppState>>();
+                    let mut g = match state_ref.lock() {
+                        Ok(g) => g,
+                        Err(p) => p.into_inner(),
+                    };
+                    g.spotify_state.needs_login = false;
+                    if !g.spotify_state.authenticated {
+                        g.spotify_state.active = false;
+                    }
+                    g.spotify_state.clone()
+                };
+                sync_spotify_to_main(&app_for_close, &snap);
+                if let Some(main_win) = app_for_close.get_webview_window("main") {
+                    let _ = main_win.set_always_on_top(true);
+                    let _ = main_win.set_focusable(true);
+                    let _ = main_win.show();
+                    let _ = main_win.set_focus();
+                    platform::focus_overlay_window(&main_win);
+                }
+            }
+        }
+        tauri::WindowEvent::Destroyed => {
+            if is_spotify_login_open() {
+                set_spotify_login_open(false);
+                let snap = {
+                    let state_ref = app_for_close.state::<Mutex<crate::AppState>>();
+                    let mut g = match state_ref.lock() {
+                        Ok(g) => g,
+                        Err(p) => p.into_inner(),
+                    };
+                    g.spotify_state.needs_login = false;
+                    if !g.spotify_state.authenticated {
+                        g.spotify_state.active = false;
+                    }
+                    g.spotify_state.clone()
+                };
+                sync_spotify_to_main(&app_for_close, &snap);
+                if let Some(main_win) = app_for_close.get_webview_window("main") {
+                    let _ = main_win.set_always_on_top(true);
+                    let _ = main_win.set_focusable(true);
+                    let _ = main_win.show();
+                    let _ = main_win.set_focus();
+                    platform::focus_overlay_window(&main_win);
+                }
+            }
+        }
+        _ => {}
+    });
     restore_main_focus_after_spotify_spawn(app);
+    Ok(win)
+}
+
+pub fn ensure_spotify_login_window(app: &AppHandle) -> Result<WebviewWindow, String> {
+    if let Some(existing) = app.get_webview_window("spotify") {
+        platform::set_webview_suspended(&existing, false);
+        platform::set_webview_memory_usage_target(&existing, false);
+        let _ = existing.unminimize();
+        let _ = existing.set_always_on_top(false);
+        let _ = existing.set_decorations(true);
+        let _ = existing.set_resizable(true);
+        let _ = existing.set_skip_taskbar(false);
+        let _ = existing.set_focusable(true);
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        platform::focus_overlay_window(&existing);
+        navigate_spotify_to_login(&existing)?;
+        return Ok(existing);
+    }
+
+    let login_url: tauri::Url = SPOTIFY_LOGIN_URL
+        .parse()
+        .map_err(|e| format!("Invalid Spotify login URL: {e}"))?;
+
+    let win = WebviewWindowBuilder::new(app, "spotify", WebviewUrl::External(login_url))
+        .title("CouchCord Spotify — Sign In")
+        .inner_size(1080.0, 760.0)
+        .center()
+        .visible(true)
+        .focused(true)
+        .decorations(true)
+        .resizable(true)
+        .skip_taskbar(false)
+        .always_on_top(false)
+        .additional_browser_args(SPOTIFY_WEBVIEW_ARGS)
+        .initialization_script(build_spotify_bootstrap_script())
+        .build()
+        .map_err(|e| format!("Failed to create Spotify login WebView: {e}"))?;
+
+    platform::set_webview_memory_usage_target(&win, false);
+    let _ = win.show();
+    let _ = win.set_focus();
+    platform::focus_overlay_window(&win);
+    let win_for_close = win.clone();
+    let app_for_close = app.clone();
+    win.on_window_event(move |event| match event {
+        tauri::WindowEvent::CloseRequested { api, .. } => {
+            if is_spotify_login_open() {
+                api.prevent_close();
+                set_spotify_login_open(false);
+                let _ = win_for_close.hide();
+                let snap = {
+                    let state_ref = app_for_close.state::<Mutex<crate::AppState>>();
+                    let mut g = match state_ref.lock() {
+                        Ok(g) => g,
+                        Err(p) => p.into_inner(),
+                    };
+                    g.spotify_state.needs_login = false;
+                    if !g.spotify_state.authenticated {
+                        g.spotify_state.active = false;
+                    }
+                    g.spotify_state.clone()
+                };
+                sync_spotify_to_main(&app_for_close, &snap);
+                if let Some(main_win) = app_for_close.get_webview_window("main") {
+                    let _ = main_win.set_always_on_top(true);
+                    let _ = main_win.set_focusable(true);
+                    let _ = main_win.show();
+                    let _ = main_win.set_focus();
+                    platform::focus_overlay_window(&main_win);
+                }
+            }
+        }
+        tauri::WindowEvent::Destroyed => {
+            if is_spotify_login_open() {
+                set_spotify_login_open(false);
+                let snap = {
+                    let state_ref = app_for_close.state::<Mutex<crate::AppState>>();
+                    let mut g = match state_ref.lock() {
+                        Ok(g) => g,
+                        Err(p) => p.into_inner(),
+                    };
+                    g.spotify_state.needs_login = false;
+                    if !g.spotify_state.authenticated {
+                        g.spotify_state.active = false;
+                    }
+                    g.spotify_state.clone()
+                };
+                sync_spotify_to_main(&app_for_close, &snap);
+                if let Some(main_win) = app_for_close.get_webview_window("main") {
+                    let _ = main_win.set_always_on_top(true);
+                    let _ = main_win.set_focusable(true);
+                    let _ = main_win.show();
+                    let _ = main_win.set_focus();
+                    platform::focus_overlay_window(&main_win);
+                }
+            }
+        }
+        _ => {}
+    });
     Ok(win)
 }
 
 pub fn restore_main_focus_after_spotify_spawn(app: &AppHandle) {
     let refocus_if_hud = |handle: &AppHandle| {
+        if is_spotify_login_open() {
+            return;
+        }
         let state_ref = handle.state::<Mutex<crate::AppState>>();
         let should_refocus = {
             let g = match state_ref.lock() {
@@ -240,7 +422,7 @@ pub fn restore_main_focus_after_spotify_spawn(app: &AppHandle) {
                 && !g.spotify_state.needs_login
                 && matches!(g.mode, crate::HudMode::HudActive | crate::HudMode::OskOnly)
         };
-        if should_refocus {
+        if should_refocus && !is_spotify_login_open() {
             if let Some(sp) = handle.get_webview_window("spotify") {
                 let _ = sp.set_focusable(false);
             }
@@ -271,12 +453,10 @@ pub fn sync_spotify_to_main(app: &AppHandle, snapshot: &SpotifySnapshot) {
     crate::update_spotify_tray(app, snapshot);
     let should_eval_main = app
         .try_state::<Mutex<crate::AppState>>()
-        .map(|state_ref| {
-            let g = match state_ref.lock() {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
-            };
-            should_sync_spotify_to_main_mode(g.mode)
+        .map(|state_ref| match state_ref.try_lock() {
+            Ok(g) => should_sync_spotify_to_main_mode(g.mode),
+            // Never block a cleanup/exit path on AppState contention.
+            Err(_) => true,
         })
         .unwrap_or(true);
     if !should_eval_main {
@@ -292,6 +472,7 @@ pub fn sync_spotify_to_main(app: &AppHandle, snapshot: &SpotifySnapshot) {
 
 pub fn close_spotify_windows(app: &AppHandle, state_lock: &Mutex<crate::AppState>) {
     NOW_PLAYING_GEN.fetch_add(1, Ordering::SeqCst);
+    let was_login_open = SPOTIFY_LOGIN_OPEN.swap(false, Ordering::SeqCst);
     {
         let mut idle = match SPOTIFY_IDLE_STATE.lock() {
             Ok(g) => g,
@@ -308,15 +489,24 @@ pub fn close_spotify_windows(app: &AppHandle, state_lock: &Mutex<crate::AppState
     }
 
     let empty = SpotifySnapshot::default();
-    {
-        let mut g = match state_lock.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        g.spotify_running = false;
-        g.spotify_classic_ui = false;
-        g.spotify_last_toast_track_key.clear();
-        g.spotify_state = empty.clone();
+    let mode_now = match state_lock.try_lock() {
+        Ok(mut g) => {
+            g.spotify_running = false;
+            g.spotify_classic_ui = false;
+            g.spotify_last_toast_track_key.clear();
+            g.spotify_state = empty.clone();
+            Some(g.mode)
+        }
+        Err(_) => None,
+    };
+    if was_login_open {
+        if let Some(main_win) = app.get_webview_window("main") {
+            let _ = main_win.set_always_on_top(true);
+            let _ = main_win.set_focusable(true);
+            if mode_now == Some(crate::HudMode::HudActive) {
+                platform::focus_overlay_window(&main_win);
+            }
+        }
     }
     sync_spotify_to_main(app, &empty);
     std::thread::spawn(|| {
@@ -345,6 +535,16 @@ pub fn dispatch_spotify_command(
 }
 
 pub fn show_now_playing_toast(app: &AppHandle, shared_args: &str, snap: &SpotifySnapshot) {
+    let payload = serde_json::json!({
+        "mode": "spotify",
+        "title": snap.track_title,
+        "artist": snap.artist_name,
+        "coverUrl": snap.cover_url,
+    });
+    show_toast_payload(app, shared_args, payload);
+}
+
+fn show_toast_payload(app: &AppHandle, shared_args: &str, payload: serde_json::Value) {
     let gen = NOW_PLAYING_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let fg_before = platform::capture_foreground_hwnd();
 
@@ -353,7 +553,7 @@ pub fn show_now_playing_toast(app: &AppHandle, shared_args: &str, snap: &Spotify
         existing
     } else {
         match WebviewWindowBuilder::new(app, "nowplaying", WebviewUrl::App("nowplaying.html".into()))
-            .title("CouchCord Now Playing")
+            .title("CouchCord Toast")
             .inner_size(360.0, 92.0)
             .decorations(false)
             .transparent(true)
@@ -393,11 +593,6 @@ pub fn show_now_playing_toast(app: &AppHandle, shared_args: &str, snap: &Spotify
         let _ = np_win.set_position(PhysicalPosition::new(x, y));
     }
 
-    let payload = serde_json::json!({
-        "title": snap.track_title,
-        "artist": snap.artist_name,
-        "coverUrl": snap.cover_url,
-    });
     let show_js = format!("window.__CC_NP_SHOW__ && window.__CC_NP_SHOW__({payload});");
     let _ = np_win.eval(&show_js);
     platform::show_window_no_activate(&np_win, fg_before);
@@ -422,6 +617,31 @@ pub fn show_now_playing_toast(app: &AppHandle, shared_args: &str, snap: &Spotify
             }
         }
     });
+}
+
+/// Shows a non-activating top-right CouchCord HUD popup over games/desktop (for Quick Clip, Mute, etc.).
+pub fn show_overlay_toast(app: &AppHandle, shared_args: &str, title: &str, subtitle: &str) {
+    let lower = title.to_ascii_lowercase();
+    let (icon, tone, kicker) = if lower.contains("unmuted") {
+        ("unmute", "green", "Discord Voice")
+    } else if lower.contains("muted") {
+        ("mute", "rose", "Discord Voice")
+    } else if lower.contains("failed") {
+        ("clip", "rose", "Capture")
+    } else if lower.contains("clip") || lower.contains("screenshot") {
+        ("clip", "green", "Capture")
+    } else {
+        ("info", "blurple", "CouchCord")
+    };
+    let payload = serde_json::json!({
+        "mode": "hud",
+        "kicker": kicker,
+        "icon": icon,
+        "tone": tone,
+        "title": title,
+        "artist": subtitle,
+    });
+    show_toast_payload(app, shared_args, payload);
 }
 
 pub fn schedule_spotify_idle_check(app: &AppHandle, minutes: u64, is_playing: bool) {

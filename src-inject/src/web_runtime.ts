@@ -1,11 +1,16 @@
 import type {
   AppSettings,
   AutoProfileRule,
+  CaptureItem,
+  CaptureSettings,
   ChatMessage,
   ControllerProfile,
   ControllerStudioStore,
+  CouchAudioProfile,
+  CouchAudioSettings,
   CouchCordState,
   DirectoryListing,
+  DisplayDeviceInfo,
   DisplaySummary,
   DomBridgeSnapshot,
   DriverStatus,
@@ -17,11 +22,16 @@ import type {
   GameLibraryEntry,
   HudMode,
   IncomingCallInfo,
+  MacroSequence,
+  MappingRule,
   NativeControllerState,
   OngoingDmCallInfo,
+  PowerPlan,
+  ReplayStatus,
   ServerItem,
   SoundboardClip,
   SpotifyCollectionItem,
+  SpotifyDeviceItem,
   SpotifySnapshot,
   SpotifyTrackItem,
   StickCurveKind,
@@ -54,6 +64,7 @@ export interface WebDiscordBackend {
   setSelfPresence(status: 'online' | 'idle' | 'dnd' | 'invisible'): boolean;
   togglePinChannel(channelId: string): void;
   sendMessageToTextbox(textbox: HTMLElement | null, text: string, submit?: boolean): boolean;
+  attachFile(fileName: string, mime: string, bytes: ArrayBuffer): boolean;
   replyToMessage(msgId: string, text: string): boolean;
   reactToMessage(msgId: string, emoji: string): boolean;
   markChannelRead(): boolean;
@@ -61,11 +72,15 @@ export interface WebDiscordBackend {
   callDirectoryFriend(idOrName: string): boolean;
   respondFriendRequest(idOrName: string, accept: boolean): boolean;
   sendFriendRequest(username: string): boolean;
+  removeFriend(idOrName: string): boolean;
+  blockFriend(idOrName: string): boolean;
+  unblockFriend(idOrName: string): boolean;
   createGroupDm(friendNames: string[]): boolean;
   inviteFriendsToActiveDm(friendNames: string[]): boolean;
   watchStream(memberName?: string): boolean;
   stopWatchingStream(): boolean;
   toggleScreenShare(): boolean;
+  pageMessages(dir: 'older' | 'latest'): boolean;
   playSoundboardClip(idOrName: string): boolean;
   findActiveTextbox(): HTMLElement | null;
   openDiscordSettings(): boolean;
@@ -77,6 +92,12 @@ declare global {
     __COUCHCORD_WEB_DISCORD__?: WebDiscordBackend;
   }
 }
+
+const MOCK_SELF_AVATAR =
+  'data:image/svg+xml;charset=utf-8,' +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6366f1"/><stop offset="1" stop-color="#06b6d4"/></linearGradient></defs><rect width="96" height="96" rx="48" fill="url(#g)"/><circle cx="48" cy="37" r="17" fill="#fff" opacity=".92"/><path d="M18 86c4-18 17-27 30-27s26 9 30 27" fill="#fff" opacity=".92"/></svg>'
+  );
 
 const SETTINGS_KEY = 'couchcord.web.settings.v1';
 
@@ -154,6 +175,7 @@ export function initWebRuntime(): void {
   let simRumbleUntil = 0;
   let simRumbleLeft = 0;
   let simRumbleRight = 0;
+  let simAirMouseActive = false;
 
   const evalCurve = (x: number, kind: StickCurveKind): number => {
     const t = Math.max(0, Math.min(1, x));
@@ -182,7 +204,39 @@ export function initWebRuntime(): void {
     return [sx, sy];
   };
 
-  const makeDefaultProfiles = (): ControllerProfile[] => [
+  const makeSystemControllerMacros = (): { macros: MacroSequence[]; mappings: MappingRule[] } => {
+    const definitions: Array<[string, string, string, string]> = [
+      ['cc-sys-ps-mute', 'DualSense Mic -> Discord Mute', 'discord_mute_toggle', 'mute'],
+      ['cc-sys-ps-north', 'PS + Triangle -> Toggle HUD', 'toggle_hud', 'ps_north'],
+      ['cc-sys-ps-west', 'PS + Square -> On-Screen Keyboard', 'toggle_osk', 'ps_west'],
+      ['cc-sys-ps-south', 'PS + Cross -> Radial Action Wheel', 'open_radial', 'ps_south'],
+      ['cc-sys-ps-east', 'PS + Circle -> Toggle Air Mouse', 'toggle_air_mouse', 'ps_east'],
+      ['cc-sys-ps-share', 'PS + Share -> Create Studio', 'open_capture_studio', 'ps_share'],
+      ['cc-sys-share-clip', 'Share -> Save Quick Clip', 'quick_clip', 'share'],
+      ['cc-sys-ps-options', 'PS + Options -> Quick HUD Drawer', 'open_quick_drawer', 'ps_options']
+    ];
+    return {
+      macros: definitions.map(([id, name, action]) => ({
+        id,
+        name,
+        mode: 'on_press',
+        steps: [{ action: 'couch_action', value: action, delayMs: 0 }]
+      })),
+      mappings: definitions.map(([id, , , source]) => ({
+        source,
+        targetKind: 'macro',
+        targetValue: id,
+        macroId: id
+      }))
+    };
+  };
+
+  const makeDefaultProfiles = (): ControllerProfile[] => {
+    const systemDefaults = makeSystemControllerMacros();
+    const systemMacros = () => structuredClone(systemDefaults.macros);
+    const systemMappings = () => structuredClone(systemDefaults.mappings);
+    const touchpadDefault = { mode: 'passthrough' as const, sensitivity: 1.25, tapToClick: true, twoFingerScroll: true, invertScroll: false };
+  return [
     {
       id: 'default-native',
       name: 'Native Passthrough (Default)',
@@ -192,16 +246,9 @@ export function initWebRuntime(): void {
       rightStick: { innerDeadzone: 0.08, outerCap: 1.0, antiDeadzone: 0, axialSnap: 0, curve: 'linear', sensitivity: 1.0, invertY: false },
       l2: { deadzone: 0.03, maxCap: 1.0, hairTrigger: false, sensitivity: 1.0 },
       r2: { deadzone: 0.03, maxCap: 1.0, hairTrigger: false, sensitivity: 1.0 },
-      mappings: [],
-      macros: [
-        {
-          id: 'macro-push-clip',
-          name: 'Save Instant Replay (Alt+F10)',
-          mode: 'on_press',
-          steps: [{ action: 'key_tap', value: 'F10', delayMs: 40 }]
-        }
-      ],
-      touchpad: { mode: 'touch_mouse', sensitivity: 1.25, tapToClick: true, twoFingerScroll: true, invertScroll: false },
+      mappings: systemMappings(),
+      macros: systemMacros(),
+      touchpad: { ...touchpadDefault },
       gyro: { trigger: 'air_mouse_only', outputTarget: 'mouse', sensitivity: 1.0, invertY: false },
       lightbar: { r: 99, g: 102, b: 241, batteryIndicator: true, chargingPulse: true, playerLeds: true },
       rumbleLeftPct: 100,
@@ -216,24 +263,28 @@ export function initWebRuntime(): void {
       rightStick: { innerDeadzone: 0.07, outerCap: 1.0, antiDeadzone: 0.05, axialSnap: 0, curve: 'enhanced_precision', sensitivity: 1.1, invertY: false },
       l2: { deadzone: 0.04, maxCap: 0.95, hairTrigger: true, sensitivity: 1.15 },
       r2: { deadzone: 0.04, maxCap: 0.95, hairTrigger: true, sensitivity: 1.15 },
-      mappings: [
-        { source: 'share', targetKind: 'keyboard_key', targetValue: 'F12', macroId: null },
-        { source: 'touch_right', targetKind: 'mouse_button', targetValue: 'LEFT', macroId: null }
-      ],
-      macros: [
-        {
-          id: 'macro-quick-heal',
-          name: 'Quick Comms Ping',
-          mode: 'on_press',
-          steps: [
-            { action: 'key_tap', value: 'G', delayMs: 30 },
-            { action: 'wait_ms', value: '80', delayMs: 80 }
-          ]
-        }
-      ],
-      touchpad: { mode: 'touch_mouse', sensitivity: 1.35, tapToClick: true, twoFingerScroll: true, invertScroll: false },
+      mappings: systemMappings(),
+      macros: systemMacros(),
+      touchpad: { ...touchpadDefault, sensitivity: 1.35 },
       gyro: { trigger: 'hold_l2', outputTarget: 'mouse', sensitivity: 1.2, invertY: false },
       lightbar: { r: 34, g: 197, b: 94, batteryIndicator: true, chargingPulse: true, playerLeds: true },
+      rumbleLeftPct: 100,
+      rumbleRightPct: 100
+    },
+    {
+      id: 'preset-ds4',
+      name: 'DualShock 4 Compatibility',
+      outputMode: 'virtual_ds4',
+      hidePhysicalPad: true,
+      leftStick: { innerDeadzone: 0.08, outerCap: 1.0, antiDeadzone: 0, axialSnap: 0, curve: 'linear', sensitivity: 1.0, invertY: false },
+      rightStick: { innerDeadzone: 0.08, outerCap: 1.0, antiDeadzone: 0, axialSnap: 0, curve: 'linear', sensitivity: 1.0, invertY: false },
+      l2: { deadzone: 0.03, maxCap: 1.0, hairTrigger: false, sensitivity: 1.0 },
+      r2: { deadzone: 0.03, maxCap: 1.0, hairTrigger: false, sensitivity: 1.0 },
+      mappings: systemMappings(),
+      macros: systemMacros(),
+      touchpad: { ...touchpadDefault },
+      gyro: { trigger: 'air_mouse_only', outputTarget: 'mouse', sensitivity: 1.0, invertY: false },
+      lightbar: { r: 56, g: 189, b: 248, batteryIndicator: true, chargingPulse: true, playerLeds: true },
       rumbleLeftPct: 100,
       rumbleRightPct: 100
     },
@@ -246,15 +297,16 @@ export function initWebRuntime(): void {
       rightStick: { innerDeadzone: 0.05, outerCap: 1.0, antiDeadzone: 0.06, axialSnap: 0, curve: 'cubic', sensitivity: 1.25, invertY: false },
       l2: { deadzone: 0.02, maxCap: 0.75, hairTrigger: true, sensitivity: 1.3 },
       r2: { deadzone: 0.02, maxCap: 0.75, hairTrigger: true, sensitivity: 1.3 },
-      mappings: [],
-      macros: [],
+      mappings: systemMappings(),
+      macros: systemMacros(),
       touchpad: { mode: 'zone_buttons', sensitivity: 1.2, tapToClick: false, twoFingerScroll: false, invertScroll: false },
       gyro: { trigger: 'hold_l2', outputTarget: 'mouse', sensitivity: 1.45, invertY: false },
       lightbar: { r: 56, g: 189, b: 248, batteryIndicator: false, chargingPulse: false, playerLeds: true },
       rumbleLeftPct: 70,
       rumbleRightPct: 85
     }
-  ];
+    ];
+  };
 
   let controllerStore: ControllerStudioStore = {
     activeProfileId: 'default-native',
@@ -263,8 +315,35 @@ export function initWebRuntime(): void {
     autoRules: [
       { id: 'rule-cp77', matchExe: 'Cyberpunk2077.exe', title: 'Cyberpunk 2077', profileId: 'default-native', enabled: true },
       { id: 'rule-er', matchExe: 'eldenring.exe', title: 'Elden Ring', profileId: 'preset-x360', enabled: true }
-    ]
+    ],
+    controllerBindings: [],
+    touchpadPassthroughMigrated: true
   };
+
+  let displayDevices: DisplayDeviceInfo[] = [
+    {
+      deviceName: '\\\\.\\DISPLAY1',
+      friendlyName: 'LG OLED C3 4K TV (HDMI 2.1)',
+      isPrimary: true,
+      width: 3840,
+      height: 2160,
+      refreshHz: 120,
+      availableRates: [60, 100, 120],
+      hdrSupported: true,
+      hdrEnabled: true
+    },
+    {
+      deviceName: '\\\\.\\DISPLAY2',
+      friendlyName: 'Dell S2721DGF 1440p Monitor',
+      isPrimary: false,
+      width: 2560,
+      height: 1440,
+      refreshHz: 144,
+      availableRates: [60, 120, 144, 165],
+      hdrSupported: false,
+      hdrEnabled: false
+    }
+  ];
 
   let driverStatus: DriverStatus = {
     vigemInstalled: true,
@@ -322,6 +401,8 @@ export function initWebRuntime(): void {
     const rumbleLive = Date.now() < simRumbleUntil;
     return {
       connected: true,
+      slot: 0,
+      deviceKey: 'hid:preview-dualsense-0',
       name: 'Sony DualSense Wireless Controller (Preview)',
       kind: 'DualSense',
       transport: 'USB',
@@ -346,7 +427,7 @@ export function initWebRuntime(): void {
       touchY: Number((0.5 + Math.cos(t * 1.1) * 0.28).toFixed(3)),
       batteryPercent: 84,
       charging: true,
-      airMouseActive: false,
+      airMouseActive: simAirMouseActive,
       activeProfileId: active.id,
       activeProfileName: active.name,
       activeOutputMode: active.outputMode,
@@ -376,6 +457,7 @@ export function initWebRuntime(): void {
   let outgoingCallName: string | null = null;
   const userVolumes = new Map<string, number>();
   const userLocalMuted = new Map<string, boolean>();
+  const gameProfiles = new Map<string, Record<string, any>>();
   const pinnedVcIds = new Set<string>(['vc-lounge']);
 
   const servers: ServerItem[] = [
@@ -588,6 +670,18 @@ export function initWebRuntime(): void {
     ]
   };
 
+  const olderMessagesByBucket: Record<string, ChatMessage[]> = {
+    'tc-general': [
+      { id: 'm-old-1', author: 'Sam', initials: 'SA', avatarUrl: null, color: '#059669', time: 'Yesterday', text: 'Older history: who is hosting raid night?' },
+      { id: 'm-old-2', author: 'Alex', initials: 'AL', avatarUrl: null, color: '#23A55A', time: 'Yesterday', text: 'Older history: I can host after 8.' }
+    ],
+    'fr-alex': [
+      { id: 'dm-old-1', author: 'Alex', initials: 'AL', avatarUrl: null, color: '#23A55A', time: 'Yesterday', text: 'Older history: still on for tonight?' }
+    ]
+  };
+  const messagePageByBucket: Record<string, number> = {};
+  let pendingAttachment: { fileName: string; mime: string; sizeBytes: number } | null = null;
+
   const soundboardClips: SoundboardClip[] = [
     { id: 'sb-horn', name: 'Airhorn', emoji: '📣' },
     { id: 'sb-gg', name: 'GG Drumroll', emoji: '🥁' },
@@ -709,7 +803,7 @@ export function initWebRuntime(): void {
       voiceServerName: joinedVc ? joinedVc.guildName : joinedDm ? 'Direct Voice' : '',
       selfName: 'CouchGamer',
       selfInitials: 'CG',
-      selfAvatarUrl: null,
+      selfAvatarUrl: MOCK_SELF_AVATAR,
       selfMuted,
       selfDeafened,
       selfSpeaking: inVoice && !selfMuted && selfSpeaking,
@@ -726,7 +820,11 @@ export function initWebRuntime(): void {
       servers: servers.map((s) => ({ ...s, active: !activeDmId && s.id === activeServerId })),
       activeChannelName,
       activeServerName,
-      messages: [...(messagesByBucket[getActiveBucket()] || [])]
+      messages: [
+        ...(messagePageByBucket[getActiveBucket()] === 1
+          ? olderMessagesByBucket[getActiveBucket()] || []
+          : messagesByBucket[getActiveBucket()] || [])
+      ]
     };
   };
 
@@ -774,6 +872,7 @@ export function initWebRuntime(): void {
       const srv = servers.find((s) => s.id === guildId || s.href === guildId);
       if (!srv) return false;
       activeDmId = null;
+      pendingAttachment = null;
       activeServerId = srv.id;
       srv.unread = false;
       const firstCh = textChannelsByServer[srv.id]?.[0];
@@ -788,6 +887,7 @@ export function initWebRuntime(): void {
       if (!found) return false;
       activeDmId = null;
       activeTextChannelId = found.id;
+      pendingAttachment = null;
       found.unread = false;
       notifyClassicDom();
       return true;
@@ -798,6 +898,7 @@ export function initWebRuntime(): void {
       );
       if (!fr) return false;
       activeDmId = fr.id;
+      pendingAttachment = null;
       fr.unread = false;
       notifyClassicDom();
       return true;
@@ -874,10 +975,38 @@ export function initWebRuntime(): void {
       if (pinnedVcIds.has(channelId)) pinnedVcIds.delete(channelId);
       else pinnedVcIds.add(channelId);
     },
+    pageMessages(dir) {
+      const bucket = getActiveBucket();
+      const older = olderMessagesByBucket[bucket] || [];
+      if (older.length === 0) return false;
+      const current = messagePageByBucket[bucket] || 0;
+      if (dir === 'older') {
+        if (current === 1) return false;
+        messagePageByBucket[bucket] = 1;
+      } else {
+        if (current === 0) return false;
+        messagePageByBucket[bucket] = 0;
+      }
+      notifyClassicDom();
+      return true;
+    },
+    attachFile(fileName, mime, bytes) {
+      if (!fileName || !bytes || bytes.byteLength === 0) return false;
+      pendingAttachment = {
+        fileName,
+        mime: mime || 'application/octet-stream',
+        sizeBytes: bytes.byteLength
+      };
+      notifyClassicDom();
+      return true;
+    },
     sendMessageToTextbox(_textbox, text) {
       const clean = text.trim();
       if (!clean) return false;
       const bucket = getActiveBucket();
+      const attachment = pendingAttachment;
+      pendingAttachment = null;
+      messagePageByBucket[bucket] = 0;
       if (!messagesByBucket[bucket]) messagesByBucket[bucket] = [];
       const now = new Date();
       const time = now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -888,13 +1017,16 @@ export function initWebRuntime(): void {
         avatarUrl: null,
         color: '#5865F2',
         time,
-        text: clean
+        text: attachment ? `${clean} 📎 ${attachment.fileName}` : clean
       });
       notifyClassicDom();
       return true;
     },
     replyToMessage(msgId, text) {
       const bucket = getActiveBucket();
+      const attachment = pendingAttachment;
+      pendingAttachment = null;
+      messagePageByBucket[bucket] = 0;
       const list = messagesByBucket[bucket] || [];
       const orig = list.find((m) => m.id === msgId);
       const now = new Date();
@@ -906,7 +1038,7 @@ export function initWebRuntime(): void {
         avatarUrl: null,
         color: '#5865F2',
         time,
-        text: text.trim(),
+        text: attachment ? `${text.trim()} 📎 ${attachment.fileName}` : text.trim(),
         replyToAuthor: orig?.author ?? null,
         replyToText: orig?.text ?? null
       });
@@ -1029,6 +1161,73 @@ export function initWebRuntime(): void {
         statusText: 'Outgoing Friend Request',
         relation: 'pending_out'
       });
+      return true;
+    },
+    removeFriend(idOrName) {
+      const q = idOrName.trim().toLowerCase();
+      if (!q) return false;
+      const matches = (id: string, name: string, username?: string) =>
+        id.toLowerCase() === q || name.toLowerCase() === q || (!!username && username.toLowerCase() === q);
+      const fr = friends.find((f) => matches(f.id, f.name));
+      const dir = friendsDirectory.find((d) => matches(d.id, d.name, d.username));
+      if (!fr && !dir) return false;
+      for (let i = friends.length - 1; i >= 0; i -= 1) {
+        if (matches(friends[i].id, friends[i].name)) friends.splice(i, 1);
+      }
+      friendsDirectory = friendsDirectory.filter((d) => !matches(d.id, d.name, d.username));
+      if (activeDmId && (activeDmId === fr?.id || activeDmId === dir?.id)) activeDmId = null;
+      if (connectedDmCallId && (connectedDmCallId === fr?.id || connectedDmCallId === dir?.id)) {
+        connectedDmCallId = null;
+        syncVoiceToState(false);
+      }
+      notifyClassicDom();
+      return true;
+    },
+    blockFriend(idOrName) {
+      const q = idOrName.trim().toLowerCase();
+      if (!q) return false;
+      const matches = (id: string, name: string, username?: string) =>
+        id.toLowerCase() === q || name.toLowerCase() === q || (!!username && username.toLowerCase() === q);
+      const fr = friends.find((f) => matches(f.id, f.name));
+      const dir = friendsDirectory.find((d) => matches(d.id, d.name, d.username));
+      if (!fr && !dir) return false;
+      for (let i = friends.length - 1; i >= 0; i -= 1) {
+        if (matches(friends[i].id, friends[i].name)) friends.splice(i, 1);
+      }
+      friendsDirectory = friendsDirectory.filter((d) => !matches(d.id, d.name, d.username));
+      friendsDirectory.push({
+        id: dir?.id || fr?.id || idOrName,
+        name: dir?.name || fr?.name || idOrName,
+        ...(dir?.username ? { username: dir.username } : {}),
+        initials: dir?.initials || fr?.initials || '??',
+        avatarUrl: dir?.avatarUrl || fr?.avatarUrl || null,
+        color: dir?.color || fr?.color || '#5865F2',
+        status: 'offline',
+        statusText: 'Blocked',
+        activityGame: null,
+        relation: 'blocked'
+      });
+      if (activeDmId && (activeDmId === fr?.id || activeDmId === dir?.id)) activeDmId = null;
+      if (connectedDmCallId && (connectedDmCallId === fr?.id || connectedDmCallId === dir?.id)) {
+        connectedDmCallId = null;
+        syncVoiceToState(false);
+      }
+      notifyClassicDom();
+      return true;
+    },
+    unblockFriend(idOrName) {
+      const q = idOrName.trim().toLowerCase();
+      if (!q) return false;
+      const idx = friendsDirectory.findIndex(
+        (d) =>
+          d.relation === 'blocked' &&
+          (d.id.toLowerCase() === q ||
+            d.name.toLowerCase() === q ||
+            (!!d.username && d.username.toLowerCase() === q))
+      );
+      if (idx === -1) return false;
+      friendsDirectory.splice(idx, 1);
+      notifyClassicDom();
       return true;
     },
     createGroupDm(friendNames) {
@@ -1421,7 +1620,13 @@ export function initWebRuntime(): void {
     ],
     activeLyricIndex: 1,
     activeView: 'playlists',
-    searchQuery: ''
+    searchQuery: '',
+    devices: [
+      { id: 'sp-dev-tv', name: 'LG OLED TV', active: true },
+      { id: 'sp-dev-pc', name: 'This PC', active: false },
+      { id: 'sp-dev-phone', name: 'Living Room Phone', active: false }
+    ],
+    activeDeviceName: 'LG OLED TV'
   };
 
   const formatTime = (sec: number): string => {
@@ -1733,6 +1938,44 @@ export function initWebRuntime(): void {
         displayState.height = Number(args.height ?? displayState.height);
         displayState.refreshHz = Number(args.refreshHz ?? displayState.refreshHz);
         return { ...displayState } as T;
+      case 'get_display_devices':
+        return displayDevices.map((d) => ({ ...d, availableRates: [...(d.availableRates ?? [])] })) as T;
+      case 'set_primary_display': {
+        const targetName = String(args.deviceName || '');
+        const found = displayDevices.find((d) => d.deviceName === targetName);
+        if (found) {
+          displayDevices = displayDevices.map((d) => ({
+            ...d,
+            isPrimary: d.deviceName === targetName
+          }));
+          displayState.name = found.friendlyName;
+          displayState.width = found.width;
+          displayState.height = found.height;
+          displayState.refreshHz = found.refreshHz;
+          displayState.availableRates = [...(found.availableRates ?? [])];
+          displayState.hdrSupported = Boolean(found.hdrSupported);
+          displayState.hdrEnabled = Boolean(found.hdrEnabled);
+        }
+        return { ...displayState } as T;
+      }
+      case 'set_display_mode_for': {
+        const targetName = String(args.deviceName || '');
+        const w = Number(args.width ?? 0);
+        const h = Number(args.height ?? 0);
+        const hz = Number(args.refreshHz ?? 60);
+        displayDevices = displayDevices.map((d) =>
+          d.deviceName === targetName
+            ? { ...d, width: w || d.width, height: h || d.height, refreshHz: hz || d.refreshHz }
+            : d
+        );
+        const primary = displayDevices.find((d) => d.isPrimary);
+        if (primary) {
+          displayState.width = primary.width;
+          displayState.height = primary.height;
+          displayState.refreshHz = primary.refreshHz;
+        }
+        return { ...displayState } as T;
+      }
       case 'confirm_display_mode':
         return undefined as T;
       case 'trim_ram_now': {
@@ -1746,9 +1989,14 @@ export function initWebRuntime(): void {
       case 'resync_ds4windows':
         return true as T;
       case 'set_air_mouse_enabled':
-        return Boolean(args.enabled) as T;
+        simAirMouseActive = Boolean(args.enabled);
+        return simAirMouseActive as T;
       case 'get_native_controller_state':
         return getSimulatedPad() as T;
+      case 'get_native_controller_states':
+        return [getSimulatedPad()] as T;
+      case 'dispatch_couch_action':
+        return undefined as T;
       case 'set_controller_stream_active': {
         controllerStreamActive = Boolean(args.active);
         if (controllerStreamActive && controllerStreamTimer === null) {
@@ -1860,6 +2108,19 @@ export function initWebRuntime(): void {
         return undefined as T;
       case 'get_game_library':
         return gameLibrary.map((g) => ({ ...g })) as T;
+      case 'get_game_profile': {
+        const gameId = String(args.gameId || args.game_id || '');
+        const existing = gameProfiles.get(gameId);
+        return (existing ? { ...existing } : null) as T;
+      }
+      case 'save_game_profile': {
+        const profile = (args.profile || {}) as Record<string, any>;
+        const gameId = String(profile.gameId || profile.game_id || '');
+        if (gameId) {
+          gameProfiles.set(gameId, { ...profile, gameId });
+        }
+        return undefined as T;
+      }
       case 'get_game_covers': {
         const ids = Array.isArray(args.ids) ? (args.ids as string[]) : [];
         const out: Record<string, string> = {};
@@ -2029,6 +2290,25 @@ export function initWebRuntime(): void {
         const val = typeof args.value === 'string' ? args.value : '';
         const num = typeof args.num === 'number' ? args.num : null;
         spotifyState.active = true;
+        if (action === 'fetch-devices') {
+          syncSpotifyUi();
+          return undefined as T;
+        }
+        if (action === 'select-device' && val) {
+          const want = val.trim().toLowerCase();
+          const devices = spotifyState.devices || [];
+          const found =
+            devices.find((d) => d.name.toLowerCase() === want) ||
+            devices.find((d) => d.name.toLowerCase().includes(want));
+          if (!found) return undefined as T;
+          spotifyState.devices = devices.map((d) => ({
+            ...d,
+            active: d.name === found.name
+          }));
+          spotifyState.activeDeviceName = found.name;
+          syncSpotifyUi();
+          return undefined as T;
+        }
         if (action === 'toggle_play' || action === 'play_pause') {
           spotifyState.isPlaying = !spotifyState.isPlaying;
           if (spotifyState.isPlaying) showNowPlayingToast();
@@ -2107,6 +2387,10 @@ export function initWebRuntime(): void {
         syncDriverPreviewFromStore();
         return `Installed ${target} virtual controller driver stack (preview)` as T;
       }
+      case 'test_virtual_driver': {
+        const mode = String(args.mode || 'virtual_x360');
+        return `Virtual ${mode === 'virtual_ds4' ? 'DualShock 4' : 'Xbox 360'} pad test passed (preview)` as T;
+      }
       case 'test_controller_rumble': {
         simRumbleLeft = Number(args.left ?? 180);
         simRumbleRight = Number(args.right ?? 180);
@@ -2167,10 +2451,296 @@ export function initWebRuntime(): void {
         renderWebRestoreDock();
         return `Clean uninstall triggered${removeDrivers ? ' (including virtual drivers)' : ''}` as T;
       }
+      case 'take_screenshot': {
+        const ts = Date.now();
+        const fileName = `shot_${ts}.png`;
+        const item: CaptureItem = {
+          id: `shot-${ts}`,
+          path: `C:\\Videos\\CouchCord\\${fileName}`,
+          fileName,
+          kind: 'screenshot',
+          sizeBytes: 2150400,
+          durationSec: null,
+          createdAtMs: ts
+        };
+        mockCaptures = [item, ...mockCaptures];
+        return item as T;
+      }
+      case 'list_captures':
+        return mockCaptures.map((c) => ({ ...c })) as T;
+      case 'read_capture_bytes':
+        return new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]).buffer as T;
+      case 'delete_capture': {
+        const path = String(args.path || '');
+        mockCaptures = mockCaptures.filter((c) => c.path !== path);
+        return null as T;
+      }
+      case 'trim_capture': {
+        const path = String(args.path || '');
+        const startSec = Math.max(0, Number(args.startSec ?? 0));
+        const endSec = Math.max(startSec + 1, Number(args.endSec ?? 15));
+        const dur = Math.round(endSec - startSec);
+        const ts = Date.now();
+        const base = path.split(/[/\\]/).pop() || 'clip.mp4';
+        const fileName = `trim_${dur}s_${base}`;
+        const trimmed: CaptureItem = {
+          id: `trim-${ts}`,
+          path: `C:\\Videos\\CouchCord\\trim_${ts}_${base}`,
+          fileName,
+          kind: 'clip',
+          sizeBytes: Math.max(512000, dur * 650000),
+          durationSec: dur,
+          createdAtMs: ts
+        };
+        mockCaptures = [trimmed, ...mockCaptures];
+        return trimmed as T;
+      }
+      case 'get_replay_status':
+        return { ...mockReplayStatus } as T;
+      case 'start_replay_buffer': {
+        const seconds = Math.max(30, Math.min(600, Number(args.seconds ?? 300)));
+        mockReplayStatus = {
+          ...mockReplayStatus,
+          running: true,
+          bufferSeconds: seconds,
+          bufferedSeconds: seconds,
+          nativeAvailable: true,
+          encoder: 'native-hardware-h264'
+        };
+        return { ...mockReplayStatus } as T;
+      }
+      case 'stop_replay_buffer':
+        mockReplayStatus = { ...mockReplayStatus, running: false };
+        return { ...mockReplayStatus } as T;
+      case 'save_replay_now': {
+        const seconds = Math.max(1, Number(args.seconds ?? mockReplayStatus.bufferSeconds));
+        const ts = Date.now();
+        const fileName = `replay_${seconds}s_${String(ts).slice(-4)}.mp4`;
+        const item: CaptureItem = {
+          id: `replay-${ts}`,
+          path: `C:\\Videos\\CouchCord\\replay_${ts}_${seconds}s.mp4`,
+          fileName,
+          kind: 'clip',
+          sizeBytes: seconds * 820000,
+          durationSec: seconds,
+          createdAtMs: ts
+        };
+        mockReplayStatus = { ...mockReplayStatus, lastSavedPath: item.path };
+        mockCaptures = [item, ...mockCaptures];
+        return item as T;
+      }
+      case 'get_capture_settings':
+        return { ...mockCaptureSettings } as T;
+      case 'save_capture_settings': {
+        const next = args.settings as Partial<CaptureSettings> | undefined;
+        if (next) {
+          mockCaptureSettings = { ...mockCaptureSettings, ...next };
+          mockReplayStatus = {
+            ...mockReplayStatus,
+            engine: mockCaptureSettings.engine,
+            bufferSeconds: mockCaptureSettings.bufferSeconds
+          };
+        }
+        return { ...mockCaptureSettings } as T;
+      }
+      case 'get_capture_stream_url': {
+        return null as T;
+      }
+      case 'open_external_url':
+        return { ok: true, message: `Opened ${String(args.url || '')} (preview)` } as T;
+      case 'get_power_plan':
+        return mockPowerPlan as T;
+      case 'set_power_plan': {
+        const plan = String(args.plan || 'balanced');
+        if (plan === 'silent' || plan === 'balanced' || plan === 'turbo') {
+          mockPowerPlan = plan;
+        }
+        return mockPowerPlan as T;
+      }
+      case 'suspend_game_process': {
+        const pid = Number(args.pid ?? 0);
+        if (pid > 0) mockSuspendedPids.add(pid);
+        return (pid > 0) as T;
+      }
+      case 'resume_game_process': {
+        const pid = Number(args.pid ?? 0);
+        if (pid > 0) mockSuspendedPids.delete(pid);
+        return (pid > 0) as T;
+      }
+      case 'get_suspended_pids':
+        return Array.from(mockSuspendedPids) as T;
+      case 'get_couch_audio_settings':
+        return { ...mockCouchAudio } as T;
+      case 'save_couch_audio_settings': {
+        const next = args.settings as Partial<CouchAudioSettings> | undefined;
+        if (next) {
+          mockCouchAudio = { ...mockCouchAudio, ...next };
+        }
+        return { ...mockCouchAudio } as T;
+      }
+      case 'apply_couch_audio_profile': {
+        const profile = String(args.profile || 'avr_surround') as CouchAudioProfile;
+        if (profile === 'late_night_headset') {
+          mockCouchAudio = { ...mockCouchAudio, activeProfile: profile, eqPreset: 'cinema_night', sidetoneEnabled: true, noiseGatePct: 35 };
+        } else if (profile === 'coop_split') {
+          mockCouchAudio = { ...mockCouchAudio, activeProfile: profile, eqPreset: 'voice_clarity', sidetoneEnabled: false };
+        } else {
+          mockCouchAudio = { ...mockCouchAudio, activeProfile: 'avr_surround', eqPreset: 'flat', sidetoneEnabled: false };
+        }
+        return { ...mockCouchAudio } as T;
+      }
+      case 'wake_tv_cec':
+        return { ok: true, message: 'HDMI-CEC wake signal dispatched (preview)' } as T;
+      case 'export_bug_report':
+        return { path: 'C:\\Users\\CouchGamer\\Documents\\CouchCord-bugreport-preview.zip', sizeBytes: 42180 } as T;
+      case 'export_backup_bundle':
+        return { ok: true, message: 'Backup exported (preview)', path: 'C:\\Users\\CouchGamer\\Documents\\CouchCord-backup-preview.ccbak', sizeBytes: 18420 } as T;
+      case 'import_backup_bundle':
+        return { ok: true, message: 'Backup bundle restored (preview)' } as T;
       default:
         return null as T;
     }
   };
 
+  let mockCouchAudio: CouchAudioSettings = {
+    activeProfile: 'avr_surround',
+    sidetoneEnabled: false,
+    noiseGatePct: 30,
+    eqPreset: 'flat',
+    cecEnabled: true
+  };
+  let mockCaptureSettings: CaptureSettings = {
+    engine: 'native_rust',
+    bufferSeconds: 300,
+    autoDeleteHours: 168,
+    maxStorageMb: 2048,
+    fps: 30,
+    quality: 'balanced',
+    gameAudio: true,
+    microphone: false,
+    autoStart: false
+  };
+  let mockPowerPlan: PowerPlan = 'balanced';
+  let mockReplayStatus: ReplayStatus = {
+    running: false,
+    bufferSeconds: 300,
+    bufferedSeconds: 0,
+    engine: 'native_rust',
+    nativeAvailable: true,
+    hardwareEncoderVerified: true,
+    encoder: 'native-hardware-h264',
+    lastSavedPath: null,
+    message: null
+  };
+  const mockSuspendedPids = new Set<number>();
+  let mockCaptures: CaptureItem[] = [
+    {
+      id: 'shot-demo-01',
+      path: 'C:\\Videos\\CouchCord\\shot_demo_01.png',
+      fileName: 'shot_demo_01.png',
+      kind: 'screenshot',
+      sizeBytes: 1843200,
+      durationSec: null,
+      createdAtMs: Date.now() - 1000 * 60 * 18
+    },
+    {
+      id: 'replay-demo-60s',
+      path: 'C:\\Videos\\CouchCord\\replay_demo_60s.mp4',
+      fileName: 'replay_demo_60s.mp4',
+      kind: 'clip',
+      sizeBytes: 48234496,
+      durationSec: 60,
+      createdAtMs: Date.now() - 1000 * 60 * 5
+    }
+  ];
+
   window.__TAURI_INTERNALS__ = { invoke };
+
+  // Virtual DualSense controller helper for automated & interactive playtesting
+  const PAD_BITS: Record<string, number> = {
+    cross: 1 << 0,
+    circle: 1 << 1,
+    square: 1 << 2,
+    triangle: 1 << 3,
+    l1: 1 << 4,
+    r1: 1 << 5,
+    l2: 1 << 6,
+    r2: 1 << 7,
+    share: 1 << 8,
+    options: 1 << 9,
+    l3: 1 << 10,
+    r3: 1 << 11,
+    up: 1 << 12,
+    down: 1 << 13,
+    left: 1 << 14,
+    right: 1 << 15,
+    ps: 1 << 16,
+    guide: 1 << 16
+  };
+  const emitVirtualPad = (buttons: number) => {
+    window.__COUCHCORD_NATIVE_PAD__?.({
+      ...getSimulatedPad(),
+      buttons
+    });
+  };
+  (window as unknown as Record<string, unknown>).__CC_VIRTUAL_PAD__ = {
+    bits: PAD_BITS,
+    press: (combo: string | number) => {
+      let mask = 0;
+      if (typeof combo === 'number') {
+        mask = combo;
+      } else {
+        for (const part of combo.toLowerCase().split('+')) {
+          const bit = PAD_BITS[part.trim()];
+          if (bit) mask |= bit;
+        }
+      }
+      if ((mask & PAD_BITS.ps) && (mask & PAD_BITS.circle)) {
+        simAirMouseActive = !simAirMouseActive;
+        void invoke('set_air_mouse_enabled', { enabled: simAirMouseActive });
+        window.__COUCHCORD_NATIVE_PAD__?.({
+          ...getSimulatedPad(),
+          buttons: mask,
+          airMouseActive: simAirMouseActive
+        });
+        window.__COUCHCORD_HUD_EVENT__?.({
+          kind: 'toast',
+          title: simAirMouseActive ? 'Air Mouse Active' : 'Air Mouse Off',
+          subtitle: 'Virtual PS + Circle',
+          tone: simAirMouseActive ? 'green' : 'blurple'
+        });
+        window.setTimeout(() => emitVirtualPad(0), 40);
+        return;
+      }
+      if ((mask & PAD_BITS.ps) && (mask & PAD_BITS.cross)) {
+        hudState.mode = 'OVERLAY_ONLY';
+        window.__COUCHCORD_SYNC__?.({ ...hudState });
+        window.__COUCHCORD_OPEN_OVERLAY__?.('radial', true);
+        return;
+      }
+      if ((mask & PAD_BITS.ps) && (mask & PAD_BITS.options)) {
+        hudState.mode = 'OVERLAY_ONLY';
+        window.__COUCHCORD_SYNC__?.({ ...hudState });
+        window.__COUCHCORD_OPEN_OVERLAY__?.('drawer', true);
+        return;
+      }
+      if ((mask & PAD_BITS.ps) && (mask & PAD_BITS.share)) {
+        hudState.mode = 'OVERLAY_ONLY';
+        window.__COUCHCORD_SYNC__?.({ ...hudState });
+        window.__COUCHCORD_OPEN_OVERLAY__?.('capture', true);
+        return;
+      }
+      if (mask === PAD_BITS.share) {
+        window.__COUCHCORD_HUD_EVENT__?.({
+          kind: 'toast',
+          title: 'Quick Clip Saved (Virtual Share)',
+          subtitle: 'replay_quick_60s.mp4',
+          tone: 'green'
+        });
+        return;
+      }
+      emitVirtualPad(mask);
+      window.setTimeout(() => emitVirtualPad(0), 40);
+    }
+  };
 }

@@ -77,6 +77,18 @@ pub struct DisplaySummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DisplayDeviceInfo {
+    pub device_name: String,
+    pub friendly_name: String,
+    pub width: u32,
+    pub height: u32,
+    pub refresh_hz: u32,
+    pub available_modes: Vec<(u32, u32, u32)>,
+    pub is_primary: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppAudioSessionInfo {
     pub pid: u32,
     pub exe_name: String,
@@ -4245,16 +4257,34 @@ pub fn launch_or_focus_launcher(id: &str, self_hwnd: isize) -> Result<String, St
 
     let apps = list_running_apps(self_hwnd, platform::last_external_hwnd());
     if let Some(hwnd) = find_running_launcher_hwnd(id, &apps) {
-        focus_app_window(hwnd)?;
         if id == "steam" {
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                let _ = std::process::Command::new("explorer.exe")
+                    .arg("steam://open/bigpicture")
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .spawn();
+            }
             if let Some(LauncherLaunchTarget::Exe(exe, args)) = resolve_launcher_target("steam") {
                 let _ = std::process::Command::new(exe).args(args).spawn();
             }
         }
+        focus_app_window(hwnd)?;
         return Ok(format!("Focused {display_name}"));
     }
 
-    let Some(target) = resolve_launcher_target(id) else {
+    let target = resolve_launcher_target(id).or_else(|| {
+        if id == "xbox" {
+            Some(LauncherLaunchTarget::Uri(
+                r"shell:AppsFolder\Microsoft.GamingApp_8wekyb3d8bbwe!Microsoft.Xbox.App",
+            ))
+        } else {
+            None
+        }
+    });
+    let Some(target) = target else {
         return Err(format!("{display_name} is not installed"));
     };
 
@@ -4264,6 +4294,17 @@ pub fn launch_or_focus_launcher(id: &str, self_hwnd: isize) -> Result<String, St
                 .args(args)
                 .spawn()
                 .map_err(|e| format!("Failed to launch {display_name}: {e}"))?;
+            if id == "steam" {
+                #[cfg(target_os = "windows")]
+                {
+                    use std::os::windows::process::CommandExt;
+                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                    let _ = std::process::Command::new("explorer.exe")
+                        .arg("steam://open/bigpicture")
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .spawn();
+                }
+            }
         }
         LauncherLaunchTarget::Uri(uri) => {
             #[cfg(target_os = "windows")]
@@ -4426,7 +4467,8 @@ fn window_covers_monitor(_hwnd_raw: isize) -> bool {
 pub fn find_best_game_hwnd(self_hwnd: isize) -> Option<isize> {
     let last_ext = platform::last_external_hwnd();
     let apps = list_running_apps(self_hwnd, last_ext);
-    apps.iter()
+    if let Some((_, hwnd)) = apps
+        .iter()
         .filter_map(|app| {
             let covers = window_covers_monitor(app.hwnd);
             let is_last = app.hwnd == last_ext || app.is_game;
@@ -4434,20 +4476,57 @@ pub fn find_best_game_hwnd(self_hwnd: isize) -> Option<isize> {
             (score > 0).then_some((score, app.hwnd))
         })
         .max_by_key(|(score, _)| *score)
-        .map(|(_, hwnd)| hwnd)
+    {
+        return Some(hwnd);
+    }
+    apps.iter()
+        .find(|app| {
+            app.is_game
+                && !is_non_game_window_title(&app.title)
+                && !is_non_game_utility_exe(&app.exe_name)
+                && !is_protected_process_name(&app.exe_name)
+        })
+        .map(|app| app.hwnd)
 }
 
-#[allow(dead_code)]
-pub fn refocus_active_game(self_hwnd: isize) -> Result<String, String> {
-    let Some(hwnd) = find_best_game_hwnd(self_hwnd) else {
+pub fn find_refocus_game_target(self_hwnd: isize) -> Result<(isize, String), String> {
+    let last_ext = platform::last_external_hwnd();
+    let apps = list_running_apps(self_hwnd, last_ext);
+    let candidate_hwnd = find_best_game_hwnd(self_hwnd)
+        .or_else(|| {
+            apps.iter()
+                .find(|a| a.is_game && !is_non_game_utility_exe(&a.exe_name))
+                .map(|a| a.hwnd)
+        })
+        .or_else(|| {
+            if last_ext == 0 || last_ext == self_hwnd {
+                return None;
+            }
+            if let Some(app) = apps.iter().find(|a| a.hwnd == last_ext) {
+                if !is_non_game_utility_exe(&app.exe_name)
+                    && !is_protected_process_name(&app.exe_name)
+                    && !is_non_game_window_title(&app.title)
+                {
+                    return Some(last_ext);
+                }
+            }
+            None
+        });
+
+    let Some(hwnd) = candidate_hwnd else {
         return Err("No active game window found".to_string());
     };
-    let apps = list_running_apps(self_hwnd, platform::last_external_hwnd());
     let title = apps
         .into_iter()
         .find(|a| a.hwnd == hwnd)
         .map(|a| a.title)
         .unwrap_or_else(|| "game".to_string());
+    Ok((hwnd, title))
+}
+
+#[allow(dead_code)]
+pub fn refocus_active_game(self_hwnd: isize) -> Result<String, String> {
+    let (hwnd, title) = find_refocus_game_target(self_hwnd)?;
     focus_app_window(hwnd)?;
     Ok(format!("Returned to {title}"))
 }
@@ -6060,6 +6139,10 @@ pub fn load_game_covers_data_urls(
 }
 
 pub fn launch_game_uri(launch_uri: &str) -> Result<String, String> {
+    launch_game_uri_with_args(launch_uri, None)
+}
+
+pub fn launch_game_uri_with_args(launch_uri: &str, args: Option<&str>) -> Result<String, String> {
     let trimmed = launch_uri.trim().trim_matches('"');
     let allowed = ["steam://", "com.epicgames.launcher://", "playnite://", "xbox://"];
     let is_uri = allowed.iter().any(|prefix| trimmed.starts_with(prefix));
@@ -6091,18 +6174,26 @@ pub fn launch_game_uri(launch_uri: &str) -> Result<String, String> {
 
         let op_w: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
         let uri_w: Vec<u16> = trimmed.encode_utf16().chain(std::iter::once(0)).collect();
+        let args_w: Option<Vec<u16>> = if !is_uri {
+            args.map(|a| a.trim())
+                .filter(|a| !a.is_empty())
+                .map(|a| a.encode_utf16().chain(std::iter::once(0)).collect())
+        } else {
+            None
+        };
+        let args_ptr = args_w.as_ref().map(|v| v.as_ptr()).unwrap_or(std::ptr::null());
         let dir_w: Option<Vec<u16>> = launch_dir
             .as_ref()
             .filter(|p| p.is_dir())
             .map(|p| p.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect());
         let dir_ptr = dir_w.as_ref().map(|v| v.as_ptr()).unwrap_or(std::ptr::null());
-        // SAFETY: Null-terminated UTF-16 verb, URI/path, and optional working dir passed to Win32 ShellExecuteW.
+        // SAFETY: Null-terminated UTF-16 verb, URI/path, optional args, and optional working dir passed to Win32 ShellExecuteW.
         let res = unsafe {
             ShellExecuteW(
                 std::ptr::null_mut(),
                 op_w.as_ptr(),
                 uri_w.as_ptr(),
-                std::ptr::null(),
+                args_ptr,
                 dir_ptr,
                 1, // SW_SHOWNORMAL
             )
@@ -6114,7 +6205,7 @@ pub fn launch_game_uri(launch_uri: &str) -> Result<String, String> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = launch_dir;
+        let _ = (launch_dir, args);
         Ok("Launched game".to_string())
     }
 }
@@ -6149,9 +6240,39 @@ pub fn force_kill_active_game(self_hwnd: isize) -> Result<String, String> {
                 Some((cand_raw, pid))
             };
 
-            let target = pick_valid(platform::last_external_hwnd())
-                .or_else(|| pick_valid(GetForegroundWindow() as isize))
-                .or_else(|| find_best_game_hwnd(self_hwnd).and_then(pick_valid));
+            let best_game = find_best_game_hwnd(self_hwnd).and_then(pick_valid);
+            let running_game = if best_game.is_none() {
+                list_running_apps(self_hwnd, platform::last_external_hwnd())
+                    .into_iter()
+                    .find(|a| {
+                        a.is_game
+                            && !is_non_game_utility_exe(&a.exe_name)
+                            && !is_protected_process_name(&a.exe_name)
+                    })
+                    .and_then(|a| pick_valid(a.hwnd))
+            } else {
+                None
+            };
+            let target = best_game
+                .or(running_game)
+                .or_else(|| {
+                    let last = pick_valid(platform::last_external_hwnd())?;
+                    let exe = resolve_exe_name_for_pid(last.1).unwrap_or_default();
+                    if is_protected_process_name(&exe) || is_non_game_utility_exe(&exe) {
+                        None
+                    } else {
+                        Some(last)
+                    }
+                })
+                .or_else(|| {
+                    let fg = pick_valid(GetForegroundWindow() as isize)?;
+                    let exe = resolve_exe_name_for_pid(fg.1).unwrap_or_default();
+                    if is_protected_process_name(&exe) || is_non_game_utility_exe(&exe) {
+                        None
+                    } else {
+                        Some(fg)
+                    }
+                });
 
             let Some((hwnd_raw, pid)) = target else {
                 return Err("No active game window found".to_string());
@@ -6162,14 +6283,25 @@ pub fn force_kill_active_game(self_hwnd: isize) -> Result<String, String> {
                 return Err(format!("Protected process ({exe_name}) cannot be force-killed"));
             }
 
+            let mut killed = false;
             let tproc = OpenProcess(PROCESS_TERMINATE, 0, pid);
-            if tproc.is_null() {
-                return Err("Permission denied terminating active game".to_string());
+            if !tproc.is_null() {
+                killed = TerminateProcess(tproc, 1) != 0;
+                CloseHandle(tproc);
             }
-            let ok = TerminateProcess(tproc, 1) != 0;
-            CloseHandle(tproc);
-            if !ok {
-                return Err("Failed to terminate active game process".to_string());
+            if !killed {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                let tk = std::process::Command::new("taskkill.exe")
+                    .args(["/F", "/T", "/PID", &pid.to_string()])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output();
+                if let Ok(out) = tk {
+                    killed = out.status.success();
+                }
+            }
+            if !killed {
+                return Err("Permission denied terminating active game".to_string());
             }
 
             platform::clear_last_external_hwnd(hwnd_raw);
@@ -6627,6 +6759,267 @@ mod display_win {
         }
         Ok(())
     }
+    const DISPLAY_DEVICE_ATTACHED_TO_DESKTOP: u32 = 0x0000_0001;
+    const DM_POSITION: u32 = 0x0000_0020;
+    const CDS_SET_PRIMARY: u32 = 0x0000_0010;
+    const CDS_NORESET: u32 = 0x1000_0000;
+
+    pub fn list_display_devices() -> Vec<super::DisplayDeviceInfo> {
+        let mut out = Vec::new();
+        let mut idx = 0u32;
+        unsafe {
+            loop {
+                let mut dev = DISPLAY_DEVICEW {
+                    cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
+                    ..Default::default()
+                };
+                if EnumDisplayDevicesW(std::ptr::null(), idx, &mut dev, 0) == 0 {
+                    break;
+                }
+                idx += 1;
+                if (dev.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) == 0 {
+                    continue;
+                }
+                let is_primary = (dev.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) != 0;
+                let device_name = utf16_array_to_string(&dev.DeviceName);
+                let mut mon = DISPLAY_DEVICEW {
+                    cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
+                    ..Default::default()
+                };
+                let friendly_name = if EnumDisplayDevicesW(dev.DeviceName.as_ptr(), 0, &mut mon, 0) != 0 {
+                    let s = utf16_array_to_string(&mon.DeviceString);
+                    if s.is_empty() { utf16_array_to_string(&dev.DeviceString) } else { s }
+                } else {
+                    utf16_array_to_string(&dev.DeviceString)
+                };
+
+                let mut curr = DEVMODEW {
+                    dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+                    ..Default::default()
+                };
+                if EnumDisplaySettingsExW(dev.DeviceName.as_ptr(), ENUM_CURRENT_SETTINGS, &mut curr, 0) == 0 {
+                    continue;
+                }
+
+                let mut modes: Vec<(u32, u32, u32)> = Vec::new();
+                let mut m_idx = 0u32;
+                loop {
+                    let mut mode = DEVMODEW {
+                        dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+                        ..Default::default()
+                    };
+                    if EnumDisplaySettingsExW(dev.DeviceName.as_ptr(), m_idx, &mut mode, 0) == 0 {
+                        break;
+                    }
+                    m_idx += 1;
+                    let tup = (mode.dmPelsWidth, mode.dmPelsHeight, mode.dmDisplayFrequency);
+                    if tup.0 >= 800 && tup.1 >= 600 && tup.2 >= 23 && !modes.contains(&tup) {
+                        modes.push(tup);
+                    }
+                }
+                modes.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(b.2.cmp(&a.2)));
+
+                out.push(super::DisplayDeviceInfo {
+                    device_name,
+                    friendly_name,
+                    width: curr.dmPelsWidth,
+                    height: curr.dmPelsHeight,
+                    refresh_hz: curr.dmDisplayFrequency,
+                    available_modes: modes,
+                    is_primary,
+                });
+            }
+        }
+        out
+    }
+
+    pub fn set_primary_display(device_name: &str) -> Result<DisplaySummary, String> {
+        let _guard = DISPLAY_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let target_w: Vec<u16> = device_name
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            let mut target_dm = DEVMODEW {
+                dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+                ..Default::default()
+            };
+            if EnumDisplaySettingsExW(target_w.as_ptr(), ENUM_CURRENT_SETTINGS, &mut target_dm, 0) == 0 {
+                return Err(format!("Display not found: {device_name}"));
+            }
+            let offset_x = target_dm.Anonymous1.Anonymous2.dmPosition.x;
+            let offset_y = target_dm.Anonymous1.Anonymous2.dmPosition.y;
+
+            let mut idx = 0u32;
+            loop {
+                let mut dev = DISPLAY_DEVICEW {
+                    cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
+                    ..Default::default()
+                };
+                if EnumDisplayDevicesW(std::ptr::null(), idx, &mut dev, 0) == 0 {
+                    break;
+                }
+                idx += 1;
+                if (dev.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) == 0 {
+                    continue;
+                }
+                let name = utf16_array_to_string(&dev.DeviceName);
+                let mut dm = DEVMODEW {
+                    dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+                    ..Default::default()
+                };
+                if EnumDisplaySettingsExW(dev.DeviceName.as_ptr(), ENUM_CURRENT_SETTINGS, &mut dm, 0) == 0 {
+                    continue;
+                }
+                dm.dmFields |= DM_POSITION;
+                dm.Anonymous1.Anonymous2.dmPosition.x -= offset_x;
+                dm.Anonymous1.Anonymous2.dmPosition.y -= offset_y;
+                let flags = if name.eq_ignore_ascii_case(device_name) {
+                    CDS_SET_PRIMARY | CDS_UPDATEREGISTRY | CDS_NORESET
+                } else {
+                    CDS_UPDATEREGISTRY | CDS_NORESET
+                };
+                let _ = ChangeDisplaySettingsExW(
+                    dev.DeviceName.as_ptr(),
+                    &dm,
+                    std::ptr::null_mut(),
+                    flags,
+                    std::ptr::null(),
+                );
+            }
+
+            let res = ChangeDisplaySettingsExW(
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null(),
+            );
+            if res != DISP_CHANGE_SUCCESSFUL {
+                return Err(format!("Failed to switch primary display (code {res})"));
+            }
+        }
+        get_display_summary_unlocked()
+            .ok_or_else(|| "Switched primary display, but failed to query summary".to_string())
+    }
+
+    pub fn set_display_mode_for(
+        device_name: &str,
+        width: u32,
+        height: u32,
+        refresh_hz: u32,
+    ) -> Result<DisplaySummary, String> {
+        let _guard = DISPLAY_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let target_w: Vec<u16> = device_name
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            let mut dm = DEVMODEW {
+                dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+                ..Default::default()
+            };
+            if EnumDisplaySettingsExW(target_w.as_ptr(), ENUM_CURRENT_SETTINGS, &mut dm, 0) == 0 {
+                return Err(format!("Display not found: {device_name}"));
+            }
+            if width > 0 {
+                dm.dmPelsWidth = width;
+                dm.dmFields |= DM_PELSWIDTH;
+            }
+            if height > 0 {
+                dm.dmPelsHeight = height;
+                dm.dmFields |= DM_PELSHEIGHT;
+            }
+            if refresh_hz > 0 {
+                dm.dmDisplayFrequency = refresh_hz;
+                dm.dmFields |= DM_DISPLAYFREQUENCY;
+            }
+            let test_res = ChangeDisplaySettingsExW(
+                target_w.as_ptr(),
+                &dm,
+                std::ptr::null_mut(),
+                CDS_TEST,
+                std::ptr::null(),
+            );
+            if test_res != DISP_CHANGE_SUCCESSFUL {
+                return Err(format!(
+                    "Display rejected mode {}x{}@{}Hz (code {test_res})",
+                    dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayFrequency
+                ));
+            }
+            let apply_res = ChangeDisplaySettingsExW(
+                target_w.as_ptr(),
+                &dm,
+                std::ptr::null_mut(),
+                CDS_UPDATEREGISTRY,
+                std::ptr::null(),
+            );
+            if apply_res != DISP_CHANGE_SUCCESSFUL {
+                return Err(format!(
+                    "Failed to apply display mode {}x{}@{}Hz (code {apply_res})",
+                    dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayFrequency
+                ));
+            }
+        }
+        get_display_summary_unlocked()
+            .ok_or_else(|| "Applied mode, but failed to query updated display".to_string())
+    }
+}
+
+pub fn list_display_devices() -> Vec<DisplayDeviceInfo> {
+    #[cfg(target_os = "windows")]
+    {
+        display_win::list_display_devices()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Vec::new()
+    }
+}
+
+pub fn set_primary_display(device_name: &str) -> Result<DisplaySummary, String> {
+    #[cfg(target_os = "windows")]
+    {
+        display_win::set_primary_display(device_name)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = device_name;
+        Err("Not supported".to_string())
+    }
+}
+
+pub fn set_display_mode_for(
+    device_name: &str,
+    width: u32,
+    height: u32,
+    refresh_hz: u32,
+) -> Result<DisplaySummary, String> {
+    #[cfg(target_os = "windows")]
+    {
+        display_win::set_display_mode_for(device_name, width, height, refresh_hz)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (device_name, width, height, refresh_hz);
+        Err("Not supported".to_string())
+    }
+}
+
+pub fn cycle_default_audio_device(app: &AppHandle, self_hwnd: isize, flow: &str) -> Result<String, String> {
+    let snap = build_system_snapshot(app, self_hwnd);
+    let list = if flow.eq_ignore_ascii_case("input") {
+        &snap.audio_inputs
+    } else {
+        &snap.audio_outputs
+    };
+    if list.is_empty() {
+        return Err("No audio devices found".to_string());
+    }
+    let cur_idx = list.iter().position(|d| d.is_default).unwrap_or(0);
+    let next = &list[(cur_idx + 1) % list.len()];
+    set_default_audio_device(&next.id)?;
+    Ok(next.name.clone())
 }
 
 pub fn get_display_summary() -> Option<DisplaySummary> {
@@ -7222,5 +7615,230 @@ SSID 2 : \n";
         super::remove_custom_game_entry(&custom_file, &covers_dir, &added.id)
             .expect("remove custom game");
         assert!(super::load_custom_games_from(&custom_file).is_empty());
+    }
+
+    #[test]
+    fn quick_resume_denylist_blocks_anticheat_and_os_processes() {
+        for name in [
+            "explorer.exe",
+            "Steam.exe",
+            "discord.exe",
+            "CouchCord.exe",
+            "EasyAntiCheat.exe",
+            "EasyAntiCheat_EOS.exe",
+            "BattlEye.exe",
+            "BEService.exe",
+            "vgk.sys",
+            "vgc.exe",
+            "csrss.exe",
+            "wininit.exe",
+            "dwm.exe",
+            "lsass.exe",
+        ] {
+            assert!(
+                super::is_quick_resume_denied_process(name),
+                "expected {name} to be denied"
+            );
+        }
+        assert!(!super::is_quick_resume_denied_process("eldenring.exe"));
+        assert!(!super::is_quick_resume_denied_process("Hades2.exe"));
+    }
+}
+
+// =============================================================================
+// Power Plans (Silent / Balanced / Turbo) & PC Quick Resume
+// =============================================================================
+
+const POWER_SCHEME_SAVER: &str = "a1841308-3541-4fab-bc81-f71556f20b4a";
+const POWER_SCHEME_BALANCED: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
+const POWER_SCHEME_HIGH: &str = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c";
+
+static SUSPENDED_PIDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+pub fn is_quick_resume_denied_process(exe_name: &str) -> bool {
+    let lower = exe_name.trim().to_ascii_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    const DENYLIST: &[&str] = &[
+        "explorer",
+        "steam",
+        "discord",
+        "couchcord",
+        "easyanticheat",
+        "battleye",
+        "beservice",
+        "vgk",
+        "vgc",
+        "csrss",
+        "wininit",
+        "dwm",
+        "lsass",
+    ];
+    DENYLIST.iter().any(|d| stem == *d || stem.contains(d))
+}
+
+pub fn get_power_plan() -> String {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if let Ok(out) = std::process::Command::new("powercfg")
+            .arg("/getactivescheme")
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            let text = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+            if text.contains(POWER_SCHEME_SAVER) || text.contains("power saver") {
+                return "silent".to_string();
+            }
+            if text.contains(POWER_SCHEME_HIGH)
+                || text.contains("high performance")
+                || text.contains("ultimate performance")
+            {
+                return "turbo".to_string();
+            }
+        }
+    }
+    "balanced".to_string()
+}
+
+pub fn set_power_plan(plan: &str) -> Result<String, String> {
+    let (normalized, guid) = match plan.trim().to_ascii_lowercase().as_str() {
+        "silent" | "saver" | "eco" => ("silent", POWER_SCHEME_SAVER),
+        "balanced" => ("balanced", POWER_SCHEME_BALANCED),
+        "turbo" | "high" | "performance" => ("turbo", POWER_SCHEME_HIGH),
+        other => return Err(format!("Unknown power plan: {other}")),
+    };
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let out = std::process::Command::new("powercfg")
+            .args(["/setactive", guid])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("Failed to invoke powercfg: {e}"))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(format!("powercfg failed: {err}"));
+        }
+        Ok(normalized.to_string())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = guid;
+        Ok(normalized.to_string())
+    }
+}
+
+pub fn get_suspended_pids() -> Vec<u32> {
+    match SUSPENDED_PIDS.lock() {
+        Ok(g) => g.clone(),
+        Err(p) => p.into_inner().clone(),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn nt_suspend_or_resume_process(pid: u32, suspend: bool) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SUSPEND_RESUME};
+
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtSuspendProcess(process_handle: windows_sys::Win32::Foundation::HANDLE) -> i32;
+        fn NtResumeProcess(process_handle: windows_sys::Win32::Foundation::HANDLE) -> i32;
+    }
+
+    // SAFETY: Standard OpenProcess(PROCESS_SUSPEND_RESUME) + NtSuspendProcess/NtResumeProcess + CloseHandle.
+    unsafe {
+        let handle = OpenProcess(PROCESS_SUSPEND_RESUME, 0, pid);
+        if handle.is_null() {
+            return Err(format!("Could not open PID {pid} for suspend/resume"));
+        }
+        let status = if suspend {
+            NtSuspendProcess(handle)
+        } else {
+            NtResumeProcess(handle)
+        };
+        CloseHandle(handle);
+        if status != 0 {
+            return Err(format!(
+                "NT {} failed for PID {pid} (status 0x{status:08X})",
+                if suspend { "suspend" } else { "resume" }
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn suspend_game_process(pid: u32) -> Result<String, String> {
+    if pid == 0 {
+        return Err("Invalid PID 0".to_string());
+    }
+    if pid == std::process::id() {
+        return Err("Refusing to suspend CouchCord itself".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(exe) = resolve_exe_name_for_pid(pid) {
+            if is_quick_resume_denied_process(&exe) {
+                return Err(format!(
+                    "Quick Resume blocked for protected/anti-cheat process: {exe}"
+                ));
+            }
+        }
+        nt_suspend_or_resume_process(pid, true)?;
+        let mut g = match SUSPENDED_PIDS.lock() {
+            Ok(x) => x,
+            Err(p) => p.into_inner(),
+        };
+        if !g.contains(&pid) {
+            g.push(pid);
+        }
+        Ok(format!("Suspended PID {pid}"))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("Quick Resume is only supported on Windows".to_string())
+    }
+}
+
+pub fn resume_game_process(pid: u32) -> Result<String, String> {
+    if pid == 0 {
+        return Err("Invalid PID 0".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        nt_suspend_or_resume_process(pid, false)?;
+        let mut g = match SUSPENDED_PIDS.lock() {
+            Ok(x) => x,
+            Err(p) => p.into_inner(),
+        };
+        g.retain(|&p| p != pid);
+        Ok(format!("Resumed PID {pid}"))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("Quick Resume is only supported on Windows".to_string())
+    }
+}
+
+pub fn resume_all_suspended_processes() {
+    let pids = {
+        let mut g = match SUSPENDED_PIDS.lock() {
+            Ok(x) => x,
+            Err(p) => p.into_inner(),
+        };
+        std::mem::take(&mut *g)
+    };
+    #[cfg(target_os = "windows")]
+    {
+        for pid in pids {
+            let _ = nt_suspend_or_resume_process(pid, false);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = pids;
     }
 }

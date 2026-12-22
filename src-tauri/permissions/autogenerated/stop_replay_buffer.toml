@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-stop-replay-buffer"
+description = "Enables the stop_replay_buffer command without any pre-configured scope."
+commands.allow = ["stop_replay_buffer"]
+
+[[permission]]
+identifier = "deny-stop-replay-buffer"
+description = "Denies the stop_replay_buffer command without any pre-configured scope."
+commands.deny = ["stop_replay_buffer"]

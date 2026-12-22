@@ -17,6 +17,8 @@
     "core:window:allow-hide",
     "core:window:allow-close",
     "core:window:allow-set-focus",
+    "core:window:allow-start-dragging",
+    "allow-start-window-drag",
     "allow-report-spotify-state",
     "allow-spotify-hide-to-background",
     "allow-spotify-unload"

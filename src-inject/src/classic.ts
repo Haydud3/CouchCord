@@ -17,6 +17,7 @@ export class ClassicUiController {
   private onReturnConsole: (() => void) | null = null;
   private onDismissOverlay: (() => void) | null = null;
   private onConfirmQuit: (() => void) | null = null;
+  private hintText = '';
 
   constructor(bridge: DiscordDomBridge, osk: ControllerOsk) {
     this.bridge = bridge;
@@ -41,11 +42,18 @@ export class ClassicUiController {
     return this.active;
   }
 
+  setHint(text: string): void {
+    if (!this.active) return;
+    this.hintText = text;
+    this.renderOverlay(this.bridge.snapshot);
+  }
+
   setActive(enabled: boolean, snap: DomBridgeSnapshot): void {
     this.active = enabled;
     document.documentElement.classList.toggle('cc-classic-mode', enabled);
 
     if (!enabled) {
+      this.hintText = '';
       this.badgeRoot.classList.add('hidden');
       this.badgeRoot.innerHTML = '';
       this.overlayMounted = false;
@@ -88,7 +96,17 @@ export class ClassicUiController {
     });
   }
 
+  private isAuthPage(): boolean {
+    const path = window.location.pathname || '';
+    return (
+      !this.bridge.snapshot.authenticated ||
+      path.startsWith('/login') ||
+      path.startsWith('/register')
+    );
+  }
+
   getActiveOverlayLayer(): HTMLElement | null {
+    if (this.isAuthPage()) return null;
     const candidates = Array.from(
       document.querySelectorAll<HTMLElement>(
         '#app-mount [class*="layer_"]:not([class*="baseLayer"]) [role="dialog"], #app-mount [class*="layer_"]:not([class*="baseLayer"]), #app-mount [role="dialog"], #app-mount [class*="standardSidebarView"]'
@@ -113,6 +131,32 @@ export class ClassicUiController {
   tagNativeFocusables(): void {
     this.clearFocusableMarkers(false);
 
+    if (this.isAuthPage()) {
+      document
+        .querySelectorAll<HTMLElement>(
+          '#app-mount button, #app-mount [role="button"], #app-mount a[href], #app-mount input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]), #app-mount textarea, #app-mount [role="searchbox"], #app-mount [role="textbox"], #app-mount [contenteditable="true"]'
+        )
+        .forEach((el) => {
+          if ((el as HTMLButtonElement).disabled || el.getAttribute('aria-disabled') === 'true') return;
+          const rect = el.getBoundingClientRect();
+          if (rect.width <= 4 || rect.height <= 4) return;
+          const tag = el.tagName;
+          const role = el.getAttribute('role');
+          const inputType =
+            tag === 'INPUT' ? ((el as HTMLInputElement).type || 'text').toLowerCase() : '';
+          const isTextbox =
+            role === 'textbox' ||
+            role === 'searchbox' ||
+            tag === 'TEXTAREA' ||
+            el.isContentEditable ||
+            (tag === 'INPUT' &&
+              ['text', 'search', 'email', 'password', 'url', 'tel', 'number'].includes(inputType));
+          el.setAttribute('data-cc-focusable', 'true');
+          el.setAttribute('data-cc-classic-col', isTextbox ? 'input' : 'messages');
+        });
+      return;
+    }
+
     const overlay = this.getActiveOverlayLayer();
     if (overlay) {
       const splitX = Math.max(260, window.innerWidth * 0.34);
@@ -132,19 +176,24 @@ export class ClassicUiController {
 
       overlay
         .querySelectorAll<HTMLElement>(
-          'button, [role="button"], [role="switch"], [role="radio"], [role="checkbox"], [role="slider"], [role="combobox"], select, a[href], input:not([role="searchbox"]), [role="textbox"]'
+          'button, [role="button"], [role="option"], [role="menuitem"], [role="switch"], [role="radio"], [role="checkbox"], [role="slider"], [role="combobox"], select, a[href], input:not([type="hidden"]), textarea, [role="searchbox"], [contenteditable="true"], [role="textbox"]'
         )
         .forEach((el) => {
           if (el.hasAttribute('data-cc-focusable')) return;
           if ((el as HTMLButtonElement).disabled || el.getAttribute('aria-disabled') === 'true') return;
           const rect = el.getBoundingClientRect();
           if (rect.width <= 4 || rect.height <= 4) return;
+          const tag = el.tagName;
+          const role = el.getAttribute('role');
+          const inputType =
+            tag === 'INPUT' ? ((el as HTMLInputElement).type || 'text').toLowerCase() : '';
           const isTextbox =
-            el.getAttribute('role') === 'textbox' ||
-            (el.tagName === 'INPUT' &&
-              ['text', 'search', 'email', 'password', 'url'].includes(
-                ((el as HTMLInputElement).type || 'text').toLowerCase()
-              ));
+            role === 'textbox' ||
+            role === 'searchbox' ||
+            tag === 'TEXTAREA' ||
+            el.isContentEditable ||
+            (tag === 'INPUT' &&
+              ['text', 'search', 'email', 'password', 'url', 'tel', 'number'].includes(inputType));
           el.setAttribute('data-cc-focusable', 'true');
           el.setAttribute('data-cc-classic-col', isTextbox ? 'input' : 'messages');
         });
@@ -179,10 +228,16 @@ export class ClassicUiController {
         el.setAttribute('data-cc-classic-col', 'messages');
       });
 
-    // 4. Text Input Box
+    // 4. Text Input Boxes (composers, search boxes, native form fields)
     document
-      .querySelectorAll<HTMLElement>('[role="textbox"][contenteditable="true"], [role="textbox"]')
+      .querySelectorAll<HTMLElement>(
+        '[role="textbox"][contenteditable="true"], [role="textbox"], [role="searchbox"], textarea, [contenteditable="true"], input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"])'
+      )
       .forEach((el) => {
+        if (el.hasAttribute('data-cc-focusable')) return;
+        if ((el as HTMLButtonElement).disabled) return;
+        const rect = el.getBoundingClientRect();
+        if (rect.width <= 4 || rect.height <= 4) return;
         el.setAttribute('data-cc-focusable', 'true');
         el.setAttribute('data-cc-classic-col', 'input');
       });
@@ -222,6 +277,7 @@ export class ClassicUiController {
       </button>
       <div class="cc-classic-bar">
         <span><b class="cc-bumper">L1 / R1</b> Column: <span data-cc-classic-col-label></span></span>
+        <span class="cc-classic-hint" data-cc-classic-hint></span>
         <span><b class="cc-glyph cc-cross">✕</b> Select / Keyboard</span>
         <span><b class="cc-glyph cc-circle">○</b> Back</span>
         <span><b class="cc-glyph cc-square">□</b> <span data-cc-classic-mute-label></span></span>
@@ -256,6 +312,16 @@ export class ClassicUiController {
       void ipc.toggleMaximize();
     });
 
+    this.badgeRoot.querySelector('.cc-classic-mac-dock')?.addEventListener('mousedown', (e) => {
+      const me = e as MouseEvent;
+      if (me.button !== 0) return;
+      if (document.documentElement.classList.contains('cc-maximized')) return;
+      const target = me.target as HTMLElement | null;
+      if (target?.closest('button, a, input, [data-cc-focusable]')) return;
+      me.preventDefault();
+      void ipc.startWindowDrag();
+    });
+
     this.badgeRoot
       .querySelector('#cc-return-console-btn')
       ?.addEventListener('click', () => {
@@ -271,8 +337,11 @@ export class ClassicUiController {
   private renderOverlay(snap: DomBridgeSnapshot): void {
     this.ensureOverlayMounted();
 
+    const authPage = this.isAuthPage();
     const inModal = this.hasActiveOverlayLayer();
-    const colLabel = inModal
+    const colLabel = authPage
+      ? 'Sign In'
+      : inModal
       ? this.getActiveColumn() === 'channels'
         ? 'Settings Menu'
         : this.getActiveColumn() === 'input'
@@ -286,6 +355,12 @@ export class ClassicUiController {
       ? 'Messages'
       : 'Message Box';
 
+    const returnBtn = this.badgeRoot.querySelector<HTMLElement>('#cc-return-console-btn');
+    const onAuthRoute =
+      window.location.pathname.startsWith('/login') ||
+      window.location.pathname.startsWith('/register');
+    if (returnBtn) returnBtn.style.display = authPage && onAuthRoute ? 'none' : '';
+
     const hideBtn = this.badgeRoot.querySelector<HTMLButtonElement>('[data-cc-classic-win="hide"]');
     if (hideBtn) {
       hideBtn.title = snap.inVoice
@@ -295,6 +370,11 @@ export class ClassicUiController {
 
     const colEl = this.badgeRoot.querySelector<HTMLElement>('[data-cc-classic-col-label]');
     if (colEl) colEl.textContent = colLabel;
+    const hintEl = this.badgeRoot.querySelector<HTMLElement>('[data-cc-classic-hint]');
+    if (hintEl) {
+      hintEl.textContent = this.hintText;
+      hintEl.style.display = this.hintText ? '' : 'none';
+    }
     const muteEl = this.badgeRoot.querySelector<HTMLElement>('[data-cc-classic-mute-label]');
     if (muteEl) muteEl.textContent = snap.selfMuted ? 'Unmute' : 'Mute';
     const deafEl = this.badgeRoot.querySelector<HTMLElement>('[data-cc-classic-deaf-label]');

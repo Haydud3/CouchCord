@@ -14,9 +14,12 @@ PCs plugged into living-room TVs are great for gaming, but desktop Discord, Wind
 ## Features
 
 ### Discord Console Mode & Voice Hub (`HUD_ACTIVE`)
-- **6-Tab Console HUD:** Navigate **Voice Hub**, **Friends & DMs**, **Servers**, **Music**, **System**, and **Settings** smoothly using D-Pad / Left Stick spatial 2D focus (`160ms` auto-repeat) and `L1`/`R1` tab switching.
+- **5-Tab Console HUD:** Navigate **Voice Hub**, **Friends**, **Servers**, **Music**, and **Settings** smoothly using D-Pad / Left Stick spatial 2D focus (`160ms` auto-repeat) and `L1`/`R1` tab switching.
+- **Simple Controller Studio:** Settings → Controller opens a plain **My Controller** view with connection/battery status, one-press tuning presets (Balanced, FPS, Racing, Fighting, Couch & Media), gyro calibration, rumble test, driver setup only when needed, and an **Advanced Studio** gate for remapping, macros, touchpad/gyro tuning, lightbar/vibration and per-game profiles.
+- **Optional Control Center:** Settings → System & More has a persisted **Control Center** toggle (default Off). When enabled it adds one curated Control Center category with Wi-Fi/Bluetooth/TV display/power quick controls, game/chat and per-app audio mix, Capture & Media shortcuts with Quick Resume and notifications, and Memory & Recovery tools.
 - **Voice Hub:** Live call participants with real-time green speaking rings, per-user `Left`/`Right` volume sliders, quick Mute/Deafen/Leave controls, occupied server voice rooms surfaced first, incoming call banner, and 1-tap Friend Call / Quick-Ping presets.
 - **Controller Sound Effects & Visual Polish:** Optional UI audio feedback, 10-foot TV typography, `3px` focus rings, and configurable translucent glass opacity.
+- **Sound & Mic:** Per-app audio mixer is permanently available in Settings → Sound & Mic, alongside game/chat balance and the everyday voice controls.
 
 ### `264×224` Click-Through Voice PiP (`PIP_VOICE`)
 - Dismissing CouchCord while connected to a voice call automatically shrinks the overlay into a compact **`264×224`** top-left click-through Picture-in-Picture widget (`set_ignore_cursor_events(true)`).
@@ -60,13 +63,18 @@ Built specifically for living-room TV rigs:
 | **`L2` / `R2`** | Shift / Symbols in OSK, or Spotify Music views / Play-Next quick control |
 | **`L3 + R3` / Share / `F9`** | Minimize to `264×224` Voice PiP (if in call) or hide to tray |
 | **Options (Start) / `Tab` / `F10`** | Toggle Console Mode vs. Classic UI (or Send in OSK) |
+| **`PS + Circle` / `F11`** | Open Capture Studio |
+| **`PS + Cross` / `F12`** | Open the radial action wheel |
+
+Capture Studio defaults to a 120-second replay buffer. “Save Last” stays unavailable until that much footage has been recorded, and saved clips can be watched with **Preview** in the gallery.
 
 ---
 
 ## DS4Windows Auto-Isolation Disclosure (Windows)
 
 When CouchCord detects a DS4Windows installation at `%APPDATA%\DS4Windows\`, it automatically writes an input-isolation profile (`Profiles\CouchCord.xml`) and registers `couchcord.exe` in `Auto Profiles.xml`:
-- While CouchCord is focused (`HUD_ACTIVE` or `OSK_ONLY`), DS4Windows keeps your virtual DS4 controller connected (preventing in-game "controller disconnected" popups), unbinds all virtual controller buttons and analog sticks so background games receive zero stray input, and maps D-Pad/face/bumper actions to CouchCord's keyboard navigation (`Arrow` keys, `Enter`, `Escape`, `F3`–`F10`) while preserving your `PS + Triangle` toggle macro.
+- While CouchCord is focused (`HUD_ACTIVE` or `OSK_ONLY`), DS4Windows keeps your virtual DS4 controller connected (preventing in-game "controller disconnected" popups), unbinds all virtual controller buttons and analog sticks so background games receive zero stray input, and maps D-Pad/face/bumper actions to CouchCord's keyboard navigation (`Arrow` keys, `Enter`, `Escape`, `F3`–`F12`) while preserving your `PS + Triangle` toggle macro.
+- If your controller driver does not expose the PS/Guide button to CouchCord, map `PS + Circle` to `F11` and `PS + Cross` to `F12` in that driver's macro settings.
 - When you dismiss CouchCord to `PIP_VOICE` or `HIDDEN`, Windows focus (`SetForegroundWindow`) and your normal DS4Windows game profile are restored automatically.
 - *Note:* If DS4Windows is already running elevated when CouchCord first sets this up, restart DS4Windows once so it reloads `Auto Profiles.xml`.
 

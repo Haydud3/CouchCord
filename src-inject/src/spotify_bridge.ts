@@ -10,6 +10,12 @@ interface SpCollection {
   isActive: boolean;
 }
 
+interface SpDevice {
+  id: string;
+  name: string;
+  active: boolean;
+}
+
 interface SpTrack {
   id: string;
   title: string;
@@ -45,6 +51,8 @@ interface SpStatePayload {
   activeLyricIndex: number | null;
   activeView: string;
   searchQuery: string;
+  devices: SpDevice[];
+  activeDeviceName: string;
 }
 
 function dedupeArtistText(raw: string): string {
@@ -269,6 +277,14 @@ function initSpotifyBridge(): void {
     closeOsk();
     void spInvoke('spotify_hide_to_background');
   };
+
+  bar.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, a, input, [role="button"]')) return;
+    e.preventDefault();
+    void spInvoke('start_window_drag');
+  });
 
   bar.querySelector('#cc-sp-unload')?.addEventListener('click', () => {
     closeOsk();
@@ -685,8 +701,9 @@ function initSpotifyBridge(): void {
   const scrape = (): SpStatePayload => {
     const path = window.location.pathname || '';
     const host = window.location.hostname || '';
+    const isAccountsHost = host.includes('accounts.spotify.com');
     const isLoginRoute =
-      host.includes('accounts.spotify.com') ||
+      isAccountsHost ||
       path.startsWith('/login') ||
       path.startsWith('/authorize');
     const hasLoginBtn = Boolean(
@@ -701,11 +718,20 @@ function initSpotifyBridge(): void {
         '[data-testid="now-playing-widget"], [data-testid="left-sidebar"], [data-testid="your-library"], [data-testid="top-bar"]'
       )
     );
-    const needsLogin = isLoginRoute || (hasLoginBtn && !hasUserWidget);
-    const authenticated = !needsLogin && (hasUserWidget || hasNowPlayingWidget || hasPlayerShell);
+    const needsLogin = isAccountsHost ? true : isLoginRoute || (hasLoginBtn && !hasUserWidget);
+    const authenticated = isAccountsHost
+      ? false
+      : !needsLogin && (hasUserWidget || hasNowPlayingWidget || hasPlayerShell);
+
+    const backBtn = bar.querySelector<HTMLButtonElement>('#cc-sp-back');
+    if (backBtn) {
+      backBtn.textContent = isAccountsHost
+        ? 'Cancel / Return to CouchCord'
+        : 'Back to CouchCord';
+    }
 
     lastNeedsLogin = needsLogin;
-    const showClassicChrome = classicUi || needsLogin;
+    const showClassicChrome = isAccountsHost || classicUi || needsLogin;
     bar.classList.toggle('hidden', !showClassicChrome);
     hintsBar.classList.toggle('hidden', !showClassicChrome);
     if (!showClassicChrome && oskOpen) {
@@ -1205,8 +1231,82 @@ function initSpotifyBridge(): void {
       lyricsLines,
       activeLyricIndex,
       activeView,
-      searchQuery
+      searchQuery,
+      devices: deviceCache,
+      activeDeviceName
     };
+  };
+
+  let deviceCache: SpDevice[] = [];
+  let activeDeviceName = '';
+
+  const findDevicePickerButton = (): HTMLElement | null =>
+    document.querySelector<HTMLElement>(
+      '[data-testid="device-picker-button"], [data-testid="connect-device-button"], button[aria-label*="Connect to a device" i], [data-testid="now-playing-bar"] button[aria-label*="device" i]'
+    );
+
+  const deviceNameFor = (el: HTMLElement): string => {
+    const raw = (el.getAttribute('aria-label') || el.textContent || '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return raw
+      .replace(/^(connect to|play on|transfer to|switch to)\s+/i, '')
+      .replace(/\s*(current device|this device|active|connected)$/i, '')
+      .trim();
+  };
+
+  const deviceMenuItems = (): HTMLElement[] => {
+    const roots = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '[data-testid="device-picker"], [data-testid="device-list"], [data-testid*="device-picker"], [aria-label*="device" i][role="dialog"], [role="dialog"]'
+      )
+    ).filter((el) => {
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return false;
+      const txt = (el.textContent || '').toLowerCase();
+      return (
+        txt.includes('device') ||
+        txt.includes('connect') ||
+        txt.includes('computer') ||
+        txt.includes('speaker') ||
+        txt.includes('tv')
+      );
+    });
+    const items: HTMLElement[] = [];
+    for (const root of roots) {
+      const candidates = Array.from(
+        root.querySelectorAll<HTMLElement>('[role="menuitem"], [role="option"], [role="button"], button')
+      );
+      for (const el of candidates) {
+        const r = el.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) continue;
+        const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!text || text.length > 80) continue;
+        if (/download|premium|learn more|browse|what's new|log out|help/i.test(text)) continue;
+        if (items.some((existing) => existing === el || existing.contains(el) || el.contains(existing))) continue;
+        items.push(el);
+      }
+    }
+    return items;
+  };
+
+  const scrapeDevices = (): SpDevice[] => {
+    const found: SpDevice[] = [];
+    const seen = new Set<string>();
+    deviceMenuItems().forEach((item, idx) => {
+      const name = deviceNameFor(item);
+      if (!name || seen.has(name.toLowerCase())) return;
+      const raw = `${item.textContent || ''} ${item.getAttribute('aria-label') || ''}`.toLowerCase();
+      const active =
+        item.getAttribute('aria-checked') === 'true' ||
+        /current device|this device|active|connected/i.test(raw) ||
+        Boolean(
+          item.querySelector('[data-testid*="check" i], svg[aria-label*="check" i]')
+        );
+      seen.add(name.toLowerCase());
+      found.push({ id: `sp-device-${idx}`, name, active });
+    });
+    return found;
   };
 
   const pushState = (force = false) => {
@@ -1319,6 +1419,44 @@ function initSpotifyBridge(): void {
     } else if (action === 'sync') {
       pushState(true);
       window.setTimeout(() => pushState(true), 450);
+    } else if (action === 'fetch-devices') {
+      const existing = scrapeDevices();
+      const btn = findDevicePickerButton();
+      if (existing.length === 0 && btn) btn.click();
+      const applyDevices = () => {
+        const found = scrapeDevices();
+        if (found.length > 0) deviceCache = found;
+        const active = found.find((d) => d.active);
+        if (active) activeDeviceName = active.name;
+        pushState(true);
+      };
+      window.setTimeout(applyDevices, existing.length > 0 ? 40 : 300);
+      window.setTimeout(applyDevices, 750);
+    } else if (action === 'select-device' && value) {
+      const want = value.trim().toLowerCase();
+      const items = deviceMenuItems();
+      const btn = findDevicePickerButton();
+      if (items.length === 0 && btn) btn.click();
+      const choose = () => {
+        const menu = deviceMenuItems();
+        const target =
+          menu.find((el) => deviceNameFor(el).toLowerCase() === want) ||
+          menu.find((el) => deviceNameFor(el).toLowerCase().includes(want)) ||
+          menu[Number(value)];
+        if (!target) return false;
+        const chosenName = deviceNameFor(target) || value;
+        target.click();
+        activeDeviceName = chosenName;
+        deviceCache = deviceCache.map((d) => ({ ...d, active: d.name === chosenName }));
+        window.setTimeout(() => pushState(true), 260);
+        window.setTimeout(() => pushState(true), 850);
+        return true;
+      };
+      if (!choose()) {
+        window.setTimeout(() => {
+          if (!choose()) pushState(true);
+        }, 280);
+      }
     } else if (action === 'set-volume' && num !== null) {
       const targetPct = Math.max(0, Math.min(100, num));
       const volBar = document.querySelector<HTMLElement>('[data-testid="volume-bar"]');

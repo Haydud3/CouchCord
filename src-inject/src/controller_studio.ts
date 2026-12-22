@@ -5,6 +5,8 @@ import type {
   Ds4XmlScanItem,
   GameLibraryEntry,
   GyroAimTrigger,
+  MacroSequence,
+  MacroStep,
   MacroTriggerMode,
   NativeControllerState,
   OutputMode,
@@ -15,6 +17,7 @@ import type {
   TriggerTuning,
   UninstallPlanSummary
 } from './types';
+import { DEFAULT_RADIAL_SLICES } from './radial';
 
 export type StudioSubTab = 'curves' | 'mapping' | 'lightbar' | 'autoprofiles';
 
@@ -28,6 +31,8 @@ export interface StudioRenderContext {
   macroEditId: string | null;
   studioSaving: boolean;
   nativePad: NativeControllerState | null;
+  nativePads?: NativeControllerState[];
+  selectedPadKey?: string | null;
   gameLibrary: GameLibraryEntry[];
   runningApps: RunningAppInfo[];
   rumbleTestActive: boolean;
@@ -56,7 +61,13 @@ const REMAP_SOURCES: Array<{ id: string; label: string }> = [
   { id: 'options', label: 'Options / Start' },
   { id: 'touch_left', label: 'Touchpad Left' },
   { id: 'touch_right', label: 'Touchpad Right' },
-  { id: 'mute', label: 'DualSense Mic' }
+  { id: 'mute', label: 'DualSense Mic' },
+  { id: 'ps_north', label: 'PS + Triangle' },
+  { id: 'ps_west', label: 'PS + Square' },
+  { id: 'ps_south', label: 'PS + Cross' },
+  { id: 'ps_east', label: 'PS + Circle' },
+  { id: 'ps_share', label: 'PS + Share' },
+  { id: 'ps_options', label: 'PS + Options' }
 ];
 
 const QUICK_KEY_CHIPS: Array<{ kind: 'keyboard_key' | 'mouse_button' | 'gamepad_button'; value: string; label: string }> = [
@@ -72,6 +83,31 @@ const QUICK_KEY_CHIPS: Array<{ kind: 'keyboard_key' | 'mouse_button' | 'gamepad_
   { kind: 'gamepad_button', value: 'east', label: 'Pad B' },
   { kind: 'gamepad_button', value: 'west', label: 'Pad X' },
   { kind: 'gamepad_button', value: 'north', label: 'Pad Y' }
+];
+
+const COUCH_MACRO_LIBRARY: Array<{ id: string; name: string; action: string; label: string }> = [
+  { id: 'cc-audio-out', name: 'Audio Output Cycle', action: 'cycle_audio_output', label: 'Audio Out' },
+  { id: 'cc-audio-in', name: 'Mic Input Cycle', action: 'cycle_audio_input', label: 'Mic In' },
+  { id: 'cc-vol-up', name: 'Volume +', action: 'volume_up', label: 'Vol +' },
+  { id: 'cc-vol-down', name: 'Volume −', action: 'volume_down', label: 'Vol −' },
+  { id: 'cc-sys-mute', name: 'System Mute', action: 'system_mute_toggle', label: 'Sys Mute' },
+  { id: 'cc-disc-mute', name: 'Discord Mute', action: 'discord_mute_toggle', label: 'Discord Mute' },
+  { id: 'cc-disc-deafen', name: 'Discord Deafen', action: 'discord_deafen_toggle', label: 'Deafen' },
+  { id: 'cc-refocus', name: 'Return to Game', action: 'refocus_game', label: 'Return Game' },
+  { id: 'cc-hdr', name: 'Toggle HDR', action: 'toggle_hdr', label: 'Toggle HDR' },
+  { id: 'cc-alt-enter', name: 'Alt+Enter (Fullscreen)', action: 'alt_enter', label: 'Alt+Enter' },
+  { id: 'cc-media-pp', name: 'Media Play/Pause', action: 'media_play_pause', label: 'Play/Pause' },
+  { id: 'cc-media-next', name: 'Media Next', action: 'media_next', label: 'Next Track' },
+  { id: 'cc-toggle-hud', name: 'Toggle HUD', action: 'toggle_hud', label: 'Toggle HUD' },
+  { id: 'cc-toggle-osk', name: 'Toggle OSK', action: 'toggle_osk', label: 'Toggle OSK' },
+  { id: 'cc-open-radial', name: 'Radial Action Wheel', action: 'open_radial', label: 'Radial Wheel' },
+  { id: 'cc-open-studio', name: 'Open Create Studio', action: 'open_capture_studio', label: 'Create Studio' },
+  { id: 'cc-quick-clip', name: 'Save Quick Clip', action: 'quick_clip', label: 'Quick Clip' },
+  { id: 'cc-open-drawer', name: 'Quick HUD Drawer', action: 'open_quick_drawer', label: 'Quick Drawer' },
+  { id: 'cc-air-mouse', name: 'Toggle Air Mouse', action: 'toggle_air_mouse', label: 'Air Mouse' },
+  { id: 'cc-toggle-classic', name: 'Switch Console / Desktop View', action: 'toggle_classic_ui', label: 'Classic UI' },
+  { id: 'cc-disconnect-bt', name: 'Disconnect Bluetooth Controllers', action: 'disconnect_controller', label: 'Disconnect Pads' },
+  { id: 'cc-force-kill', name: 'Force Kill Game', action: 'force_kill_game', label: 'Force Kill' }
 ];
 
 const LIGHTBAR_SWATCHES: Array<{ name: string; r: number; g: number; b: number }> = [
@@ -93,6 +129,131 @@ function esc(value: string): string {
 
 function escAttr(value: string): string {
   return esc(value).replace(/'/g, '&#39;');
+}
+
+const RADIAL_ACTION_LABELS: Record<string, string> = {
+  'discord_mute_toggle': 'Mute Discord Mic',
+  'toggle-mute': 'Mute Discord Mic',
+  'discord_deafen_toggle': 'Deafen Discord',
+  'toggle-deafen': 'Deafen Discord',
+  'take_screenshot': 'Screenshot',
+  'cap-screenshot': 'Screenshot',
+  'quick_clip': 'Save Quick Clip',
+  'cap-save-replay': 'Save Quick Clip',
+  'open_capture_studio': 'Open Create Studio',
+  'open-capture-studio': 'Open Create Studio',
+  'open_quick_drawer': 'Quick HUD Drawer',
+  'drawer-toggle': 'Quick HUD Drawer',
+  'open_radial': 'Radial Wheel',
+  'toggle_air_mouse': 'Toggle Air Mouse',
+  'toggle-air-mouse': 'Toggle Air Mouse',
+  'refocus_game': 'Return to Game',
+  'refocus-game': 'Return to Game',
+  'alt_enter': 'Alt+Enter Fullscreen',
+  'alt-enter': 'Alt+Enter Fullscreen',
+  'cycle_audio_output': 'Cycle Audio Output',
+  'cycle-audio-output': 'Cycle Audio Output',
+  'audio-profile-night': 'Night Audio Profile',
+  'wake_tv_cec': 'Wake TV (HDMI-CEC)',
+  'wake-tv-cec': 'Wake TV (HDMI-CEC)',
+  'toggle_hud': 'Toggle HUD',
+  'toggle_osk': 'Toggle OSK'
+};
+
+export function friendlyControllerType(pad: NativeControllerState | null | undefined): string {
+  if (!pad?.connected) return 'No Native Pad';
+  const kind = (pad.kind || '').toLowerCase();
+  const name = pad.name || '';
+  const lower = name.toLowerCase();
+  if (kind === 'dualsense' || lower.includes('dualsense')) {
+    return lower.includes('edge') ? 'DualSense Edge' : 'DualSense';
+  }
+  if (
+    kind === 'ds4' ||
+    lower.includes('dualshock') ||
+    lower.includes('dual shock') ||
+    (lower.includes('wireless controller') && !lower.includes('xbox'))
+  ) {
+    return 'DualShock 4';
+  }
+  if (kind === 'xinput' || lower.includes('xbox')) {
+    if (lower.includes('360')) return 'Xbox 360 Controller';
+    if (lower.includes('elite')) return 'Xbox Elite Controller';
+    if (lower.includes('wireless')) return 'Xbox Wireless Controller';
+    return 'Xbox Controller';
+  }
+  return kind ? kind.charAt(0).toUpperCase() + kind.slice(1) : 'Controller';
+}
+
+export function describeMacroStep(step: MacroStep): { label: string; detail: string } {
+  switch (step.action) {
+    case 'couch_action':
+      return {
+        label: 'CouchCord Action',
+        detail: COUCH_MACRO_LIBRARY.find((item) => item.action === step.value)?.name || step.value
+      };
+    case 'launch_application':
+      return { label: 'Launch Application', detail: step.value };
+    case 'key_tap':
+      return { label: 'Tap Key', detail: step.value };
+    case 'key_down':
+      return { label: 'Hold Key', detail: `${step.value} (down)` };
+    case 'key_up':
+      return { label: 'Release Key', detail: `${step.value} (up)` };
+    case 'mouse_click':
+      return {
+        label: 'Mouse Click',
+        detail: step.value.toUpperCase() === 'RIGHT' ? 'Right Click' : 'Left Click'
+      };
+    case 'pad_tap':
+      return { label: 'Controller Tap', detail: step.value };
+    case 'wait_ms':
+      return { label: 'Wait', detail: `${step.value} ms` };
+    default:
+      return { label: step.action, detail: step.value };
+  }
+}
+
+export function radialActionLabel(action: string): string {
+  return RADIAL_ACTION_LABELS[action] || action;
+}
+
+export const RADIAL_EDITOR_ACTIONS: Array<{ action: string; label: string; icon: string }> = [
+  { action: 'toggle-mute', label: 'Mute Discord Mic', icon: '🎤' },
+  { action: 'toggle-deafen', label: 'Deafen Discord', icon: '🎧' },
+  { action: 'cap-screenshot', label: 'Screenshot', icon: '📸' },
+  { action: 'cap-save-replay', label: 'Save Quick Clip', icon: '🎬' },
+  { action: 'drawer-toggle', label: 'Quick HUD Drawer', icon: '⚡' },
+  { action: 'open-capture-studio', label: 'Create Studio', icon: '🎞️' },
+  { action: 'toggle-air-mouse', label: 'Toggle Air Mouse', icon: '🖱️' },
+  { action: 'refocus-game', label: 'Return to Game', icon: '🖥️' },
+  { action: 'cycle-audio-output', label: 'Cycle Audio Output', icon: '🔊' },
+  { action: 'audio-profile-night', label: 'Night Audio Profile', icon: '🌙' },
+  { action: 'wake-tv-cec', label: 'Wake TV (HDMI-CEC)', icon: '📺' },
+  { action: 'alt-enter', label: 'Alt+Enter Fullscreen', icon: '⛶' }
+];
+
+function macroTriggerLabels(profile: ControllerProfile, macroId: string): string[] {
+  return profile.mappings
+    .filter(
+      (mapping) =>
+        mapping.targetKind === 'macro' &&
+        (mapping.macroId === macroId || mapping.targetValue === macroId)
+    )
+    .map((mapping) => REMAP_SOURCES.find((source) => source.id === mapping.source)?.label || mapping.source);
+}
+
+export function macroActionSummary(macro: MacroSequence): string[] {
+  return macro.steps.map((step) => {
+    const desc = describeMacroStep(step);
+    return `${desc.label}: ${desc.detail}`;
+  });
+}
+
+export function macroSummaryText(profile: ControllerProfile, macro: MacroSequence): string {
+  const triggers = macroTriggerLabels(profile, macro.id);
+  const actions = macroActionSummary(macro);
+  return `When ${triggers.length ? triggers.join(' / ') : 'Unassigned'} → ${actions.join(' → ') || 'No action'}`;
 }
 
 export function evalStickCurve(x: number, kind: StickCurveKind): number {
@@ -500,7 +661,10 @@ function formatRuleSummary(profile: ControllerProfile, source: string): string {
   if (rule.targetKind === 'unbound') return 'Unbound (Muted)';
   if (rule.targetKind === 'macro') {
     const mac = profile.macros.find((m) => m.id === rule.macroId || m.id === rule.targetValue);
-    return mac ? `Macro: ${mac.name}` : 'Macro';
+    if (!mac) return 'Macro (missing)';
+    const actions = macroActionSummary(mac);
+    const triggerNote = rule.source === 'share' || rule.source === 'ps_share' ? `Action: ${actions.join(' → ') || 'No action'}` : `${mac.name}: ${actions.join(' → ') || 'No action'}`;
+    return triggerNote;
   }
   if (rule.targetKind === 'keyboard_key') return `Key: ${rule.targetValue}`;
   if (rule.targetKind === 'mouse_button') return `Mouse: ${rule.targetValue}`;
@@ -577,6 +741,13 @@ function renderOutputEmulationStrip(profile: ControllerProfile): string {
             )
           : '<div class="cc-studio-tune-sub">Passthrough leaves physical hardware uncloaked and uses zero virtual controllers.</div>'
       }
+      ${renderToggleChip(
+        'studio-mute-discord',
+        'DualSense Mic-Mute Button → Auto-Mute Discord',
+        'Pressing the physical mic button under the PlayStation logo toggles Discord mute',
+        profile.muteButtonDiscord !== false,
+        'muteButtonDiscord'
+      )}
     </div>
   `;
 }
@@ -590,9 +761,9 @@ function renderMappingSubTab(ctx: StudioRenderContext, profile: ControllerProfil
   const tpY = Math.round((pad?.touchY ?? 0.5) * 100);
 
   const tpModeLabels: Record<TouchpadMode, string> = {
-    touch_mouse: 'Touch Mouse + Scroll',
-    zone_buttons: 'Left/Right Zone Buttons',
-    passthrough: 'Native Passthrough'
+    touch_mouse: 'PC Mouse + Scroll',
+    zone_buttons: 'Touchpad Left/Right Buttons',
+    passthrough: 'Touchpad (Default)'
   };
   const gyroTriggers: Record<GyroAimTrigger, string> = {
     air_mouse_only: 'Air Mouse Chord Only',
@@ -605,6 +776,7 @@ function renderMappingSubTab(ctx: StudioRenderContext, profile: ControllerProfil
     while_held: 'Repeat While Held',
     toggle: 'Toggle On/Off'
   };
+  const macroSummary = (macro: MacroSequence): string => macroSummaryText(profile, macro);
 
   return `
     <div class="cc-studio-section">
@@ -615,9 +787,16 @@ function renderMappingSubTab(ctx: StudioRenderContext, profile: ControllerProfil
         <div class="cc-studio-capture-banner">
           <div>
             <strong>Capturing Binding for ${esc(REMAP_SOURCES.find((s) => s.id === captureSource)?.label || captureSource)}</strong>
-            <div class="cc-studio-tune-sub">Press any physical keyboard key now, click a chip below, or press Circle / Esc to cancel.</div>
+            <div class="cc-studio-tune-sub">Press any keyboard key now, choose a preset below, or press Type a Key to use the controller keyboard. Circle / Esc cancels.</div>
           </div>
           <div class="cc-studio-capture-chips">
+            <button type="button"
+                    class="cc-btn cc-btn-sm cc-btn-primary"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="studio-chip-type-key"
+                    data-cc-studio-capture-osk="true">
+              ⌨ Type a Key
+            </button>
             ${QUICK_KEY_CHIPS.map(
               (chip, idx) => `
               <button type="button"
@@ -638,7 +817,7 @@ function renderMappingSubTab(ctx: StudioRenderContext, profile: ControllerProfil
                       data-cc-focus-key="studio-chip-mac-${idx}"
                       data-cc-studio-bind-kind="macro"
                       data-cc-studio-bind-val="${escAttr(mac.id)}">
-                Macro: ${esc(mac.name)}
+                Macro: ${esc(mac.name)} (${esc(macroSummary(mac))})
               </button>
             `
             ).join('')}
@@ -707,16 +886,27 @@ function renderMappingSubTab(ctx: StudioRenderContext, profile: ControllerProfil
               : `
             <div class="cc-studio-macro-list">
               ${macroList
-                .map(
-                  (m) => `
+                .map((m) => {
+                  const triggers = macroTriggerLabels(profile, m.id);
+                  const actions = macroActionSummary(m);
+                  return `
                 <div class="cc-studio-macro-item ${editMacro?.id === m.id ? 'is-active' : ''}">
                   <button type="button"
                           class="cc-studio-macro-select"
                           data-cc-focusable="true"
                           data-cc-focus-key="studio-mac-sel-${escAttr(m.id)}"
+                          title="${escAttr(macroSummary(m))}"
                           data-cc-studio-macro-sel="${escAttr(m.id)}">
-                    <strong>${esc(m.name)}</strong>
-                    <span>${esc(macroModes[m.mode])} • ${m.steps.length} steps</span>
+                    <strong class="cc-studio-macro-name">${esc(m.name)}</strong>
+                    <span class="cc-studio-macro-combo-line">
+                      <span class="cc-studio-macro-tag when">WHEN</span>
+                      <span class="cc-studio-macro-combo">${triggers.length ? triggers.map((t) => `<b>${esc(t)}</b>`).join('<i> + </i>') : '<em>Unassigned — pick a trigger below</em>'}</span>
+                    </span>
+                    <span class="cc-studio-macro-combo-line">
+                      <span class="cc-studio-macro-tag then">THEN</span>
+                      <span class="cc-studio-macro-action">${actions.length ? actions.map((a) => `<b>${esc(a)}</b>`).join('<i> → </i>') : '<em>No action steps</em>'}</span>
+                    </span>
+                    <span class="cc-studio-macro-meta">${esc(macroModes[m.mode])} • ${m.steps.length} step${m.steps.length === 1 ? '' : 's'}</span>
                   </button>
                   <button type="button"
                           class="cc-btn cc-btn-sm cc-btn-danger"
@@ -726,8 +916,8 @@ function renderMappingSubTab(ctx: StudioRenderContext, profile: ControllerProfil
                     Del
                   </button>
                 </div>
-              `
-                )
+              `;
+                })
                 .join('')}
             </div>
           `
@@ -746,31 +936,123 @@ function renderMappingSubTab(ctx: StudioRenderContext, profile: ControllerProfil
                   Mode: ${esc(macroModes[editMacro.mode])}
                 </button>
               </div>
+              <div class="cc-studio-macro-summary-card">
+                <div class="cc-studio-macro-combo-line">
+                  <span class="cc-studio-macro-tag when">WHEN</span>
+                  <span class="cc-studio-macro-combo">
+                    ${(() => {
+                      const triggers = macroTriggerLabels(profile, editMacro.id);
+                      return triggers.length
+                        ? triggers.map((t) => `<b>${esc(t)}</b>`).join('<i> + </i>')
+                        : '<em>No combo bound yet — click a trigger chip below</em>';
+                    })()}
+                  </span>
+                </div>
+                <div class="cc-studio-macro-combo-line">
+                  <span class="cc-studio-macro-tag then">THEN</span>
+                  <span class="cc-studio-macro-action">
+                    ${(() => {
+                      const actions = macroActionSummary(editMacro);
+                      return actions.length
+                        ? actions.map((a) => `<b>${esc(a)}</b>`).join('<i> → </i>')
+                        : '<em>No steps — add an action below</em>';
+                    })()}
+                  </span>
+                </div>
+              </div>
               <div class="cc-studio-step-list">
                 ${editMacro.steps
-                  .map(
-                    (st, i) => `
+                  .map((st, i) => {
+                    const desc = describeMacroStep(st);
+                    return `
                   <div class="cc-studio-step-pill">
-                    <span>${i + 1}. ${esc(st.action)}: <strong>${esc(st.value)}</strong> (${st.delayMs}ms)</span>
+                    <span class="cc-studio-step-text">
+                      <span class="cc-studio-step-num">${i + 1}</span>
+                      <strong>${esc(desc.label)}</strong>
+                      <span class="cc-studio-step-detail">${esc(desc.detail)}</span>
+                      <span class="cc-studio-step-delay">${st.delayMs > 0 ? `+${st.delayMs}ms pause` : ''}</span>
+                    </span>
                     <button type="button"
                             class="cc-mini-btn"
                             data-cc-focusable="true"
                             data-cc-focus-key="studio-step-del-${i}"
                             data-cc-studio-step-del="${editMacro.id}:${i}">×</button>
                   </div>
-                `
-                  )
+                `;
+                  })
                   .join('')}
               </div>
               <div class="cc-studio-capture-chips">
                 <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="studio-mstep-key" data-cc-studio-mstep="${escAttr(editMacro.id)}:key_tap">+ Key Step (OSK)</button>
+                <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="studio-mstep-app" data-cc-studio-mstep="${escAttr(editMacro.id)}:launch_application">+ Launch Application</button>
                 <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="studio-mstep-click" data-cc-studio-mstep="${escAttr(editMacro.id)}:mouse_click">+ Left Click</button>
+                <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="studio-mstep-couch" data-cc-studio-mstep="${escAttr(editMacro.id)}:couch_action">+ Couch Action</button>
                 <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="studio-mstep-wait" data-cc-studio-mstep="${escAttr(editMacro.id)}:wait_ms">+ Wait 50ms</button>
+              </div>
+              <div class="cc-studio-macro-lib" style="margin-top:10px;">
+                <div class="cc-studio-tune-sub" style="margin-bottom:6px;">
+                  <strong>Trigger Button / PS Combo:</strong>
+                  ${(() => {
+                    const bound = profile.mappings.filter(
+                      (m) => m.targetKind === 'macro' && (m.macroId === editMacro.id || m.targetValue === editMacro.id)
+                    );
+                    return bound.length > 0
+                      ? bound.map((b) => esc(REMAP_SOURCES.find((s) => s.id === b.source)?.label || b.source)).join(', ')
+                      : 'Unassigned (click a trigger below)';
+                  })()}
+                </div>
+                <div class="cc-studio-capture-chips">
+                  ${[
+                    { id: 'mute', label: 'DualSense Mic' },
+                    { id: 'share', label: 'Share' },
+                    { id: 'ps_east', label: 'PS + ○' },
+                    { id: 'ps_south', label: 'PS + ✕' },
+                    { id: 'ps_west', label: 'PS + □' },
+                    { id: 'ps_north', label: 'PS + △' },
+                    { id: 'ps_share', label: 'PS + Share' },
+                    { id: 'ps_options', label: 'PS + Options' }
+                  ]
+                    .map((trig) => {
+                      const isBound = profile.mappings.some(
+                        (m) =>
+                          m.source === trig.id &&
+                          m.targetKind === 'macro' &&
+                          (m.macroId === editMacro.id || m.targetValue === editMacro.id)
+                      );
+                      return `
+                        <button type="button"
+                                class="cc-btn cc-btn-sm ${isBound ? 'cc-btn-primary' : ''}"
+                                data-cc-focusable="true"
+                                data-cc-focus-key="studio-mbind-${escAttr(trig.id)}"
+                                data-cc-studio-macro-bind="${escAttr(editMacro.id)}:${escAttr(trig.id)}">
+                          ${esc(trig.label)}
+                        </button>
+                      `;
+                    })
+                    .join('')}
+                </div>
               </div>
             </div>
           `
               : ''
           }
+          <div class="cc-studio-macro-lib" style="margin-top:12px;">
+            <div class="cc-studio-tune-sub" style="margin-bottom:6px;"><strong>1-Click CouchCord Macro Library</strong> — add any built-in action:</div>
+            <div class="cc-studio-capture-chips">
+              ${COUCH_MACRO_LIBRARY.map(
+                (item) => `
+                <button type="button"
+                        class="cc-btn cc-btn-sm"
+                        data-cc-focusable="true"
+                        data-cc-focus-key="studio-mlib-${escAttr(item.id)}"
+                        data-cc-studio-mlib="${escAttr(item.action)}"
+                        data-cc-studio-mlib-name="${escAttr(item.name)}">
+                  + ${esc(item.label)}
+                </button>
+              `
+              ).join('')}
+            </div>
+          </div>
         </div>
 
         <div class="cc-studio-subcard">
@@ -825,6 +1107,32 @@ function renderMappingSubTab(ctx: StudioRenderContext, profile: ControllerProfil
             stepUp: 0.1
           })}
           ${renderToggleChip('studio-gyro-inv', 'Invert Gyro Pitch (Y)', 'Flips up/down tilt response', profile.gyro.invertY, 'gyro.invertY')}
+        </div>
+      </div>
+
+      <div class="cc-studio-subcard cc-studio-radial-editor">
+        <div class="cc-studio-row-between">
+          <div>
+            <strong>Radial Action Wheel (PS + Cross)</strong>
+            <div class="cc-studio-tune-sub">Left Stick / D-pad rotates • Cross runs the highlighted slice. Cycle actions below:</div>
+          </div>
+          <span class="cc-studio-status-tag">${(profile.radialMenus?.[0]?.slices || DEFAULT_RADIAL_SLICES).length} slices</span>
+        </div>
+        <div class="cc-studio-radial-grid">
+          ${(profile.radialMenus?.[0]?.slices || DEFAULT_RADIAL_SLICES)
+            .map(
+              (slice, idx) => `
+            <button type="button"
+                    class="cc-studio-remap-row cc-studio-radial-row"
+                    data-cc-focusable="true"
+                    data-cc-focus-key="studio-radial-${idx}"
+                    data-cc-studio-radial-cycle="${idx}">
+              <span class="cc-studio-remap-src">${esc(slice.icon || '⚡')} ${idx + 1}. ${esc(slice.label)}</span>
+              <span class="cc-studio-remap-dst">${esc(radialActionLabel(slice.action))} ↻</span>
+            </button>
+          `
+            )
+            .join('')}
         </div>
       </div>
     </div>
@@ -1059,6 +1367,41 @@ export function renderControllerStudioTab(ctx: StudioRenderContext): string {
     pad && typeof pad.batteryPercent === 'number'
       ? `${pad.charging ? '⚡ ' : '🔋 '}${pad.batteryPercent}%`
       : pad?.transport || 'Waiting';
+  const connectedPads =
+    ctx.nativePads && ctx.nativePads.length > 0
+      ? ctx.nativePads.filter((p) => p.connected)
+      : pad?.connected
+      ? [pad]
+      : [];
+  const padKey = (p: NativeControllerState) =>
+    (p.deviceKey || `slot:${Number(p.slot ?? 0)}`).trim().toLowerCase();
+  const selectedPad = pad || connectedPads[0] || null;
+  const selectedPadKey = (ctx.selectedPadKey || (selectedPad ? padKey(selectedPad) : '')).toLowerCase();
+  const bindings = store.controllerBindings || [];
+  const bindingForPad = (p: NativeControllerState) =>
+    bindings.find((b) => b.controllerId.trim().toLowerCase() === padKey(p));
+  const profileForPad = (p: NativeControllerState) =>
+    store.profiles.find((candidate) => candidate.id === bindingForPad(p)?.profileId) ||
+    store.profiles.find((candidate) => candidate.id === p.activeProfileId) ||
+    profile;
+  const selectedBinding = selectedPad ? bindingForPad(selectedPad) : undefined;
+  const selectedPadLabel = selectedPad
+    ? `${friendlyControllerType(selectedPad)}${selectedPad.name ? ` (${selectedPad.name})` : ''}`
+    : 'No controller connected';
+  const detectedType = friendlyControllerType(pad);
+  const detectedLower = (pad?.kind || '').toLowerCase();
+  const defaultOutputForType =
+    detectedLower === 'xinput'
+      ? 'Xbox 360 Compatibility (virtual_x360)'
+      : detectedLower === 'dualsense' || detectedLower === 'ds4'
+      ? 'DualShock 4 Compatibility (virtual_ds4)'
+      : 'Native Passthrough';
+  const outputLabel = (mode: string) =>
+    mode === 'virtual_x360'
+      ? 'Virtual Xbox 360'
+      : mode === 'virtual_ds4'
+      ? 'Virtual DualShock 4'
+      : 'Native Passthrough';
 
   const rightBody =
     ctx.subTab === 'curves'
@@ -1076,16 +1419,58 @@ export function renderControllerStudioTab(ctx: StudioRenderContext): string {
           <div class="cc-studio-row-between">
             <div class="cc-studio-summary-title">Active Hardware &amp; Drivers</div>
             <span class="cc-studio-status-tag ${pad?.connected ? 'is-ok' : ''}" data-cc-studio-pad-pill>
-              ${pad?.connected ? `${esc(pad.kind || 'Controller')} • ${esc(batLabel)}` : 'No Native Pad'}
+              ${pad?.connected ? `${esc(detectedType)} • ${esc(batLabel)}` : 'No Native Pad'}
             </span>
           </div>
           <div class="cc-studio-tune-sub">
-            ${esc(pad?.name || 'Connect DualSense, DualShock 4, or Xbox controller')}
+            ${pad?.connected
+              ? `${esc(pad.name)} • Detected as <strong>${esc(detectedType)}</strong> • Default preset: ${esc(defaultOutputForType)}`
+              : 'Connect DualSense, DualShock 4, or Xbox controller — each type auto-selects its matching default profile'}
           </div>
+          ${
+            connectedPads.length > 0
+              ? `<div class="cc-studio-pad-roster">
+                  <div class="cc-studio-roster-head">
+                    <span class="cc-studio-block-label">Connected Controllers (${connectedPads.length})</span>
+                    <span class="cc-studio-tune-sub">Click a controller to choose which pad to configure — each controller keeps its own profile, chords &amp; virtual output</span>
+                  </div>
+                  ${connectedPads
+                    .map((p, idx) => {
+                      const key = padKey(p);
+                      const isSelected = key === selectedPadKey;
+                      const padProfile = profileForPad(p);
+                      return `
+                    <button type="button"
+                            class="cc-studio-pad-row ${p.slot === pad?.slot ? 'is-primary' : ''} ${isSelected ? 'is-selected' : ''}"
+                            data-cc-focusable="true"
+                            data-cc-focus-key="studio-pad-${idx}"
+                            data-cc-studio-select-pad="${escAttr(key)}"
+                            title="Configure ${escAttr(p.name || 'Controller')}">
+                      <span class="cc-studio-pad-slot">#${Number(p.slot ?? 0) + 1}</span>
+                      <span class="cc-studio-pad-type">${esc(friendlyControllerType(p))}</span>
+                      <span class="cc-studio-pad-name">${esc(p.name || 'Controller')}</span>
+                      <span class="cc-studio-pad-meta">${esc(p.transport || 'usb')}${
+                        typeof p.batteryPercent === 'number'
+                          ? ` • ${p.charging ? '⚡' : '🔋'} ${p.batteryPercent}%`
+                          : ''
+                      }</span>
+                      <span class="cc-studio-pad-output">${esc(outputLabel(p.activeOutputMode || 'passthrough'))}</span>
+                      <span class="cc-studio-pad-profile">${isSelected ? '● Editing' : '○ Select'} · ${esc(padProfile.name)}${bindingForPad(p) ? ' (Pinned)' : ''}</span>
+                    </button>`;
+                    })
+                    .join('')}
+                </div>`
+              : ''
+          }
           <div class="cc-studio-driver-inline">
             <span>ViGEmBus (Virtual Controller): <strong class="${drv?.vigemInstalled ? 'cc-drv-ok' : 'cc-drv-warn'}">${drv?.vigemInstalled ? esc(drv.vigemVersionNote || 'Ready') : 'Not Installed'}</strong></span>
             <span aria-hidden="true">·</span>
             <span>HidHide (Double-Input Shield): <strong class="${drv?.hidhideInstalled ? 'cc-drv-ok' : 'cc-drv-warn'}">${drv?.hidhideInstalled ? (drv.hidhideActive ? `Shielding ${drv.cloakedDeviceCount} pad` : 'Ready') : 'Not Installed'}</strong></span>
+            ${
+              drv?.vigemInstalled
+                ? `<button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="studio-test-vigem" data-cc-action="studio-test-vigem">Test Virtual Pad</button>`
+                : ''
+            }
           </div>
           ${
             !drv?.vigemInstalled || !drv?.hidhideInstalled
@@ -1113,6 +1498,13 @@ export function renderControllerStudioTab(ctx: StudioRenderContext): string {
             <div class="cc-studio-block-label">Profiles (${store.profiles.length})</div>
             ${ctx.studioSaving ? '<span class="cc-studio-tune-sub">Saving...</span>' : ''}
           </div>
+          <div class="cc-studio-tune-sub">
+            Selected controller: <strong>${esc(selectedPadLabel)}</strong>${
+              selectedPad
+                ? ` — currently using <strong>${esc(profile.name)}</strong>${selectedBinding ? ' (pinned to this controller)' : ''}. Click a profile below to pin it to this controller.`
+                : '. Connect a controller, then pick its profile below.'
+            }
+          </div>
           <div class="cc-studio-profile-chips">
             ${store.profiles
               .map(
@@ -1132,6 +1524,11 @@ export function renderControllerStudioTab(ctx: StudioRenderContext): string {
           <div class="cc-studio-profile-actions-inline">
             <button type="button" class="cc-btn cc-btn-sm cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="studio-prof-new" data-cc-action="studio-prof-new">+ New Profile</button>
             <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="studio-prof-dup" data-cc-action="studio-prof-dup">Duplicate</button>
+            ${
+              selectedBinding
+                ? `<button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="studio-pad-unpin" data-cc-studio-unbind-pad="${escAttr(padKey(selectedPad!))}">Unpin Controller</button>`
+                : ''
+            }
             <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="studio-prof-desktop" data-cc-action="studio-prof-set-desktop" ${store.desktopProfileId === profile.id ? 'disabled' : ''}>Set Default</button>
             <button type="button" class="cc-btn cc-btn-sm cc-btn-danger" data-cc-focusable="true" data-cc-focus-key="studio-prof-del" data-cc-action="studio-prof-del" ${store.profiles.length <= 1 ? 'disabled' : ''}>Delete</button>
             <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="studio-open-ds4-import" data-cc-action="open-ds4-import">📁 Import DS4Windows .xml</button>
@@ -1256,7 +1653,7 @@ export function patchControllerStudioLiveDom(
         ? `${pad.charging ? '⚡ ' : '🔋 '}${pad.batteryPercent}%`
         : pad.transport || 'Waiting';
     pillEl.textContent = pad.connected
-      ? `${pad.kind || 'Controller'} • ${batLabel}`
+      ? `${friendlyControllerType(pad)} • ${batLabel}`
       : 'No Native Pad';
     pillEl.classList.toggle('is-ok', pad.connected);
   }

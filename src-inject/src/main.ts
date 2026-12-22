@@ -45,6 +45,9 @@ function bootstrap(): void {
   };
   let wasHudShown = false;
   let wasClassicShown = false;
+  let authAutoClassicDone = false;
+  let authAutoClassicActive = false;
+  let lastSyncedSelfMuted: boolean | null = null;
   let lastPaintGen = -1;
   let isDismissing = false;
   let isHiddenRendered = false;
@@ -52,6 +55,7 @@ function bootstrap(): void {
   let voiceDuckingEnabled = false;
   let isDuckingActive = false;
   let unduckTimer: number | null = null;
+  let spotifyNeedsLogin = false;
 
   const bridge = new DiscordDomBridge();
   const osk = new ControllerOsk(bridge);
@@ -64,7 +68,11 @@ function bootstrap(): void {
 
     const isHiddenMode = currentState.mode === 'HIDDEN';
     bridge.setOverlayMode(currentState.mode === 'OSK_ONLY' ? 'HIDDEN' : currentState.mode);
-    gamepad.setActive(currentState.mode === 'HUD_ACTIVE' || currentState.mode === 'OSK_ONLY');
+    gamepad.setActive(
+      currentState.mode === 'HUD_ACTIVE' ||
+        currentState.mode === 'OSK_ONLY' ||
+        currentState.mode === 'OVERLAY_ONLY'
+    );
     document.documentElement.classList.toggle('cc-hidden-mode', isHiddenMode);
 
     if (isHiddenMode && isHiddenRendered) {
@@ -77,16 +85,38 @@ function bootstrap(): void {
       window.location.pathname.startsWith('/register');
 
     const isOskOnly = currentState.mode === 'OSK_ONLY';
-    if (snap.authenticated || isAuthRoute || isOskOnly) {
-      document.documentElement.classList.remove('cc-booting');
+    const isOverlayOnly = currentState.mode === 'OVERLAY_ONLY';
+    if (snap.authenticated || isAuthRoute || isOskOnly || isOverlayOnly) {
+      document.documentElement.classList.remove('cc-booting', 'cc-boot-slow', 'cc-boot-offline');
     }
 
     const effectiveInVoice = snap.inVoice || currentState.inVoice;
     const effectiveSnap = { ...snap, inVoice: effectiveInVoice };
 
+    if (
+      isAuthRoute &&
+      !snap.authenticated &&
+      !currentState.classicUi &&
+      currentState.mode === 'HUD_ACTIVE' &&
+      !authAutoClassicDone
+    ) {
+      authAutoClassicDone = true;
+      authAutoClassicActive = true;
+      currentState = { ...currentState, classicUi: true };
+      void ipc.toggleClassicUi(true);
+    } else if (snap.authenticated && authAutoClassicActive) {
+      authAutoClassicActive = false;
+      authAutoClassicDone = false;
+      if (currentState.classicUi) {
+        currentState = { ...currentState, classicUi: false };
+        void ipc.toggleClassicUi(false);
+      }
+    }
+
     // If user hasn't signed into Discord yet, reveal native Discord login page (never during PiP/Hidden/Console)
     const hideNative =
       isOskOnly ||
+      isOverlayOnly ||
       currentState.mode === 'PIP_VOICE' ||
       (isHiddenMode && !currentState.classicUi && !isAuthRoute) ||
       (!currentState.classicUi && !isAuthRoute && (snap.authenticated || wasHudShown));
@@ -94,6 +124,14 @@ function bootstrap(): void {
     document.documentElement.classList.toggle('cc-hide-discord', hideNative);
     document.documentElement.classList.toggle('cc-pip-window', currentState.mode === 'PIP_VOICE');
     document.documentElement.classList.toggle('cc-osk-only', isOskOnly);
+    document.documentElement.classList.toggle('cc-overlay-only', isOverlayOnly);
+    if (isOskOnly) {
+      document.documentElement.classList.add('cc-osk-only', 'cc-hide-discord');
+      document.documentElement.classList.remove('cc-classic-mode', 'cc-overlay-only');
+    } else if (isOverlayOnly) {
+      document.documentElement.classList.add('cc-overlay-only', 'cc-hide-discord');
+      document.documentElement.classList.remove('cc-classic-mode', 'cc-osk-only');
+    }
     document.documentElement.classList.toggle(
       'cc-maximized',
       currentState.mode === 'HUD_ACTIVE' && Boolean(currentState.isMaximized)
@@ -101,14 +139,16 @@ function bootstrap(): void {
 
     const appMount = document.getElementById('app-mount') as (HTMLElement & { inert?: boolean }) | null;
     if (appMount) {
-      appMount.inert = hideNative;
-      if (hideNative && document.activeElement instanceof HTMLElement && appMount.contains(document.activeElement)) {
+      appMount.inert = isOskOnly || isOverlayOnly || hideNative;
+      if ((isOskOnly || isOverlayOnly || hideNative) && document.activeElement instanceof HTMLElement && appMount.contains(document.activeElement)) {
         document.activeElement.blur();
       }
     }
 
     const showHud =
-      currentState.mode === 'HUD_ACTIVE' && !currentState.classicUi && (snap.authenticated || (!isAuthRoute && wasHudShown));
+      (currentState.mode === 'HUD_ACTIVE' || isOverlayOnly) &&
+      !currentState.classicUi &&
+      (snap.authenticated || isOverlayOnly || (!isAuthRoute && wasHudShown));
     const showPip = currentState.mode === 'PIP_VOICE' && effectiveInVoice;
     const showClassic =
       currentState.mode === 'HUD_ACTIVE' && currentState.classicUi;
@@ -142,26 +182,46 @@ function bootstrap(): void {
           'osk-start';
         gamepad.restoreFocusByKey(currentFocusKey);
       }
-      window.focus();
+      if (!spotifyNeedsLogin) {
+        window.focus();
+      }
     } else if (osk.isOpen() && osk.isStandalone()) {
       osk.close();
     }
 
     if (showClassic && !wasClassicShown) {
-      window.focus();
+      if (!spotifyNeedsLogin) {
+        window.focus();
+      }
       window.setTimeout(() => gamepad.restoreFocusByKey(null), 120);
       window.setTimeout(() => gamepad.restoreFocusByKey(null), 450);
     }
     wasClassicShown = showClassic;
 
-    if (showHud && !wasHudShown) {
+    if (showHud && !wasHudShown && !spotifyNeedsLogin) {
       window.focus();
     }
     wasHudShown = showHud;
     isHiddenRendered = isHiddenMode;
+    if (snap.authenticated && lastSyncedSelfMuted !== Boolean(snap.selfMuted)) {
+      lastSyncedSelfMuted = Boolean(snap.selfMuted);
+      void ipc.setDiscordMuteState(lastSyncedSelfMuted);
+    }
   };
 
   const requestClassicUi = (enabled: boolean) => {
+    const onAuthRoute =
+      window.location.pathname.startsWith('/login') ||
+      window.location.pathname.startsWith('/register');
+    if (!enabled && !bridge.snapshot.authenticated && onAuthRoute) return;
+    if (!enabled && !bridge.snapshot.authenticated) {
+      authAutoClassicActive = false;
+      authAutoClassicDone = false;
+    }
+    if (enabled && !bridge.snapshot.authenticated) {
+      authAutoClassicActive = true;
+      authAutoClassicDone = true;
+    }
     isHiddenRendered = false;
     currentState = { ...currentState, classicUi: enabled };
     renderAll();
@@ -201,6 +261,7 @@ function bootstrap(): void {
         document.documentElement.classList.remove(
           'cc-pip-window',
           'cc-osk-only',
+          'cc-overlay-only',
           'cc-maximized'
         );
         if (!currentState.classicUi) {
@@ -241,7 +302,8 @@ function bootstrap(): void {
 
   hud.setModeHandlers({
     onClassicUi: requestClassicUi,
-    onDismiss: requestDismiss
+    onDismiss: requestDismiss,
+    onClassicHint: (text) => classic.setHint(text)
   });
 
   classic.setReturnHandler(
@@ -280,6 +342,7 @@ function bootstrap(): void {
   };
 
   window.__COUCHCORD_SPOTIFY_SYNC__ = (sp) => {
+    spotifyNeedsLogin = Boolean(sp?.active && sp?.needsLogin);
     hud.setSpotifySnapshot(sp);
   };
 
@@ -303,6 +366,14 @@ function bootstrap(): void {
     }
   };
 
+  window.__COUCHCORD_OPEN_OVERLAY__ = (kind: string, standalone = false) => {
+    hud.openStandaloneOverlay(kind as 'radial' | 'drawer' | 'capture', Boolean(standalone));
+  };
+
+  window.__COUCHCORD_TOGGLE_STANDALONE_OVERLAY__ = (kind: string) => {
+    hud.toggleStandaloneOverlay(kind as 'radial' | 'drawer' | 'capture');
+  };
+
   window.__COUCHCORD_OPEN_OSK__ = () => {
     if (osk.isOpen()) {
       osk.close();
@@ -315,6 +386,16 @@ function bootstrap(): void {
     });
   };
 
+  window.__COUCHCORD_TOGGLE_CLASSIC__ = () => {
+    const next = !currentState.classicUi;
+    requestClassicUi(next);
+    hud.pushToast(
+      next ? 'Desktop View' : 'Console Mode',
+      next ? 'Discord native layout' : 'CouchCord HUD restored',
+      'blurple'
+    );
+  };
+
   window.__COUCHCORD_TOGGLE_MUTE__ = () => {
     const nextMuted = !bridge.snapshot.selfMuted;
     const toggled = bridge.toggleSelfMute();
@@ -324,11 +405,25 @@ function bootstrap(): void {
     }
   };
 
+  window.__COUCHCORD_TOGGLE_DEAFEN__ = () => {
+    const nextDeafened = !bridge.snapshot.selfDeafened;
+    const toggled = bridge.toggleSelfDeafen();
+    if (toggled) {
+      sfx.mute(nextDeafened);
+      hud.pushToast(nextDeafened ? 'Audio Deafened' : 'Audio Undeafened', 'Controller Action', nextDeafened ? 'rose' : 'green');
+    }
+  };
+
   // Prevent Discord's hidden native UI/textbox from trapping focus while Console Mode or OSK_ONLY is active
   document.addEventListener(
     'focusin',
     (e) => {
-      if (currentState.classicUi || (currentState.mode !== 'HUD_ACTIVE' && currentState.mode !== 'OSK_ONLY')) return;
+      if (
+        currentState.classicUi ||
+        (currentState.mode !== 'HUD_ACTIVE' &&
+          currentState.mode !== 'OSK_ONLY' &&
+          currentState.mode !== 'OVERLAY_ONLY')
+      ) return;
       const appMount = document.getElementById('app-mount');
       if (appMount && e.target instanceof HTMLElement && appMount.contains(e.target)) {
         e.target.blur();
@@ -406,6 +501,23 @@ function bootstrap(): void {
   bridge.start();
   gamepad.start();
 
+  window.setTimeout(() => {
+    if (document.documentElement.classList.contains('cc-booting')) {
+      document.documentElement.classList.add('cc-boot-slow');
+    }
+  }, 8000);
+  if (document.documentElement.classList.contains('cc-booting') && navigator.onLine === false) {
+    document.documentElement.classList.add('cc-boot-offline');
+  }
+  window.addEventListener('offline', () => {
+    if (document.documentElement.classList.contains('cc-booting')) {
+      document.documentElement.classList.add('cc-boot-offline');
+    }
+  });
+  window.addEventListener('online', () => {
+    document.documentElement.classList.remove('cc-boot-offline');
+  });
+
   void ipc.getAppSettings().then((appSettings) => {
     if (appSettings) {
       hud.applyPersistedSettings(appSettings);
@@ -416,6 +528,7 @@ function bootstrap(): void {
 
   void ipc.spotifyGetState().then((sp) => {
     if (sp) {
+      spotifyNeedsLogin = Boolean(sp.active && sp.needsLogin);
       hud.setSpotifySnapshot(sp);
     }
   });

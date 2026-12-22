@@ -1,4 +1,4 @@
-export type HudMode = 'HUD_ACTIVE' | 'PIP_VOICE' | 'OSK_ONLY' | 'HIDDEN';
+export type HudMode = 'HUD_ACTIVE' | 'PIP_VOICE' | 'OSK_ONLY' | 'OVERLAY_ONLY' | 'HIDDEN';
 
 export type ConsoleTab =
   | 'hub'
@@ -6,6 +6,7 @@ export type ConsoleTab =
   | 'servers'
   | 'games'
   | 'music'
+  | 'studio'
   | 'settings';
 
 export type SettingsCategoryId =
@@ -15,7 +16,8 @@ export type SettingsCategoryId =
   | 'audio'
   | 'memory'
   | 'wireless'
-  | 'profile';
+  | 'profile'
+  | 'control';
 
 export interface CouchCordState {
   mode: HudMode;
@@ -80,6 +82,19 @@ export interface DisplaySummary {
   scalePercent: number;
   hdrSupported: boolean;
   hdrEnabled: boolean;
+}
+
+export interface DisplayDeviceInfo {
+  deviceName: string;
+  friendlyName: string;
+  isPrimary: boolean;
+  width: number;
+  height: number;
+  refreshHz: number;
+  availableModes?: Array<[number, number, number]>;
+  availableRates?: number[];
+  hdrSupported?: boolean;
+  hdrEnabled?: boolean;
 }
 
 export interface AppSettings {
@@ -212,6 +227,12 @@ export interface SpotifyTrackItem {
   isPlaying: boolean;
 }
 
+export interface SpotifyDeviceItem {
+  id: string;
+  name: string;
+  active: boolean;
+}
+
 export interface SpotifySnapshot {
   active: boolean;
   authenticated: boolean;
@@ -236,6 +257,8 @@ export interface SpotifySnapshot {
   activeLyricIndex?: number | null;
   activeView: string;
   searchQuery: string;
+  devices: SpotifyDeviceItem[];
+  activeDeviceName: string;
 }
 
 export interface VoiceMember {
@@ -266,7 +289,7 @@ export interface VoiceChannelItem {
   members: VoiceMember[];
 }
 
-export type FriendsDirectoryTab = 'recent' | 'online' | 'all' | 'pending';
+export type FriendsDirectoryTab = 'recent' | 'online' | 'all' | 'pending' | 'blocked';
 
 export interface FriendItem {
   id: string;
@@ -296,7 +319,7 @@ export interface FriendDirectoryEntry {
   status: 'ingame' | 'online' | 'idle' | 'dnd' | 'offline';
   statusText: string;
   activityGame?: string | null;
-  relation: 'online' | 'all' | 'pending_in' | 'pending_out';
+  relation: 'online' | 'all' | 'pending_in' | 'pending_out' | 'blocked';
 }
 
 export interface OngoingDmCallInfo {
@@ -449,7 +472,15 @@ export type MappingTargetKind =
 export type MacroTriggerMode = 'on_press' | 'while_held' | 'toggle';
 
 export interface MacroStep {
-  action: 'key_down' | 'key_up' | 'key_tap' | 'mouse_click' | 'pad_tap' | 'wait_ms';
+  action:
+    | 'key_down'
+    | 'key_up'
+    | 'key_tap'
+    | 'mouse_click'
+    | 'pad_tap'
+    | 'wait_ms'
+    | 'couch_action'
+    | 'launch_application';
   value: string;
   delayMs: number;
 }
@@ -512,6 +543,50 @@ export interface ControllerProfile {
   lightbar: LightbarConfig;
   rumbleLeftPct: number;
   rumbleRightPct: number;
+  muteButtonDiscord?: boolean;
+  radialMenus?: RadialMenuConfig[];
+}
+
+export interface RadialSlice {
+  id: string;
+  label: string;
+  icon: string;
+  action: string;
+  value: string;
+}
+
+export interface RadialMenuConfig {
+  id: string;
+  name: string;
+  trigger: string;
+  slices: RadialSlice[];
+}
+
+export type CouchAudioProfile = 'avr_surround' | 'late_night_headset' | 'coop_split';
+
+export type CouchEqPreset = 'flat' | 'fps_footsteps' | 'cinema_night' | 'voice_clarity';
+
+export interface CouchAudioSettings {
+  activeProfile: CouchAudioProfile;
+  sidetoneEnabled: boolean;
+  noiseGatePct: number;
+  eqPreset: CouchEqPreset;
+  cecEnabled: boolean;
+}
+
+export interface ActionResult {
+  ok: boolean;
+  message: string;
+  path?: string | null;
+  sizeBytes?: number | null;
+}
+
+export interface BridgeHealth {
+  ok: boolean;
+  webpackStoresFound: number;
+  ariaSelectorsFound: number;
+  domReady: boolean;
+  detail: string;
 }
 
 export interface AutoProfileRule {
@@ -522,11 +597,18 @@ export interface AutoProfileRule {
   enabled: boolean;
 }
 
+export interface ControllerProfileBinding {
+  controllerId: string;
+  profileId: string;
+}
+
 export interface ControllerStudioStore {
   activeProfileId: string;
   desktopProfileId: string;
   profiles: ControllerProfile[];
   autoRules: AutoProfileRule[];
+  controllerBindings?: ControllerProfileBinding[];
+  touchpadPassthroughMigrated?: boolean;
 }
 
 export interface DriverStatus {
@@ -566,6 +648,8 @@ export interface UninstallPlanSummary {
 
 export interface NativeControllerState {
   connected: boolean;
+  slot: number;
+  deviceKey?: string;
   name: string;
   kind: string;
   transport: string;
@@ -597,4 +681,59 @@ export interface NativeControllerState {
   autoSwitchedExe?: string | null;
   rumbleLeft: number;
   rumbleRight: number;
+}
+
+export type PowerPlan = 'silent' | 'balanced' | 'turbo';
+
+export type PipTelemetryPreset = 'minimal' | 'full';
+
+export interface CaptureItem {
+  id: string;
+  kind: 'screenshot' | 'clip';
+  fileName: string;
+  path: string;
+  sizeBytes: number;
+  createdAtMs: number;
+  durationSec?: number | null;
+}
+
+export interface CaptureSettings {
+  engine: 'native_rust';
+  bufferSeconds: number;
+  autoDeleteHours: number;
+  maxStorageMb: number;
+  fps: number;
+  quality: 'low_ram' | 'balanced' | 'high';
+  enabled?: boolean;
+  codec?: 'h264' | 'hevc' | 'av1';
+  gameAudio?: boolean;
+  microphone?: boolean;
+  gameOnly?: boolean;
+  softwareFallback?: boolean;
+  secondaryAdapter?: boolean;
+  outputFolder?: string | null;
+  tempFolder?: string | null;
+  autoStart?: boolean;
+}
+
+export interface ReplayStatus {
+  running: boolean;
+  bufferSeconds: number;
+  bufferedSeconds: number;
+  engine: string;
+  encoder?: string | null;
+  lastSavedPath?: string | null;
+  message?: string | null;
+  nativeAvailable?: boolean;
+  hardwareEncoderVerified?: boolean;
+  pausedReason?: string | null;
+  diskRingSlots?: number;
+}
+
+export interface NotificationEntry {
+  id: number;
+  title: string;
+  subtitle: string;
+  tone: 'blurple' | 'green' | 'rose';
+  timestamp: number;
 }

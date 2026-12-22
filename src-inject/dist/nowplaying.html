@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>CouchCord Now Playing</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background: transparent !important;
+    overflow: hidden;
+    font-family: 'Segoe UI', 'SF Pro Display', 'Inter', system-ui, sans-serif;
+    user-select: none;
+    pointer-events: none;
+  }
+  .np-wrap {
+    width: 100%;
+    height: 100%;
+    padding: 6px;
+    box-sizing: border-box;
+    display: flex;
+    align-items: flex-start;
+    justify-content: flex-end;
+  }
+  .np-card {
+    position: relative;
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 14px 12px;
+    box-sizing: border-box;
+    border-radius: 14px;
+    background: linear-gradient(145deg, rgba(24, 24, 24, 0.94), rgba(14, 14, 14, 0.96));
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border: 1px solid rgba(29, 185, 84, 0.45);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    overflow: hidden;
+    opacity: 0;
+    transform: translateY(-10px);
+    transition: opacity 0.24s ease, transform 0.24s ease;
+  }
+  .np-card.is-visible {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  .np-card.is-hud {
+    background: linear-gradient(145deg, rgba(14, 19, 34, 0.95), rgba(8, 12, 22, 0.97));
+    border-color: rgba(99, 102, 241, 0.45);
+    padding: 10px 16px 13px;
+  }
+  .np-card.is-hud.tone-green { border-color: rgba(34, 197, 94, 0.5); }
+  .np-card.is-hud.tone-rose { border-color: rgba(244, 63, 94, 0.55); }
+  .np-card.is-hud.tone-amber { border-color: rgba(245, 158, 11, 0.55); }
+  .np-card.is-hud .np-cover {
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+    background: linear-gradient(135deg, rgba(99, 102, 241, 0.25), rgba(59, 130, 246, 0.15));
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: #e0e7ff;
+  }
+  .np-card.is-hud.tone-green .np-cover {
+    background: linear-gradient(135deg, rgba(34, 197, 94, 0.28), rgba(16, 185, 129, 0.14));
+    color: #86efac;
+  }
+  .np-card.is-hud.tone-rose .np-cover {
+    background: linear-gradient(135deg, rgba(244, 63, 94, 0.28), rgba(225, 29, 72, 0.14));
+    color: #fda4af;
+  }
+  .np-card.is-hud.tone-amber .np-cover {
+    background: linear-gradient(135deg, rgba(245, 158, 11, 0.28), rgba(217, 119, 6, 0.14));
+    color: #fcd34d;
+  }
+  .np-card.is-hud .np-sp-dot,
+  .np-card.is-hud .np-eq {
+    display: none;
+  }
+  .np-card.is-hud .np-badge {
+    color: #94a3b8;
+    letter-spacing: 0.12em;
+  }
+  .np-card.is-hud.tone-green .np-badge { color: #4ade80; }
+  .np-card.is-hud.tone-rose .np-badge { color: #fb7185; }
+  .np-card.is-hud.tone-amber .np-badge { color: #fbbf24; }
+  .np-card.is-hud .np-timer-fill { background: #6366f1; }
+  .np-card.is-hud.tone-green .np-timer-fill { background: #22c55e; }
+  .np-card.is-hud.tone-rose .np-timer-fill { background: #f43f5e; }
+  .np-card.is-hud.tone-amber .np-timer-fill { background: #f59e0b; }
+  .np-cover {
+    width: 54px;
+    height: 54px;
+    border-radius: 8px;
+    flex-shrink: 0;
+    background: linear-gradient(135deg, #1ed760, #15803d);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #07120a;
+    font-size: 22px;
+    font-weight: 900;
+    overflow: hidden;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+  }
+  .np-cover img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .np-meta {
+    min-width: 0;
+    flex: 1;
+  }
+  .np-badge-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 3px;
+  }
+  .np-sp-dot {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: #1db954;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .np-badge {
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: #1ed760;
+  }
+  .np-eq {
+    display: inline-flex;
+    align-items: flex-end;
+    gap: 2px;
+    height: 10px;
+    margin-left: auto;
+  }
+  .np-eq i {
+    display: block;
+    width: 2.5px;
+    border-radius: 2px;
+    background: #1ed760;
+    animation: np-eq 0.85s ease-in-out infinite alternate;
+  }
+  .np-eq i:nth-child(1) { height: 5px; animation-delay: 0s; }
+  .np-eq i:nth-child(2) { height: 10px; animation-delay: 0.22s; }
+  .np-eq i:nth-child(3) { height: 7px; animation-delay: 0.44s; }
+  @keyframes np-eq {
+    from { height: 3px; }
+    to { height: 10px; }
+  }
+  .np-title {
+    font-size: 15px;
+    font-weight: 800;
+    color: #ffffff;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .np-artist {
+    font-size: 13px;
+    font-weight: 600;
+    color: #b3b3b3;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    margin-top: 1px;
+  }
+  .np-timer {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 3px;
+    background: rgba(255, 255, 255, 0.08);
+  }
+  .np-timer-fill {
+    height: 100%;
+    width: 100%;
+    background: #1db954;
+    transform-origin: left center;
+    transform: scaleX(1);
+  }
+  .np-card.is-visible .np-timer-fill {
+    animation: np-countdown 4s linear forwards;
+  }
+  @keyframes np-countdown {
+    from { transform: scaleX(1); }
+    to { transform: scaleX(0); }
+  }
+</style>
+</head>
+<body>
+<div class="np-wrap">
+  <div id="np-card" class="np-card">
+    <div id="np-cover" class="np-cover">♪</div>
+    <div class="np-meta">
+      <div class="np-badge-row">
+        <span class="np-sp-dot" aria-hidden="true">
+          <svg viewBox="0 0 16 16" width="9" height="9" fill="none" stroke="#07120a" stroke-width="1.8" stroke-linecap="round">
+            <path d="M3.2 5.6c3.2-.9 6.6-.6 9.5.8"/>
+            <path d="M4 8.2c2.6-.7 5.4-.4 7.7.7"/>
+            <path d="M4.8 10.7c2-.5 4-.3 5.8.5"/>
+          </svg>
+        </span>
+        <span id="np-badge" class="np-badge">Spotify • Now Playing</span>
+        <span class="np-eq" aria-hidden="true"><i></i><i></i><i></i></span>
+      </div>
+      <div id="np-title" class="np-title">Playing Track</div>
+      <div id="np-artist" class="np-artist">Artist</div>
+    </div>
+    <div class="np-timer"><div class="np-timer-fill"></div></div>
+  </div>
+</div>
+<script>
+window.__CC_NP_SHOW__ = function(data) {
+  var card = document.getElementById('np-card');
+  var cover = document.getElementById('np-cover');
+  var title = document.getElementById('np-title');
+  var artist = document.getElementById('np-artist');
+  var badge = document.getElementById('np-badge');
+  if (!card || !cover || !title || !artist) return;
+  var isHud = data && data.mode === 'hud';
+  card.classList.remove('is-hud', 'tone-green', 'tone-rose', 'tone-amber', 'tone-blurple');
+  if (isHud) {
+    card.classList.add('is-hud');
+    var tone = (data && data.tone) || 'blurple';
+    card.classList.add('tone-' + tone);
+    if (badge) badge.textContent = (data && data.kicker) || 'CouchCord';
+    title.textContent = (data && data.title) || 'CouchCord';
+    artist.textContent = (data && data.artist) || '';
+    var kind = (data && data.icon) || 'info';
+    if (kind === 'mute') {
+      cover.innerHTML = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><line x1="2" y1="2" x2="22" y2="22"/><path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2"/><path d="M5 10v2a7 7 0 0 0 12 5"/><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12"/><line x1="12" y1="19" x2="12" y2="22"/></svg>';
+    } else if (kind === 'unmute') {
+      cover.innerHTML = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>';
+    } else if (kind === 'clip') {
+      cover.innerHTML = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="m10 9 5 3-5 3V9Z"/></svg>';
+    } else {
+      cover.innerHTML = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>';
+    }
+  } else {
+    if (badge) badge.textContent = 'Spotify • Now Playing';
+    title.textContent = (data && data.title) || 'Playing Track';
+    artist.textContent = (data && data.artist) || 'Spotify';
+    if (data && data.coverUrl) {
+      cover.innerHTML = '';
+      var img = document.createElement('img');
+      img.src = data.coverUrl;
+      img.alt = '';
+      cover.appendChild(img);
+    } else {
+      cover.textContent = '♪';
+    }
+  }
+  card.classList.remove('is-visible');
+  void card.offsetWidth;
+  card.classList.add('is-visible');
+};
+window.__CC_NP_HIDE__ = function() {
+  var card = document.getElementById('np-card');
+  if (card) card.classList.remove('is-visible');
+};
+</script>
+</body>
+</html>

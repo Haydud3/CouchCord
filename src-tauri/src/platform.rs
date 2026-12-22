@@ -38,6 +38,16 @@ pub fn clear_last_external_hwnd(hwnd: isize) {
 #[cfg(not(target_os = "windows"))]
 pub fn clear_last_external_hwnd(_hwnd: isize) {}
 
+#[cfg(target_os = "windows")]
+pub fn set_last_external_hwnd(hwnd: isize) {
+    if hwnd != 0 {
+        LAST_EXTERNAL_HWND.store(hwnd, Ordering::SeqCst);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn set_last_external_hwnd(_hwnd: isize) {}
+
 /// Marks a 3.5s cooldown so closing/submitting standalone OSK never immediately re-triggers on the same input field.
 pub fn suppress_auto_osk_briefly() {
     #[cfg(target_os = "windows")]
@@ -538,15 +548,89 @@ pub fn set_window_cloaked(window: &WebviewWindow, cloaked: bool) {
     }
 }
 
+/// Returns the visible Task Manager `HWND` if Windows Task Manager (`TaskManagerWindow`) is open.
+#[cfg(target_os = "windows")]
+fn find_visible_task_manager_hwnd() -> Option<windows_sys::Win32::Foundation::HWND> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, IsWindowVisible};
+    let cls: Vec<u16> = "TaskManagerWindow\0".encode_utf16().collect();
+    // SAFETY: Valid null-terminated UTF-16 class name.
+    unsafe {
+        let hwnd = FindWindowW(cls.as_ptr(), std::ptr::null());
+        if !hwnd.is_null() && IsWindowVisible(hwnd) != 0 {
+            Some(hwnd)
+        } else {
+            None
+        }
+    }
+}
+
+/// Returns `true` when Windows Task Manager (`TaskManagerWindow`) is open and visible.
+pub fn is_task_manager_open() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        find_visible_task_manager_hwnd().is_some()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+/// Ensures CouchCord sits beneath Task Manager whenever Task Manager is open,
+/// while staying topmost over normal desktop/game windows otherwise.
+pub fn sync_overlay_zorder_for_taskmgr(window: &WebviewWindow, should_be_topmost: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Foundation::HWND;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, HWND_BOTTOM, HWND_NOTOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        };
+        if find_visible_task_manager_hwnd().is_some() {
+            let _ = window.set_always_on_top(false);
+            if let Ok(hwnd_raw) = window.hwnd() {
+                let hwnd = hwnd_raw.0 as HWND;
+                if !hwnd.is_null() {
+                    // Use HWND_NOTOPMOST + HWND_BOTTOM (never tm_hwnd, which UIPI rejects if Taskmgr is elevated).
+                    unsafe {
+                        let _ = SetWindowPos(
+                            hwnd,
+                            HWND_NOTOPMOST,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        );
+                        let _ = SetWindowPos(
+                            hwnd,
+                            HWND_BOTTOM,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        );
+                    }
+                }
+            }
+            return;
+        }
+    }
+    let _ = window.set_always_on_top(should_be_topmost);
+}
+
 /// Claims OS focus so controller/keyboard input lands in CouchCord instead of
 /// bleeding into a borderless fullscreen game behind the overlay.
 pub fn focus_overlay_window(window: &WebviewWindow) {
     let _ = window.set_focusable(true);
-    let _ = window.set_always_on_top(true);
+    let taskmgr_open = is_task_manager_open();
+    let _ = window.set_always_on_top(!taskmgr_open);
 
     #[cfg(target_os = "windows")]
     {
-        windows_force_foreground(window);
+        if !taskmgr_open {
+            windows_force_foreground(window);
+        }
     }
 
     let _ = window.set_focus();
@@ -1387,4 +1471,166 @@ mod tests {
         let (dx_zero, dy_screen_up) = compute_air_mouse_delta(0, 32767, 8689, 22.0);
         assert_eq!((dx_zero, dy_screen_up), (0, -22));
     }
+}
+
+/// Installs a WebView2 `WebResourceRequested` interceptor on `https://discord.com/__couchcord_media__/*`
+/// so local PNG screenshots and MP4 clips inside the Captures directory stream with HTTP 206
+/// byte-range support under Discord's `'self'` CSP without loading multi-megabyte blobs into JS RAM.
+pub fn install_capture_media_interceptor(window: &WebviewWindow) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::io::{Read, Seek, SeekFrom};
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2_2, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+        };
+        use webview2_com::{take_pwstr, WebResourceRequestedEventHandler};
+        use windows::Win32::UI::Shell::SHCreateMemStream;
+        use windows_core::{w, Interface, HSTRING, PWSTR};
+
+        let _ = window.with_webview(move |wv| unsafe {
+            let Ok(core) = wv.controller().CoreWebView2() else {
+                return;
+            };
+            let Ok(core2) = core.cast::<ICoreWebView2_2>() else {
+                return;
+            };
+            let Ok(env) = core2.Environment() else {
+                return;
+            };
+            let _ = core.AddWebResourceRequestedFilter(
+                w!("https://discord.com/__couchcord_media__/*"),
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+            );
+            let handler = WebResourceRequestedEventHandler::create(Box::new(move |_sender, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let Ok(req) = args.Request() else {
+                    return Ok(());
+                };
+                let mut uri_raw = PWSTR::null();
+                if req.Uri(&mut uri_raw).is_err() {
+                    return Ok(());
+                }
+                let uri = take_pwstr(uri_raw);
+                let Some(query_idx) = uri.find("path=") else {
+                    return Ok(());
+                };
+                let raw_param = &uri[query_idx + 5..];
+                let raw_path = raw_param.split('&').next().unwrap_or("");
+                let decoded_path = percent_decode_str(raw_path);
+                let Ok(canonical) =
+                    crate::capture::ensure_inside_captures_dir_pub(std::path::Path::new(&decoded_path))
+                else {
+                    return Ok(());
+                };
+                let Ok(mut file) = std::fs::File::open(&canonical) else {
+                    return Ok(());
+                };
+                let Ok(meta) = file.metadata() else {
+                    return Ok(());
+                };
+                let total = meta.len();
+                let ext = canonical
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let mime = match ext.as_str() {
+                    "png" => "image/png",
+                    "jpg" | "jpeg" => "image/jpeg",
+                    "webp" => "image/webp",
+                    "webm" => "video/webm",
+                    _ => "video/mp4",
+                };
+
+                let mut range_header = String::new();
+                if let Ok(headers) = req.Headers() {
+                    let mut val_raw = PWSTR::null();
+                    if headers.GetHeader(w!("Range"), &mut val_raw).is_ok() {
+                        range_header = take_pwstr(val_raw);
+                    }
+                }
+
+                let (status, reason, headers_str, buf) = if !range_header.is_empty() && total > 0 {
+                    let (start, req_end) = parse_http_range_header(&range_header, total);
+                    const MAX_CHUNK: u64 = 2 * 1024 * 1024;
+                    let end = req_end.min(start.saturating_add(MAX_CHUNK - 1)).min(total - 1);
+                    let len = (end - start + 1) as usize;
+                    let mut data = vec![0u8; len];
+                    if file.seek(SeekFrom::Start(start)).is_err()
+                        || file.read_exact(&mut data).is_err()
+                    {
+                        return Ok(());
+                    }
+                    let hdr = format!(
+                        "Content-Type: {mime}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Length: {len}\r\nCache-Control: no-store"
+                    );
+                    (206, "Partial Content", hdr, data)
+                } else {
+                    let mut data = Vec::new();
+                    if file.read_to_end(&mut data).is_err() {
+                        return Ok(());
+                    }
+                    let hdr = format!(
+                        "Content-Type: {mime}\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\nCache-Control: no-store",
+                        data.len()
+                    );
+                    (200, "OK", hdr, data)
+                };
+
+                if let Some(stream) = SHCreateMemStream(Some(&buf)) {
+                    let reason_h = HSTRING::from(reason);
+                    let headers_h = HSTRING::from(headers_str);
+                    if let Ok(resp) = env.CreateWebResourceResponse(&stream, status, &reason_h, &headers_h) {
+                        let _ = args.SetResponse(Some(&resp));
+                    }
+                }
+                Ok(())
+            }));
+            let mut token = 0i64;
+            let _ = core.add_WebResourceRequested(&handler, &mut token);
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn percent_decode_str(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(v) = u8::from_str_radix(hex, 16) {
+                    out.push(v);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(target_os = "windows")]
+fn parse_http_range_header(header: &str, total: u64) -> (u64, u64) {
+    let trimmed = header.trim().strip_prefix("bytes=").unwrap_or("");
+    let first = trimmed.split(',').next().unwrap_or("");
+    let mut parts = first.splitn(2, '-');
+    let start_s = parts.next().unwrap_or("").trim();
+    let end_s = parts.next().unwrap_or("").trim();
+    let start = start_s.parse::<u64>().unwrap_or(0).min(total.saturating_sub(1));
+    let end = end_s
+        .parse::<u64>()
+        .unwrap_or(total.saturating_sub(1))
+        .max(start)
+        .min(total.saturating_sub(1));
+    (start, end)
 }

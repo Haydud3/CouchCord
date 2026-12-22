@@ -1,5 +1,6 @@
 import { ipc } from './ipc';
 import type {
+  BridgeHealth,
   ChatMessage,
   ChatReaction,
   DomBridgeSnapshot,
@@ -151,6 +152,8 @@ export class DiscordDomBridge {
   private listeners = new Set<(snap: DomBridgeSnapshot) => void>();
   private debounceTimer: number | null = null;
   private pollTimer: number | null = null;
+  private muteTimer: number | null = null;
+  private lastReportedMuted: boolean | null = null;
   private speakingTimer: number | null = null;
   private lastEmittedVoice: boolean | null = null;
   private cachedVcs: Record<string, VoiceChannelItem[]> = readJsonMap<VoiceChannelItem[]>(STORAGE_VC_CACHE);
@@ -167,6 +170,26 @@ export class DiscordDomBridge {
   private activeFriendsFilter: FriendsDirectoryTab = 'recent';
   private lastVcEntrySig = new Map<string, string>();
   private lastGroupMembersSig = new Map<string, string>();
+  private discordStores: {
+    GuildStore?: { getGuilds?: () => Record<string, any>; getGuild?: (id: string) => any };
+    GuildChannelStore?: {
+      getChannels?: (guildId: string) => { VOCAL?: Array<{ channel?: any } | any> } | null;
+      getMutableGuildChannelsForGuild?: (guildId: string) => Record<string, any> | null;
+    };
+    ChannelStore?: {
+      getMutableGuildChannelsForGuild?: (guildId: string) => Record<string, any> | null;
+      getChannel?: (id: string) => any;
+    };
+    VoiceStateStore?: {
+      getVoiceStatesForChannel?: (channelId: string) => Record<string, any> | null;
+      getVoiceStates?: (guildId: string) => Record<string, any> | null;
+    };
+    UserStore?: {
+      getUser?: (id: string) => any;
+      getCurrentUser?: () => any;
+    };
+  } | null = null;
+  private discordStoresLastAttempt = 0;
   private dmSyncAttempted = false;
   private started = false;
   private everAuthenticated = false;
@@ -216,8 +239,34 @@ export class DiscordDomBridge {
     // Periodic fallback scrape (lightweight poll while hidden to save CPU/RAM)
     this.schedulePollTimer();
     this.scheduleSpeakingTimer();
+    this.scheduleMuteTimer();
 
     this.refreshNow();
+  }
+
+  private scheduleMuteTimer(): void {
+    if (this.muteTimer !== null) return;
+    this.muteTimer = window.setInterval(() => {
+      this.refreshMuteState();
+    }, 1000);
+  }
+
+  private refreshMuteState(): void {
+    if (!this.started || window.__COUCHCORD_WEB_DISCORD__) return;
+    const hasMuteControl = Boolean(
+      document.querySelector('[aria-label="Mute"], [aria-label="Unmute"], [aria-label="User area"] button[aria-checked][aria-label*="Mute" i]')
+    );
+    if (!hasMuteControl) return;
+    const muted = this.scrapeSelfArea().muted;
+    if (muted === this.lastReportedMuted) return;
+    this.lastReportedMuted = muted;
+    void ipc.setDiscordMuteState(muted);
+    if (this.snapshot.selfMuted !== muted) {
+      this.snapshot = { ...this.snapshot, selfMuted: muted };
+      for (const listener of this.listeners) {
+        listener(this.snapshot);
+      }
+    }
   }
 
   private syncObserver(): void {
@@ -313,6 +362,10 @@ export class DiscordDomBridge {
     if (this.speakingTimer !== null) {
       window.clearInterval(this.speakingTimer);
       this.speakingTimer = null;
+    }
+    if (this.muteTimer !== null) {
+      window.clearInterval(this.muteTimer);
+      this.muteTimer = null;
     }
     if (this.callPollTimer !== null) {
       window.clearTimeout(this.callPollTimer);
@@ -552,6 +605,33 @@ export class DiscordDomBridge {
     for (const listener of this.listeners) {
       listener(next);
     }
+  }
+
+  getBridgeHealth(): BridgeHealth {
+    const stores = this.discordStores;
+    const webpackStoresFound = stores
+      ? [
+          stores.GuildStore,
+          stores.GuildChannelStore,
+          stores.ChannelStore,
+          stores.VoiceStateStore,
+          stores.UserStore
+        ].filter(Boolean).length
+      : 0;
+    const ariaChecks = [
+      '[data-list-item-id^="guildsnav___"]',
+      '[aria-label="User area"]',
+      '[aria-label="Mute"], [aria-label="Unmute"]',
+      '[aria-label="Deafen"], [aria-label="Undeafen"]'
+    ];
+    const ariaSelectorsFound = ariaChecks.filter((sel) => Boolean(document.querySelector(sel))).length;
+    const domReady = Boolean(document.getElementById('app-mount') || document.body);
+    const isMock = Boolean(window.__COUCHCORD_WEB_DISCORD__);
+    const ok = isMock || (domReady && (webpackStoresFound > 0 || ariaSelectorsFound >= 2));
+    const detail = isMock
+      ? 'Web mock bridge active'
+      : `Webpack ${webpackStoresFound}/5 · ARIA ${ariaSelectorsFound}/${ariaChecks.length}`;
+    return { ok, webpackStoresFound, ariaSelectorsFound, domReady, detail };
   }
 
   private scrape(): DomBridgeSnapshot {
@@ -1075,6 +1155,7 @@ export class DiscordDomBridge {
 
       const id = `user:${normKey}`;
       const isSelf = normKey === selfInfo.name.toLowerCase();
+      const resolvedAvatarUrl = avatarImg?.src || (isSelf ? selfInfo.avatarUrl : null) || null;
 
       const existing = byName.get(normKey);
       if (existing) {
@@ -1082,7 +1163,7 @@ export class DiscordDomBridge {
         existing.isStreaming = Boolean(existing.isStreaming || isStreaming);
         existing.muted = existing.muted || muted;
         existing.deafened = existing.deafened || deafened;
-        if (!existing.avatarUrl && avatarImg?.src) existing.avatarUrl = avatarImg.src;
+        if (!existing.avatarUrl && resolvedAvatarUrl) existing.avatarUrl = resolvedAvatarUrl;
         return;
       }
 
@@ -1090,8 +1171,8 @@ export class DiscordDomBridge {
         id,
         name: label,
         initials: initialsOf(label),
-        avatarUrl: avatarImg?.src || null,
-        color: colorForKey(label),
+        avatarUrl: resolvedAvatarUrl,
+        color: isSelf ? '#5865F2' : colorForKey(label),
         muted: isSelf ? selfInfo.muted : muted,
         localMuted: Boolean(this.mutedUsersCache[id]),
         deafened: isSelf ? selfInfo.deafened : deafened,
@@ -1103,6 +1184,16 @@ export class DiscordDomBridge {
       byName.set(normKey, member);
       participants.push(member);
     });
+
+    // Self's call tile can omit the avatar image (for example in compact DM stages),
+    // so keep the user-panel avatar as the fallback for the PiP/HUD self row.
+    const selfParticipant = participants.find((participant) => participant.isSelf);
+    if (selfParticipant) {
+      if (!selfParticipant.avatarUrl && selfInfo.avatarUrl) {
+        selfParticipant.avatarUrl = selfInfo.avatarUrl;
+      }
+      selfParticipant.color = '#5865F2';
+    }
 
     // Guarantee self entry appears in participants if connected and not already listed
     if (!participants.some((p) => p.isSelf)) {
@@ -2038,6 +2129,229 @@ export class DiscordDomBridge {
     return results;
   }
 
+  private discoverDiscordStores() {
+    const existing = this.discordStores;
+    if (
+      existing?.GuildStore &&
+      (existing.GuildChannelStore || existing.ChannelStore) &&
+      existing.VoiceStateStore &&
+      existing.UserStore
+    ) {
+      return existing;
+    }
+
+    const now = Date.now();
+    if (this.discordStoresLastAttempt > 0 && now - this.discordStoresLastAttempt < 5000) {
+      return existing;
+    }
+    this.discordStoresLastAttempt = now;
+
+    try {
+      const chunk = (window as unknown as { webpackChunkdiscord_app?: any[] }).webpackChunkdiscord_app;
+      if (!Array.isArray(chunk)) return existing;
+
+      let wpRequire: any = null;
+      chunk.push([
+        [Symbol('couchcord_store_probe')],
+        {},
+        (req: any) => {
+          wpRequire = req;
+        }
+      ]);
+      if (!wpRequire?.c) return existing;
+
+      const found: NonNullable<DiscordDomBridge['discordStores']> = { ...(existing || {}) };
+      const inspect = (candidate: any) => {
+        if (!candidate || (typeof candidate !== 'object' && typeof candidate !== 'function')) return;
+        if (
+          !found.GuildStore &&
+          typeof candidate.getGuilds === 'function' &&
+          typeof candidate.getGuild === 'function'
+        ) {
+          found.GuildStore = candidate;
+        }
+        if (
+          !found.GuildChannelStore &&
+          typeof candidate.getChannels === 'function' &&
+          typeof candidate.getVocalChannelIds === 'function'
+        ) {
+          found.GuildChannelStore = candidate;
+        }
+        if (
+          !found.ChannelStore &&
+          typeof candidate.getMutableGuildChannelsForGuild === 'function' &&
+          typeof candidate.getChannel === 'function'
+        ) {
+          found.ChannelStore = candidate;
+        }
+        if (
+          !found.VoiceStateStore &&
+          (typeof candidate.getVoiceStatesForChannel === 'function' ||
+            typeof candidate.getVoiceStates === 'function') &&
+          typeof candidate.isInChannel === 'function'
+        ) {
+          found.VoiceStateStore = candidate;
+        }
+        if (
+          !found.UserStore &&
+          typeof candidate.getUser === 'function' &&
+          typeof candidate.getCurrentUser === 'function'
+        ) {
+          found.UserStore = candidate;
+        }
+      };
+
+      for (const mod of Object.values(wpRequire.c) as any[]) {
+        const exp = mod?.exports;
+        if (!exp) continue;
+        inspect(exp);
+        if (exp.default) inspect(exp.default);
+        if (exp.Z) inspect(exp.Z);
+        if (exp.ZP) inspect(exp.ZP);
+        if (typeof exp === 'object') {
+          for (const key of Object.keys(exp)) {
+            if (
+              found.GuildStore &&
+              found.GuildChannelStore &&
+              found.ChannelStore &&
+              found.VoiceStateStore &&
+              found.UserStore
+            ) {
+              break;
+            }
+            const val = exp[key];
+            if (val && typeof val === 'object') {
+              inspect(val);
+            }
+          }
+        }
+      }
+
+      if (
+        found.GuildStore ||
+        found.GuildChannelStore ||
+        found.ChannelStore ||
+        found.VoiceStateStore ||
+        found.UserStore
+      ) {
+        this.discordStores = found;
+      }
+      return this.discordStores;
+    } catch {
+      return existing;
+    }
+  }
+
+  private scrapeAllServersVoiceChannels(voiceState: {
+    connected: boolean;
+    channelId: string;
+    guildId: string;
+    participants: VoiceMember[];
+  }): VoiceChannelItem[] {
+    const stores = this.discoverDiscordStores();
+    const guildStore = stores?.GuildStore;
+    const guildChannelStore = stores?.GuildChannelStore;
+    const channelStore = stores?.ChannelStore;
+    const voiceStateStore = stores?.VoiceStateStore;
+    const userStore = stores?.UserStore;
+    if (!guildStore?.getGuilds || (!guildChannelStore?.getChannels && !channelStore?.getMutableGuildChannelsForGuild)) {
+      return [];
+    }
+
+    try {
+      const guildsMap = guildStore.getGuilds() || {};
+      const currentUserId = userStore?.getCurrentUser?.()?.id || '';
+      const activeConnId = voiceState.connected ? voiceState.channelId : '';
+      const results: VoiceChannelItem[] = [];
+
+      for (const [guildId, guild] of Object.entries(guildsMap)) {
+        if (!guildId || !guild) continue;
+        const guildName = String(guild.name || guildId);
+        const guildShort = initialsOf(guildName);
+        const guildColor = colorForKey(guildId);
+
+        let vocalChannels: any[] = [];
+        const rawGroup = guildChannelStore?.getChannels?.(guildId);
+        if (rawGroup && Array.isArray(rawGroup.VOCAL)) {
+          vocalChannels = rawGroup.VOCAL.map((entry: any) => entry?.channel ?? entry).filter(Boolean);
+        } else if (channelStore?.getMutableGuildChannelsForGuild) {
+          const mutable = channelStore.getMutableGuildChannelsForGuild(guildId) || {};
+          vocalChannels = Object.values(mutable).filter(
+            (ch: any) => ch && (ch.type === 2 || ch.type === 13)
+          );
+        }
+
+        const guildVoiceStates = voiceStateStore?.getVoiceStates?.(guildId) || null;
+
+        for (const ch of vocalChannels) {
+          const channelId = String(ch?.id || '');
+          if (!channelId) continue;
+          const channelName = String(ch?.name || 'Voice Room');
+          const limit = Number(ch?.userLimit || 0);
+
+          let rawStates: any[] = [];
+          const byChannel = voiceStateStore?.getVoiceStatesForChannel?.(channelId);
+          if (byChannel && typeof byChannel === 'object') {
+            rawStates = Object.values(byChannel);
+          } else if (guildVoiceStates && typeof guildVoiceStates === 'object') {
+            rawStates = Object.values(guildVoiceStates).filter(
+              (vs: any) => vs && String(vs.channelId || '') === channelId
+            );
+          }
+
+          const members: VoiceMember[] = [];
+          const seenUserIds = new Set<string>();
+          for (const vs of rawStates) {
+            const uid = String(vs?.userId || '');
+            if (!uid || seenUserIds.has(uid)) continue;
+            seenUserIds.add(uid);
+            const user = userStore?.getUser?.(uid);
+            const displayName = deduplicateText(
+              String(user?.globalName || user?.username || `User ${uid.slice(-4)}`)
+            );
+            const avatarHash = user?.avatar ? String(user.avatar) : '';
+            const avatarUrl = avatarHash
+              ? `https://cdn.discordapp.com/avatars/${uid}/${avatarHash}.png?size=64`
+              : null;
+            const normId = `user:${displayName.toLowerCase()}`;
+            members.push({
+              id: normId,
+              name: displayName,
+              initials: initialsOf(displayName),
+              avatarUrl,
+              color: colorForKey(displayName),
+              muted: Boolean(vs?.selfMute || vs?.mute || vs?.suppress),
+              localMuted: Boolean(this.mutedUsersCache[normId]),
+              deafened: Boolean(vs?.selfDeaf || vs?.deaf),
+              isSpeaking: false,
+              isStreaming: Boolean(vs?.selfStream),
+              isSelf: Boolean(currentUserId && uid === currentUserId),
+              volume: this.volumeCache[normId] ?? 100
+            });
+          }
+
+          const joined = Boolean(activeConnId && channelId === activeConnId);
+          results.push({
+            id: channelId,
+            guildId,
+            guildName,
+            guildShort,
+            guildColor,
+            name: channelName,
+            limit: Number.isFinite(limit) ? limit : 0,
+            pinned: Boolean(this.pinnedIds[channelId]),
+            joined,
+            members
+          });
+        }
+      }
+
+      return results;
+    } catch {
+      return [];
+    }
+  }
+
   private aggregateVoiceChannels(
     activeGuildId: string | null,
     activeChannels: VoiceChannelItem[],
@@ -2078,8 +2392,25 @@ export class DiscordDomBridge {
       }
     }
 
-    for (const vc of activeChannels) {
+    // Zero-click populate all servers' voice channels & live members via Flux stores
+    const storeVcs = this.scrapeAllServersVoiceChannels(voiceState);
+    for (const vc of storeVcs) {
       merged.set(vc.id, normalizeVc(vc));
+    }
+
+    for (const vc of activeChannels) {
+      const existing = merged.get(vc.id);
+      if (existing && vc.members.length === 0 && existing.members.length > 0) {
+        merged.set(
+          vc.id,
+          normalizeVc({
+            ...vc,
+            members: existing.members
+          })
+        );
+      } else {
+        merged.set(vc.id, normalizeVc(vc));
+      }
     }
 
     // Guarantee a connected server VC remains visible in Voice Hub & Servers even if
@@ -2757,10 +3088,13 @@ export class DiscordDomBridge {
       );
       next = [...scraped, ...preserved];
     } else {
-      const pendingOnly = existing.filter(
-        (e) => e.relation === 'pending_in' || e.relation === 'pending_out'
+      const keepOnly = existing.filter(
+        (e) =>
+          e.relation === 'pending_in' ||
+          e.relation === 'pending_out' ||
+          e.relation === 'blocked'
       );
-      next = [...scraped, ...pendingOnly];
+      next = [...scraped, ...keepOnly];
     }
 
     this.friendsDirectoryCache = next;
@@ -2775,10 +3109,14 @@ export class DiscordDomBridge {
     return this.mergeFriendsDirectoryCache(activeTab, rows);
   }
 
-  syncFriendsDirectory(tab: 'online' | 'all' | 'pending'): void {
+  syncFriendsDirectory(tab: FriendsDirectoryTab): void {
     this.activeFriendsFilter = tab;
     if (window.__COUCHCORD_WEB_DISCORD__) {
       window.__COUCHCORD_WEB_DISCORD__.setActiveFriendsFilter(tab);
+      this.refreshNow();
+      return;
+    }
+    if (tab === 'blocked' || tab === 'recent') {
       this.refreshNow();
       return;
     }
@@ -3039,6 +3377,127 @@ export class DiscordDomBridge {
     };
     window.setTimeout(pollPending, 180);
     return true;
+  }
+
+  private removeFriendFromCaches(idOrName: string): void {
+    const candidates = this.resolveDirectoryCandidates(idOrName);
+    candidates.add(idOrName.trim().toLowerCase());
+    const has = (v?: string | null) => Boolean(v && candidates.has(v.toLowerCase()));
+    this.friendsCache = this.friendsCache.filter(
+      (f) => !(has(f.id) || has(f.name) || has(this.extractDmIdFromTarget(f.href || f.id)))
+    );
+    writeJsonStorage(STORAGE_FRIENDS_CACHE, this.friendsCache);
+    this.friendsDirectoryCache = this.friendsDirectoryCache.filter(
+      (e) => !(has(e.id) || has(e.name) || has(e.username))
+    );
+    writeJsonStorage(STORAGE_FRIENDS_DIR_CACHE, this.friendsDirectoryCache);
+  }
+
+  private runFriendContextAction(
+    idOrName: string,
+    itemPattern: RegExp,
+    afterClick?: () => void
+  ): boolean {
+    const act = (row: HTMLElement): boolean => {
+      const rect = row.getBoundingClientRect();
+      row.dispatchEvent(
+        new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          button: 2,
+          clientX: Math.round(rect.left + rect.width / 2),
+          clientY: Math.round(rect.top + rect.height / 2)
+        })
+      );
+      let attempts = 0;
+      const clickItem = () => {
+        attempts += 1;
+        const items = Array.from(
+          document.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemradio"]')
+        );
+        const item = items.find((el) =>
+          itemPattern.test(
+            `${el.textContent || ''} ${el.getAttribute('aria-label') || ''}`
+              .replace(/\s+/g, ' ')
+              .trim()
+          )
+        );
+        if (item) {
+          item.click();
+          afterClick?.();
+          window.setTimeout(() => this.refreshNow(), 220);
+          window.setTimeout(() => this.refreshNow(), 600);
+          window.setTimeout(() => this.refreshNow(), 1000);
+          return;
+        }
+        if (attempts < 12) {
+          window.setTimeout(clickItem, 80);
+        } else {
+          this.refreshNow();
+        }
+      };
+      window.setTimeout(clickItem, 80);
+      return true;
+    };
+
+    const liveRow = this.findDirectoryRow(idOrName);
+    if (liveRow) return act(liveRow);
+
+    const candidates = this.resolveDirectoryCandidates(idOrName);
+    const dirEntry = this.friendsDirectoryCache.find(
+      (e) =>
+        e.relation !== 'pending_in' &&
+        e.relation !== 'pending_out' &&
+        e.relation !== 'blocked' &&
+        (candidates.has(e.id.toLowerCase()) ||
+          candidates.has(e.name.toLowerCase()) ||
+          (!!e.username && candidates.has(e.username.toLowerCase())))
+    );
+    if (!dirEntry) return false;
+    this.syncFriendsDirectory(dirEntry.relation === 'online' ? 'online' : 'all');
+    let attempts = 0;
+    const pollRow = () => {
+      attempts += 1;
+      const row = this.findDirectoryRow(idOrName);
+      if (row) {
+        act(row);
+        return;
+      }
+      if (attempts < 16) window.setTimeout(pollRow, 140);
+    };
+    window.setTimeout(pollRow, 180);
+    return true;
+  }
+
+  removeFriend(idOrName: string): boolean {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      const ok = window.__COUCHCORD_WEB_DISCORD__.removeFriend(idOrName);
+      this.refreshNow();
+      return ok;
+    }
+    return this.runFriendContextAction(idOrName, /remove friend/i, () => {
+      this.removeFriendFromCaches(idOrName);
+    });
+  }
+
+  blockFriend(idOrName: string): boolean {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      const ok = window.__COUCHCORD_WEB_DISCORD__.blockFriend(idOrName);
+      this.refreshNow();
+      return ok;
+    }
+    return this.runFriendContextAction(idOrName, /\bblock\b/i, () => {
+      this.removeFriendFromCaches(idOrName);
+    });
+  }
+
+  unblockFriend(idOrName: string): boolean {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      const ok = window.__COUCHCORD_WEB_DISCORD__.unblockFriend(idOrName);
+      this.refreshNow();
+      return ok;
+    }
+    return false;
   }
 
   sendFriendRequest(username: string): boolean {
@@ -3557,6 +4016,44 @@ export class DiscordDomBridge {
     return document.querySelector<HTMLElement>('[role="textbox"][contenteditable="true"], [role="textbox"]');
   }
 
+  attachFile(fileName: string, mime: string, bytes: ArrayBuffer): boolean {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      const ok = window.__COUCHCORD_WEB_DISCORD__.attachFile(fileName, mime, bytes);
+      this.refreshNow();
+      return ok;
+    }
+    const input = this.findComposerFileInput();
+    if (!input || !fileName || !bytes || bytes.byteLength === 0) return false;
+    try {
+      const file = new File([bytes], fileName, { type: mime || 'application/octet-stream' });
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      input.files = dt.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      this.findActiveTextbox()?.focus();
+      window.setTimeout(() => this.refreshNow(), 400);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private findComposerFileInput(): HTMLInputElement | null {
+    const textbox = this.findActiveTextbox();
+    let node: HTMLElement | null = textbox;
+    while (node && node !== document.body) {
+      const input =
+        node.querySelector<HTMLInputElement>('input[type="file"]') ||
+        node.parentElement?.querySelector<HTMLInputElement>('input[type="file"]') ||
+        null;
+      if (input) return input;
+      node = node.parentElement;
+    }
+    return document.querySelector<HTMLInputElement>(
+      'input[type="file"][multiple], input[type="file"]'
+    );
+  }
+
   sendMessageToTextbox(textbox: HTMLElement | null, text: string, submit = true): boolean {
     if (window.__COUCHCORD_WEB_DISCORD__) {
       const ok = window.__COUCHCORD_WEB_DISCORD__.sendMessageToTextbox(textbox, text, submit);
@@ -3894,6 +4391,48 @@ export class DiscordDomBridge {
     stopBtn?.click();
 
     this.refreshNow();
+    return true;
+  }
+
+  pageMessages(dir: 'older' | 'latest' = 'older'): boolean {
+    if (window.__COUCHCORD_WEB_DISCORD__) {
+      const ok = window.__COUCHCORD_WEB_DISCORD__.pageMessages(dir);
+      if (ok) this.refreshNow();
+      return ok;
+    }
+    const rows = Array.from(
+      document.querySelectorAll<HTMLElement>('[id^="chat-messages-"], li[class*="messageListItem"]')
+    );
+    const anchor = rows[0] || null;
+    if (!anchor) return false;
+    let scroller: HTMLElement | null = null;
+    let node: HTMLElement | null = anchor.parentElement;
+    while (node && node !== document.body) {
+      const style = getComputedStyle(node);
+      if (
+        (style.overflowY === 'auto' || style.overflowY === 'scroll') &&
+        node.scrollHeight > node.clientHeight + 4
+      ) {
+        scroller = node;
+        break;
+      }
+      node = node.parentElement;
+    }
+    if (!scroller) {
+      const root = document.scrollingElement as HTMLElement | null;
+      if (root && root.scrollHeight > root.clientHeight + 4) scroller = root;
+    }
+    if (!scroller) return false;
+    if (dir === 'latest') {
+      scroller.scrollTop = scroller.scrollHeight;
+    } else {
+      scroller.scrollTop = Math.max(
+        0,
+        scroller.scrollTop - Math.max(320, Math.round(scroller.clientHeight * 0.8))
+      );
+    }
+    window.setTimeout(() => this.refreshNow(), 260);
+    window.setTimeout(() => this.refreshNow(), 650);
     return true;
   }
 

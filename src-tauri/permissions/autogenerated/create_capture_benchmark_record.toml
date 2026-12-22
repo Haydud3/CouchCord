@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-create-capture-benchmark-record"
+description = "Enables the create_capture_benchmark_record command without any pre-configured scope."
+commands.allow = ["create_capture_benchmark_record"]
+
+[[permission]]
+identifier = "deny-create-capture-benchmark-record"
+description = "Denies the create_capture_benchmark_record command without any pre-configured scope."
+commands.deny = ["create_capture_benchmark_record"]

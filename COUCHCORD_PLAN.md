@@ -1,7 +1,7 @@
 # Project State Manifest: CouchCord (Tauri v2 + Rust)
 
 > **Status: Phases 1–4 Completed + Post-Phase 4 Updates**
-> All four roadmap phases below are complete. Post-Phase 4 updates include the **`264×224` click-through Voice PiP** (`PIP_VOICE`), **Built-in & Standalone OSK** (`OSK_ONLY` / `--keyboard` / `Ctrl+Alt+Shift+K`), **Lazy Spotify Web Player + Now Playing toast** (`spotify_bridge.ts` & `nowplaying.html`), and the **Windows System Hub** (Controller Battery, TV Display / HDR quick-fix, Audio-Jack Hijack Guard, Multi-Launcher detection + Return to Game, and DS4Windows auto-isolation). See [README.md](./README.md) for current usage and bindings.
+> All four roadmap phases below are complete. Post-Phase 4 updates include the **`264×224` click-through Voice PiP** (`PIP_VOICE`), **Built-in & Standalone OSK** (`OSK_ONLY` / `--keyboard` / `Ctrl+Alt+Shift+K`), **Lazy Spotify Web Player + Now Playing toast** (`spotify_bridge.ts` & `nowplaying.html`), the **Windows System Hub** (Controller Battery, TV Display / HDR quick-fix, Audio-Jack Hijack Guard, Multi-Launcher detection + Return to Game, and DS4Windows auto-isolation), and **v0.4.0 optional Control Center + simple My Controller Studio** (default-off curated power-user hub, hidden-category focus/back fixes, per-app mixer in Sound & Mic, Advanced Studio gate). See [README.md](./README.md) for current usage and bindings.
 
 ## Architecture & Constraints
 - **Stack:** Tauri v2 (Rust backend) + Vanilla TypeScript/CSS injection bundle (`src-inject/`) compiled via Vite/esbuild into a single self-contained JS/CSS payload injected into `https://discord.com/app`.
@@ -55,3 +55,24 @@
 2. **Custom Controller On-Screen Keyboard (`osk.ts`):**
    - Automatically open a high-contrast, translucent bottom-docked **Controller Keyboard** whenever a Discord text input (`[role="textbox"]`) is activated with `Cross` (in either Console Mode or Classic Mode).
    - Support QWERTY + quick-symbol/emoji rows, `L2/R2` for Shift/Symbols, `Square` for Backspace, `Triangle` for Space, `Options` / `Start` to Send message (`Enter`), and `Circle` to close the keyboard.
+
+## Capture Studio & Radial Wheel Improvements
+
+### Implemented in this change
+- Open Capture Studio with `PS + Circle` and the radial wheel with `PS + Cross`; show the bindings in the persistent controller prompt bar and the relevant UI tooltips. `F11` and `F12` are keyboard fallbacks.
+- Make radial focus update the highlighted slice and center label, and scale the wheel to smaller displays.
+- Preview video clips in the gallery through Tauri's asset protocol, scoped only to `$LOCALDATA/CouchCord/Captures/**`.
+- Default the rolling replay window to 120 seconds, record one-second independently playable segments, expose how many seconds are actually ready, and reject saves until the requested footage exists.
+- Make “Save Last” use its selected duration; keep the most recent completed segments and avoid copying the actively written file. Apply FPS and quality settings to FFmpeg recording.
+- Keep the UI honest about the current FFmpeg engine; `native_rust` is not offered as a selectable engine until it has a working implementation.
+
+### Native Rust capture replacement (next project phase)
+The current capture implementation is still FFmpeg-backed. Do not switch the UI to a native engine until all milestones below pass:
+
+1. **Measure a baseline:** Record FFmpeg and CouchCord recorder working set, GPU usage, capture FPS, and output quality at matching resolution, FPS, and quality settings. Test the current low-RAM profile as well as a balanced profile.
+2. **Prototype Windows-native capture:** Evaluate the [`windows-capture` Rust crate](https://crates.io/crates/windows-capture) for Windows Graphics Capture and its Media Foundation video encoder. Keep frames in bounded reusable buffers instead of retaining raw frame history. Keep FFmpeg available for trimming until a native mux/trim path is validated.
+3. **Implement a bounded replay ring:** Write independently decodable, short segments into a rolling disk window, report measured ready-duration, and cleanly finalize on stop. Define explicit behavior for capture-device loss, encoder failure, disk-full, and display changes.
+4. **Compare and gate rollout:** Run repeatable 30/60 FPS and 30/120/300-second tests, including playback and interrupted shutdown. Require correct clip duration and decodability, no growing memory usage, and a measurable reduction in recorder working set before enabling the native engine. Keep FFmpeg as a fallback until the native path is stable.
+5. **Add parity and regression tests:** Cover warm-up readiness, ring wrap ordering, selected-duration saves, clean shutdown, and gallery playback on Windows; document benchmark machine, display mode, and results.
+
+The immediate UI and rolling-buffer fixes are implemented, but native capture is a planned follow-up and still needs an instrumented Windows prototype and benchmark before it can replace FFmpeg.

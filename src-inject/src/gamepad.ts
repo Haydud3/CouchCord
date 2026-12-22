@@ -29,6 +29,8 @@ export class GamepadEngine {
   private dirHoldStart: Record<Direction, number> = { up: 0, down: 0, left: 0, right: 0 };
   private dirLastRepeat: Record<Direction, number> = { up: 0, down: 0, left: 0, right: 0 };
   private connected = false;
+  private nativePadConnected = false;
+  private lastDisconnectToastAt = 0;
   private gamepadName = '';
   private lastArrowRepeatAt = 0;
   private heldKeys = new Set<string>();
@@ -38,6 +40,10 @@ export class GamepadEngine {
   private prevNativeButtons = 0;
   private prevNativeStickCombo = false;
   private prevNativeAirMouseChord = false;
+  private lastNativePadAt = 0;
+  private shareUsedAsChord = false;
+  private nativeOutputMode = 'passthrough';
+  private psChordSuppressionUntil = 0;
   private nativeDirHoldStart: Record<Direction, number> = { up: 0, down: 0, left: 0, right: 0 };
   private nativeDirLastRepeat: Record<Direction, number> = { up: 0, down: 0, left: 0, right: 0 };
 
@@ -143,8 +149,17 @@ export class GamepadEngine {
   private onGamepadDisconnected = (): void => {
     this.connected = false;
     this.gamepadName = '';
+    if (this.nativePadConnected) return;
     this.hud.setGamepadStatus({ connected: false, name: '' });
+    this.notifyControllerDisconnected();
   };
+
+  private notifyControllerDisconnected(): void {
+    const now = performance.now();
+    if (this.lastDisconnectToastAt !== 0 && now - this.lastDisconnectToastAt < 1500) return;
+    this.lastDisconnectToastAt = now;
+    this.hud.pushToast('Controller Disconnected', 'Reconnect your controller, then press Cross', 'rose');
+  }
 
   private onWindowBlur = (): void => {
     this.heldKeys.clear();
@@ -213,6 +228,13 @@ export class GamepadEngine {
       return;
     }
 
+    if (e.key === 'F8') {
+      consume();
+      sfx.select();
+      this.hud.triggerQuickClip();
+      return;
+    }
+
     if (e.key === 'F9' || e.key === 'F19') {
       consume();
       sfx.select();
@@ -223,6 +245,20 @@ export class GamepadEngine {
     if (e.key === 'F10' || e.key === 'F20') {
       consume();
       this.handleOptions();
+      return;
+    }
+
+    if (e.key === 'F11') {
+      consume();
+      sfx.select();
+      this.hud.openCaptureStudio();
+      return;
+    }
+
+    if (e.key === 'F12') {
+      consume();
+      sfx.select();
+      this.hud.openRadial();
       return;
     }
 
@@ -357,6 +393,7 @@ export class GamepadEngine {
   };
 
   private poll(now: number): void {
+    if (this.nativeOutputMode !== 'passthrough') return;
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
     const gp = pads[0] || pads[1] || pads[2] || pads[3];
     if (!gp) return;
@@ -375,16 +412,43 @@ export class GamepadEngine {
     const justPressed = (idx: number) => Boolean(pressed[idx] && !this.prevPressed[idx]);
 
     // Only drive HUD/OSK navigation when overlay is active and capturing input
-    if (state.mode === 'HUD_ACTIVE' || state.mode === 'OSK_ONLY') {
+    if (state.mode === 'HUD_ACTIVE' || state.mode === 'OSK_ONLY' || state.mode === 'OVERLAY_ONLY') {
       if (!state.classicUi) {
         const appMount = document.getElementById('app-mount');
         if (appMount && document.activeElement instanceof HTMLElement && appMount.contains(document.activeElement)) {
           document.activeElement.blur();
         }
       }
+      if (!document.hasFocus() || this.hud.isSpotifyLoginShieldOpen()) {
+        this.prevPressed = pressed;
+        return;
+      }
+      if (pressed[16]) {
+        this.psChordSuppressionUntil = now + 350;
+      }
+      const noPsChord = !pressed[16] && now >= this.psChordSuppressionUntil;
       const airMouseChord = Boolean(pressed[4] && pressed[5] && pressed[8]);
+      const guideButton = Boolean(pressed[16]);
       const stickCombo = Boolean(pressed[10] && pressed[11]);
-      if (airMouseChord && !this.prevAirMouseChord) {
+      const nativeActive = now - this.lastNativePadAt < 1000;
+      if (pressed[8] && (guideButton || pressed[4] || pressed[5])) {
+        this.shareUsedAsChord = true;
+      }
+      const shareJustReleased = Boolean(!pressed[8] && this.prevPressed[8]);
+      if (!nativeActive && guideButton && justPressed(1)) {
+        sfx.select();
+        void ipc.setAirMouseEnabled(true);
+      } else if (!nativeActive && guideButton && justPressed(0)) {
+        sfx.select();
+        this.hud.openRadial();
+      } else if (!nativeActive && guideButton && justPressed(9)) {
+        sfx.select();
+        this.hud.toggleDrawer();
+      } else if (!nativeActive && guideButton && justPressed(8)) {
+        sfx.select();
+        this.shareUsedAsChord = true;
+        this.hud.openCaptureStudio();
+      } else if (!nativeActive && airMouseChord && !this.prevAirMouseChord) {
         sfx.select();
         void ipc.setAirMouseEnabled(true);
         this.hud.pushToast(
@@ -393,20 +457,25 @@ export class GamepadEngine {
           'blurple'
         );
       } else if (
-        (stickCombo && !this.prevStickCombo) ||
-        (justPressed(8) && !(pressed[4] && pressed[5]))
+        noPsChord &&
+        ((stickCombo && !this.prevStickCombo) || (!nativeActive && shareJustReleased && !this.shareUsedAsChord))
       ) {
-        sfx.select();
-        this.onRequestDismiss();
-      } else if (justPressed(9)) {
+        if (stickCombo && !this.prevStickCombo) {
+          sfx.select();
+          this.onRequestDismiss();
+        } else {
+          sfx.select();
+          this.hud.triggerQuickClip();
+        }
+      } else if (noPsChord && justPressed(9)) {
         this.handleOptions();
-      } else if (justPressed(0)) {
+      } else if (noPsChord && justPressed(0)) {
         this.handleCross();
-      } else if (justPressed(1)) {
+      } else if (noPsChord && justPressed(1)) {
         this.handleCircle();
-      } else if (justPressed(2)) {
+      } else if (noPsChord && justPressed(2)) {
         this.handleSquare();
-      } else if (justPressed(3)) {
+      } else if (noPsChord && justPressed(3)) {
         this.handleTriangle();
       } else if (justPressed(4) && !pressed[5] && !pressed[8]) {
         this.handleBumper(-1);
@@ -417,19 +486,28 @@ export class GamepadEngine {
       } else if (justPressed(7)) {
         this.handleTrigger(1);
       }
+      if (!pressed[8]) {
+        this.shareUsedAsChord = false;
+      }
       this.prevAirMouseChord = airMouseChord;
       this.prevStickCombo = stickCombo;
 
       const axX = gp.axes[0] ?? 0;
       const axY = gp.axes[1] ?? 0;
-      this.processDirection('up', Boolean(pressed[12] || axY < -STICK_DEADZONE), now);
-      this.processDirection('down', Boolean(pressed[13] || axY > STICK_DEADZONE), now);
-      this.processDirection('left', Boolean(pressed[14] || axX < -STICK_DEADZONE), now);
-      this.processDirection('right', Boolean(pressed[15] || axX > STICK_DEADZONE), now);
+      const rxX = gp.axes[2] ?? 0;
+      const rxY = gp.axes[3] ?? 0;
+      const radialOpen = this.hud.isRadialOpen();
+      const radialDirHandled = radialOpen && this.handleRadialDirectionalInput(justPressed);
+      const radialHandled =
+        radialOpen &&
+        (radialDirHandled || this.selectRadialByStick(axX, axY) || this.selectRadialByStick(rxX, rxY));
+      this.processDirection('up', Boolean((!radialOpen && pressed[12]) || (!radialHandled && axY < -STICK_DEADZONE)), now);
+      this.processDirection('down', Boolean((!radialOpen && pressed[13]) || (!radialHandled && axY > STICK_DEADZONE)), now);
+      this.processDirection('left', Boolean((!radialOpen && pressed[14]) || (!radialHandled && axX < -STICK_DEADZONE)), now);
+      this.processDirection('right', Boolean((!radialOpen && pressed[15]) || (!radialHandled && axX > STICK_DEADZONE)), now);
 
       // Right stick Y smooth scrolling
-      const rxY = gp.axes[3] ?? 0;
-      if (Math.abs(rxY) > 0.3) {
+      if (!radialOpen && Math.abs(rxY) > 0.3) {
         this.scrollActiveView(rxY * 14);
       }
     } else {
@@ -442,8 +520,23 @@ export class GamepadEngine {
 
   public onNativePadUpdate(pad: NativeControllerState): void {
     const now = performance.now();
-    // If HTML5 Gamepad API is already actively reading a pad right now, let it drive UI nav to prevent double-fires.
-    if (!pad.connected || pad.airMouseActive || now - this.lastHtml5PadAt < 250) {
+    if (pad.connected) {
+      this.lastNativePadAt = now;
+      this.nativePadConnected = true;
+    } else if (this.nativePadConnected) {
+      this.nativePadConnected = false;
+      this.connected = false;
+      this.hud.setGamepadStatus({ connected: false, name: '' });
+      this.notifyControllerDisconnected();
+    }
+    this.nativeOutputMode = pad.activeOutputMode || 'passthrough';
+    // In Passthrough mode, if HTML5 Gamepad API is already driving UI nav, avoid double-fires.
+    // In Virtual DS4 / Xbox 360 mode, the virtual pad is zeroed under the HUD, so always use native pad.
+    if (
+      !pad.connected ||
+      pad.airMouseActive ||
+      (this.nativeOutputMode === 'passthrough' && now - this.lastHtml5PadAt < 250)
+    ) {
       this.prevNativeButtons = pad.buttons;
       this.prevNativeStickCombo = false;
       this.prevNativeAirMouseChord = false;
@@ -457,7 +550,15 @@ export class GamepadEngine {
     }
 
     const state = this.getState();
-    if (!this.active || (state.mode !== 'HUD_ACTIVE' && state.mode !== 'OSK_ONLY')) {
+    if (
+      !this.active ||
+      (state.mode !== 'HUD_ACTIVE' && state.mode !== 'OSK_ONLY' && state.mode !== 'OVERLAY_ONLY')
+    ) {
+      this.prevNativeButtons = pad.buttons;
+      return;
+    }
+
+    if (!document.hasFocus() || this.hud.isSpotifyLoginShieldOpen()) {
       this.prevNativeButtons = pad.buttons;
       return;
     }
@@ -465,24 +566,25 @@ export class GamepadEngine {
     const btns = pad.buttons >>> 0;
     const held = (bit: number) => Boolean(btns & (1 << bit));
     const just = (bit: number) => Boolean((btns & (1 << bit)) && !(this.prevNativeButtons & (1 << bit)));
+    if (held(16)) {
+      this.psChordSuppressionUntil = now + 350;
+    }
+    const noPsChord = !held(16) && now >= this.psChordSuppressionUntil;
 
     const airMouseChord = held(4) && held(5) && (held(8) || held(16));
     const stickCombo = held(10) && held(11);
-    if (airMouseChord && !this.prevNativeAirMouseChord) {
-      sfx.select();
-      void ipc.setAirMouseEnabled(true);
-    } else if ((stickCombo && !this.prevNativeStickCombo) || (just(8) && !(held(4) && held(5)))) {
+    if (noPsChord && stickCombo && !this.prevNativeStickCombo) {
       sfx.select();
       this.onRequestDismiss();
-    } else if (just(9)) {
+    } else if (noPsChord && just(9)) {
       this.handleOptions();
-    } else if (just(0)) {
+    } else if (noPsChord && just(0)) {
       this.handleCross();
-    } else if (just(1)) {
+    } else if (noPsChord && just(1)) {
       this.handleCircle();
-    } else if (just(2)) {
+    } else if (noPsChord && just(2)) {
       this.handleSquare();
-    } else if (just(3)) {
+    } else if (noPsChord && just(3)) {
       this.handleTriangle();
     } else if (just(4) && !held(5) && !held(8) && !held(16)) {
       this.handleBumper(-1);
@@ -516,13 +618,60 @@ export class GamepadEngine {
       }
     };
 
-    procDir('up', held(12) || pad.ly < -STICK_DEADZONE);
-    procDir('down', held(13) || pad.ly > STICK_DEADZONE);
-    procDir('left', held(14) || pad.lx < -STICK_DEADZONE);
-    procDir('right', held(15) || pad.lx > STICK_DEADZONE);
-    if (Math.abs(pad.ry) > 0.3) {
+    const radialOpen = this.hud.isRadialOpen();
+    const radialDirHandled = radialOpen && this.handleRadialDirectionalInput(just);
+    const radialHandled =
+      radialOpen &&
+      (radialDirHandled || this.selectRadialByStick(pad.lx, pad.ly) || this.selectRadialByStick(pad.rx, pad.ry));
+    procDir('up', (!radialOpen && held(12)) || (!radialHandled && pad.ly < -STICK_DEADZONE));
+    procDir('down', (!radialOpen && held(13)) || (!radialHandled && pad.ly > STICK_DEADZONE));
+    procDir('left', (!radialOpen && held(14)) || (!radialHandled && pad.lx < -STICK_DEADZONE));
+    procDir('right', (!radialOpen && held(15)) || (!radialHandled && pad.lx > STICK_DEADZONE));
+    if (!this.hud.isRadialOpen() && Math.abs(pad.ry) > 0.3) {
       this.scrollActiveView(pad.ry * 14);
     }
+  }
+
+  private handleRadialDirectionalInput(isPressed: (idx: number) => boolean): boolean {
+    if (!this.hud.isRadialOpen()) return false;
+    if (isPressed(12)) {
+      this.selectRadialByStick(0, -1);
+      return true;
+    }
+    if (isPressed(13)) {
+      this.selectRadialByStick(0, 1);
+      return true;
+    }
+    if (isPressed(14)) {
+      this.selectRadialByStick(-1, 0);
+      return true;
+    }
+    if (isPressed(15)) {
+      this.selectRadialByStick(1, 0);
+      return true;
+    }
+    return false;
+  }
+
+  private selectRadialByStick(x: number, y: number): boolean {
+    if (Math.hypot(x, y) < 0.38) return false;
+    const scope = this.getActiveScope();
+    if (!scope) return false;
+    const radialBtns = Array.from(
+      scope.querySelectorAll<HTMLElement>('.cc-radial-wedge-btn[data-cc-radial-index]')
+    );
+    if (radialBtns.length === 0) return false;
+    let angle = Math.atan2(y, x) + Math.PI / 2;
+    if (angle < 0) angle += Math.PI * 2;
+    const idx = Math.round((angle / (Math.PI * 2)) * radialBtns.length) % radialBtns.length;
+    const target = radialBtns.find(
+      (btn) => Number(btn.getAttribute('data-cc-radial-index')) === idx
+    );
+    if (target && target !== this.focusedEl) {
+      sfx.nav();
+      this.applyFocus(target, false);
+    }
+    return true;
   }
 
   private processDirection(dir: Direction, held: boolean, now: number): void {
@@ -588,6 +737,13 @@ export class GamepadEngine {
 
     el.classList.add('cc-focused');
     this.hud.setLastFocusedKey(el.getAttribute('data-cc-focus-key'));
+    const radialIndexAttr = el.getAttribute('data-cc-radial-index');
+    if (radialIndexAttr !== null) {
+      const radialIndex = Number(radialIndexAttr);
+      if (Number.isInteger(radialIndex)) {
+        this.hud.setRadialActiveIndex(radialIndex);
+      }
+    }
     if (shouldScroll) {
       el.scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'nearest' });
 
@@ -941,19 +1097,42 @@ export class GamepadEngine {
       }
     }
 
+    if (dir === 'right' && this.focusedEl.closest('.cc-home-col-main')) {
+      const sameCol = candidates.filter((el) => Boolean(el.closest('.cc-home-col-main')));
+      if (!this.hasSameRowSiblingInDirection(sameCol, this.focusedEl, 'right')) {
+        const target = candidates.find((el) => Boolean(el.closest('.cc-home-col-side')));
+        if (target) {
+          sfx.nav();
+          this.applyFocus(target);
+          return;
+        }
+      }
+    }
+    if (dir === 'left' && this.focusedEl.closest('.cc-home-col-side')) {
+      const sameCol = candidates.filter((el) => Boolean(el.closest('.cc-home-col-side')));
+      if (!this.hasSameRowSiblingInDirection(sameCol, this.focusedEl, 'left')) {
+        const target = candidates.find((el) => Boolean(el.closest('.cc-home-col-main')));
+        if (target) {
+          sfx.nav();
+          this.applyFocus(target);
+          return;
+        }
+      }
+    }
+
     // Keep Left/Right strictly within the same zone (.cc-header vs .cc-main),
     // and keep Up/Down (plus same-row Left/Right when a row has multiple items like channel pills)
     // inside the active split column.
     const inHeader = Boolean(this.focusedEl.closest('.cc-header'));
     const inMain = Boolean(this.focusedEl.closest('.cc-main'));
-    const splitCol = this.focusedEl.closest('.cc-dm-sidebar, .cc-dm-chat-panel, .cc-servers-list, .cc-server-inspector, .cc-music-left, .cc-music-right, .cc-settings-sidebar, .cc-settings-detail, .cc-studio-left, .cc-studio-right');
+    const splitCol = this.focusedEl.closest('.cc-dm-sidebar, .cc-dm-chat-panel, .cc-servers-list, .cc-server-inspector, .cc-music-left, .cc-music-right, .cc-settings-sidebar, .cc-settings-detail, .cc-studio-left, .cc-studio-right, .cc-home-col-main, .cc-home-col-side');
 
     let pool = candidates;
     if (inHeader) {
       pool = candidates.filter((el) => Boolean(el.closest('.cc-header')));
     } else if ((dir === 'left' || dir === 'right') && splitCol) {
       const sameCol = candidates.filter(
-        (el) => el.closest('.cc-dm-sidebar, .cc-dm-chat-panel, .cc-servers-list, .cc-server-inspector, .cc-music-left, .cc-music-right, .cc-settings-sidebar, .cc-settings-detail, .cc-studio-left, .cc-studio-right') === splitCol
+        (el) => el.closest('.cc-dm-sidebar, .cc-dm-chat-panel, .cc-servers-list, .cc-server-inspector, .cc-music-left, .cc-music-right, .cc-settings-sidebar, .cc-settings-detail, .cc-studio-left, .cc-studio-right, .cc-home-col-main, .cc-home-col-side') === splitCol
       );
       if (this.hasSameRowSiblingInDirection(sameCol, this.focusedEl, dir)) {
         pool = sameCol;
@@ -969,7 +1148,7 @@ export class GamepadEngine {
       pool = candidates.filter((el) => Boolean(el.closest('.cc-main')));
     } else if ((dir === 'up' || dir === 'down') && splitCol) {
       const sameCol = candidates.filter(
-        (el) => el.closest('.cc-dm-sidebar, .cc-dm-chat-panel, .cc-servers-list, .cc-server-inspector, .cc-music-left, .cc-music-right, .cc-settings-sidebar, .cc-settings-detail, .cc-studio-left, .cc-studio-right') === splitCol
+        (el) => el.closest('.cc-dm-sidebar, .cc-dm-chat-panel, .cc-servers-list, .cc-server-inspector, .cc-music-left, .cc-music-right, .cc-settings-sidebar, .cc-settings-detail, .cc-studio-left, .cc-studio-right, .cc-home-col-main, .cc-home-col-side') === splitCol
       );
       if (sameCol.length > 0) {
         pool = sameCol;
@@ -1011,10 +1190,6 @@ export class GamepadEngine {
         this.findBestDirectionalCandidate(pool, this.focusedEl, dir);
     } else {
       best = this.findBestDirectionalCandidate(pool, this.focusedEl, dir);
-    }
-
-    if (!best && pool.length > 0 && (dir === 'up' || dir === 'down')) {
-      best = dir === 'up' ? pool[pool.length - 1] : pool[0];
     }
 
     if (best) {
@@ -1077,12 +1252,12 @@ export class GamepadEngine {
         if (dy >= -4) continue;
         const xGap = Math.max(0, currentRect.left - r.right, r.left - currentRect.right);
         primary = -dy;
-        ortho = xGap * 0.65 + Math.abs(dx) * 0.05;
+        ortho = xGap * 1.8 + Math.abs(dx) * 0.25;
       } else if (dir === 'down') {
         if (dy <= 4) continue;
         const xGap = Math.max(0, currentRect.left - r.right, r.left - currentRect.right);
         primary = dy;
-        ortho = xGap * 0.65 + Math.abs(dx) * 0.05;
+        ortho = xGap * 1.8 + Math.abs(dx) * 0.25;
       } else if (dir === 'left') {
         if (dx >= -4) continue;
         primary = -dx;
@@ -1103,6 +1278,89 @@ export class GamepadEngine {
     return best;
   }
 
+  private isTextEntryControl(el: HTMLElement): boolean {
+    if (el instanceof HTMLTextAreaElement) {
+      return !el.disabled && !el.readOnly;
+    }
+    if (el instanceof HTMLInputElement) {
+      if (el.disabled || el.readOnly) return false;
+      const type = (el.type || 'text').toLowerCase();
+      return ['text', 'password', 'number', 'search', 'email', 'url', 'tel'].includes(type);
+    }
+    const role = el.getAttribute('role');
+    if (role === 'textbox' || role === 'searchbox') return true;
+    return el.isContentEditable;
+  }
+
+  private typeIntoTextControl(el: HTMLElement, text: string, submitEnter: boolean): void {
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+      const proto =
+        el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+      el.focus();
+      if (setter) setter.call(el, text);
+      else el.value = text;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      if (submitEnter) {
+        window.setTimeout(() => {
+          if (!el.isConnected) return;
+          el.dispatchEvent(
+            new KeyboardEvent('keydown', {
+              key: 'Enter',
+              code: 'Enter',
+              keyCode: 13,
+              which: 13,
+              bubbles: true,
+              cancelable: true
+            })
+          );
+        }, 60);
+      }
+      return;
+    }
+    this.bridge.sendMessageToTextbox(el, text, submitEnter);
+  }
+
+  private restoreFocusToElement(el: HTMLElement, key: string | null): void {
+    if (el.isConnected) {
+      this.applyFocus(el, false);
+    } else {
+      this.restoreFocusByKey(key);
+    }
+  }
+
+  private openOskForTextControl(el: HTMLElement): void {
+    const isField = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
+    const inputType = isField ? ((el as HTMLInputElement).type || 'text').toLowerCase() : '';
+    const role = el.getAttribute('role');
+    const label =
+      el.getAttribute('data-cc-osk-label') ||
+      el.getAttribute('aria-label') ||
+      el.getAttribute('placeholder') ||
+      (inputType === 'password' ? 'Enter passphrase' : 'Type here');
+    const initialText = isField
+      ? inputType === 'password'
+        ? ''
+        : (el as HTMLInputElement).value
+      : el.textContent || '';
+    const submitEnter = role === 'searchbox' || inputType === 'search';
+    const sourceKey = el.getAttribute('data-cc-focus-key');
+    const restore = () => this.restoreFocusToElement(el, sourceKey);
+    sfx.select();
+    this.osk.open(el, {
+      targetLabel: label,
+      initialText,
+      required: inputType === 'password',
+      onFocusReset: (key) => this.restoreFocusByKey(key ?? 'osk-start'),
+      onClose: restore,
+      onSubmitText: (text) => {
+        this.typeIntoTextControl(el, text, submitEnter);
+        restore();
+      }
+    });
+  }
+
   private handleCross(): void {
     const candidates = this.getFocusables();
     if (!this.focusedEl || !candidates.includes(this.focusedEl)) {
@@ -1112,15 +1370,21 @@ export class GamepadEngine {
       return;
     }
 
-    if (
-      !this.osk.isOpen() &&
-      this.focusedEl.getAttribute('role') === 'textbox'
-    ) {
+    const focusedRole = this.focusedEl.getAttribute('role');
+    const focusedIsNativeField =
+      this.focusedEl instanceof HTMLInputElement || this.focusedEl instanceof HTMLTextAreaElement;
+    if (!this.osk.isOpen() && focusedRole === 'textbox' && !focusedIsNativeField) {
+      const source = this.focusedEl;
+      const sourceKey = source.getAttribute('data-cc-focus-key');
       sfx.select();
-      this.osk.open(this.focusedEl, {
+      this.osk.open(source, {
         onFocusReset: (key) => this.restoreFocusByKey(key ?? 'osk-start'),
-        onClose: () => this.restoreFocusByKey(null)
+        onClose: () => this.restoreFocusToElement(source, sourceKey)
       });
+      return;
+    }
+    if (!this.osk.isOpen() && this.isTextEntryControl(this.focusedEl)) {
+      this.openOskForTextControl(this.focusedEl);
       return;
     }
 
@@ -1162,7 +1426,7 @@ export class GamepadEngine {
     }
 
     sfx.select();
-    this.focusedEl.click();
+    (this.focusedEl as HTMLElement).click?.();
     window.setTimeout(() => {
       if (this.osk.isOpen()) {
         this.restoreFocusByKey(this.focusedEl?.getAttribute('data-cc-focus-key') ?? null);
@@ -1174,6 +1438,26 @@ export class GamepadEngine {
     if (this.osk.isOpen()) {
       sfx.nav();
       this.osk.close();
+      return;
+    }
+    if (this.hud.isRadialOpen()) {
+      sfx.nav();
+      this.hud.closeRadial();
+      return;
+    }
+    if (this.hud.isMediaPlayerOpen()) {
+      sfx.nav();
+      this.hud.closeMediaPlayer();
+      return;
+    }
+    if (this.hud.isCaptureStudioOpen()) {
+      sfx.nav();
+      this.hud.closeCaptureStudio();
+      return;
+    }
+    if (this.hud.isDrawerOpen()) {
+      sfx.nav();
+      this.hud.closeDrawer();
       return;
     }
     if (this.hud.isMessageModalOpen()) {
@@ -1272,6 +1556,16 @@ export class GamepadEngine {
       return;
     }
 
+    // From Studio / Game Library sub-pages, Circle returns to Settings
+    if (this.hud.getActiveTab() === 'studio' || this.hud.getActiveTab() === 'games') {
+      const backBtn = document.querySelector<HTMLElement>('[data-cc-action="back-to-settings"]');
+      if (backBtn) {
+        sfx.nav();
+        backBtn.click();
+        return;
+      }
+    }
+
     // In Console Mode Settings detail pane, Circle backs out to the Settings category sidebar first
     if (this.hud.getActiveTab() === 'settings' && this.focusedEl?.closest('.cc-settings-detail')) {
       const sidebarTarget = document.querySelector<HTMLElement>(
@@ -1290,6 +1584,11 @@ export class GamepadEngine {
   }
 
   private handleSquare(): void {
+    if (this.hud.isMediaPlayerOpen()) {
+      sfx.select();
+      this.hud.mediaPlayerCommand('mute-toggle');
+      return;
+    }
     if (this.osk.isOpen()) {
       this.osk.backspace();
       return;
@@ -1342,6 +1641,11 @@ export class GamepadEngine {
       return;
     }
     this.lastTriggerAt = now;
+    if (this.hud.isMediaPlayerOpen()) {
+      sfx.select();
+      this.hud.mediaPlayerCommand(dir === -1 ? 'set-in' : 'set-out');
+      return;
+    }
     if (this.osk.isOpen()) {
       if (dir === -1) this.osk.toggleShift();
       else this.osk.toggleSymbols();
@@ -1366,6 +1670,11 @@ export class GamepadEngine {
   }
 
   private handleBumper(dir: -1 | 1): void {
+    if (this.hud.isMediaPlayerOpen()) {
+      sfx.nav();
+      this.hud.mediaPlayerCommand(dir === -1 ? 'seek-back' : 'seek-fwd');
+      return;
+    }
     if (this.osk.isOpen()) {
       this.moveFocus(dir === -1 ? 'left' : 'right');
       return;

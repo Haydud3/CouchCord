@@ -1,3 +1,6 @@
+mod audio_dsp;
+mod capture;
+mod capture_backend;
 mod controller;
 mod controller_profile;
 mod drivers;
@@ -21,7 +24,7 @@ use tauri_plugin_window_state::StateFlags;
 const INJECTED_CSS: &str = include_str!("../../src-inject/dist/couchcord.css");
 const INJECTED_JS: &str = include_str!("../../src-inject/dist/couchcord.js");
 const TRAY_ICON_BYTES: &[u8] = include_bytes!("../icons/32x32.png");
-const SHARED_WEBVIEW_ARGS: &str = "--js-flags=--max-old-space-size=256 --disable-features=Translate,BackForwardCache,MediaRouter,OptimizationHints,SidePanelPinning,msEdgeShoppingAssist,SpareRendererForSitePerProcess,Prerender2,SpeculationRules,msImplicitSignin --disable-background-networking --disk-cache-size=33554432 --media-cache-size=33554432";
+const SHARED_WEBVIEW_ARGS: &str = "--js-flags=--max-old-space-size=256 --disable-features=Translate,BackForwardCache,MediaRouter,OptimizationHints,SidePanelPinning,msEdgeShoppingAssist,SpareRendererForSitePerProcess,Prerender2,SpeculationRules --disk-cache-size=33554432 --media-cache-size=33554432";
 
 const PIP_WIDTH: f64 = 264.0;
 const PIP_HEIGHT: f64 = 244.0;
@@ -37,6 +40,8 @@ pub enum HudMode {
     PipVoice,
     #[serde(rename = "OSK_ONLY")]
     OskOnly,
+    #[serde(rename = "OVERLAY_ONLY")]
+    OverlayOnly,
     #[serde(rename = "HIDDEN")]
     Hidden,
 }
@@ -47,6 +52,7 @@ impl HudMode {
             "HUD_ACTIVE" => Some(Self::HudActive),
             "PIP_VOICE" => Some(Self::PipVoice),
             "OSK_ONLY" => Some(Self::OskOnly),
+            "OVERLAY_ONLY" => Some(Self::OverlayOnly),
             "HIDDEN" => Some(Self::Hidden),
             _ => None,
         }
@@ -57,6 +63,7 @@ impl HudMode {
             Self::HudActive => "HUD_ACTIVE",
             Self::PipVoice => "PIP_VOICE",
             Self::OskOnly => "OSK_ONLY",
+            Self::OverlayOnly => "OVERLAY_ONLY",
             Self::Hidden => "HIDDEN",
         }
     }
@@ -417,7 +424,7 @@ fn resolve_target_hud_mode(target_mode: HudMode, in_voice: bool) -> HudMode {
 
 /// Computes the next HUD mode when toggling the overlay via shortcut, tray, or button.
 fn next_toggle_mode(current_mode: HudMode, in_voice: bool) -> HudMode {
-    if matches!(current_mode, HudMode::HudActive | HudMode::OskOnly) {
+    if matches!(current_mode, HudMode::HudActive | HudMode::OskOnly | HudMode::OverlayOnly) {
         resolve_target_hud_mode(HudMode::PipVoice, in_voice)
     } else {
         HudMode::HudActive
@@ -649,6 +656,10 @@ pub fn apply_hud_mode(app: &AppHandle, target_mode: HudMode) -> CouchCordSnapsho
                 }
                 platform::set_webview_memory_usage_target(&window, false);
                 platform::set_webview_suspended(&window, false);
+                sync_webview_state(&window, &snap);
+                let _ = window.eval(
+                    "document.documentElement.classList.add('cc-osk-only','cc-hide-discord'); document.documentElement.classList.remove('cc-classic-mode');",
+                );
                 let _ = window.set_focusable(true);
                 platform::set_pip_window_style(&window, false);
                 let _ = window.set_resizable(false);
@@ -666,8 +677,34 @@ pub fn apply_hud_mode(app: &AppHandle, target_mode: HudMode) -> CouchCordSnapsho
                     platform::set_window_cloaked(&window, false);
                 }
             }
+            HudMode::OverlayOnly => {
+                if changing {
+                    platform::set_window_cloaked(&window, true);
+                }
+                platform::set_webview_memory_usage_target(&window, false);
+                platform::set_webview_suspended(&window, false);
+                sync_webview_state(&window, &snap);
+                let _ = window.eval(
+                    "document.documentElement.classList.add('cc-overlay-only','cc-hide-discord'); document.documentElement.classList.remove('cc-classic-mode','cc-osk-only');",
+                );
+                let _ = window.set_focusable(true);
+                platform::set_pip_window_style(&window, false);
+                let _ = window.set_resizable(false);
+                let _ = window.set_ignore_cursor_events(false);
+                restore_or_size_hud(&window, true, None);
+                let _ = window.show();
+                platform::focus_overlay_window(&window);
+                if prev_mode != HudMode::HudActive && prev_mode != HudMode::OskOnly && prev_mode != HudMode::OverlayOnly {
+                    platform::switch_ds4_profile(true);
+                }
+                if changing {
+                    spawn_uncloak_fallback(app, &window, paint_gen, HudMode::OverlayOnly, fallback_ms);
+                } else if was_cloaked {
+                    platform::set_window_cloaked(&window, false);
+                }
+            }
             HudMode::Hidden => {
-                if prev_mode == HudMode::HudActive || prev_mode == HudMode::OskOnly {
+                if matches!(prev_mode, HudMode::HudActive | HudMode::OskOnly | HudMode::OverlayOnly) {
                     platform::switch_ds4_profile(false);
                     platform::suppress_auto_osk_briefly();
                 }
@@ -748,6 +785,114 @@ pub fn toggle_osk_overlay(app: &AppHandle) {
     }
 }
 
+pub fn toggle_standalone_overlay(app: &AppHandle, kind: &str) {
+    let curr_mode = {
+        let state_ref = app.state::<Mutex<AppState>>();
+        let state = match state_ref.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        state.mode
+    };
+
+    if curr_mode == HudMode::HudActive {
+        if let Some(win) = app.get_webview_window("main") {
+            let js = format!(
+                "window.__COUCHCORD_OPEN_OVERLAY__ && window.__COUCHCORD_OPEN_OVERLAY__({:?}, false);",
+                kind
+            );
+            let _ = win.eval(&js);
+        }
+        return;
+    }
+
+    if curr_mode == HudMode::OverlayOnly {
+        if let Some(win) = app.get_webview_window("main") {
+            let js = format!(
+                "window.__COUCHCORD_TOGGLE_STANDALONE_OVERLAY__ && window.__COUCHCORD_TOGGLE_STANDALONE_OVERLAY__({:?});",
+                kind
+            );
+            let _ = win.eval(&js);
+        }
+        return;
+    }
+
+    apply_hud_mode(app, HudMode::OverlayOnly);
+    if let Some(win) = app.get_webview_window("main") {
+        let js = format!(
+            "window.__COUCHCORD_OPEN_OVERLAY__ && window.__COUCHCORD_OPEN_OVERLAY__({:?}, true);",
+            kind
+        );
+        let _ = win.eval(&js);
+    }
+}
+
+pub fn trigger_quick_clip(app: &AppHandle) {
+    let app_clone = app.clone();
+    std::thread::spawn(move || {
+        let status = capture::get_replay_status();
+        let settings = capture::get_capture_settings();
+        let (title, subtitle, tone) = if status.running && status.buffered_seconds >= 30 {
+            let clip_sec = status.buffered_seconds.min(60).max(30);
+            match capture::save_replay_now(clip_sec) {
+                Ok(item) => (
+                    format!("Saved {clip_sec}s Clip"),
+                    item.file_name,
+                    "green",
+                ),
+                Err(err) => ("Quick Clip Failed".to_string(), err, "rose"),
+            }
+        } else if status.running {
+            match capture::take_screenshot() {
+                Ok(item) => (
+                    "Buffer Warming — Screenshot Saved".to_string(),
+                    format!("{} ({}/30s buffered)", item.file_name, status.buffered_seconds),
+                    "blurple",
+                ),
+                Err(err) => ("Quick Clip Failed".to_string(), err, "rose"),
+            }
+        } else {
+            let started = if settings.enabled {
+                capture::start_replay_buffer(settings.buffer_seconds).is_ok()
+            } else {
+                false
+            };
+            match capture::take_screenshot() {
+                Ok(item) => (
+                    if started {
+                        "Screenshot Saved & Buffer Armed".to_string()
+                    } else {
+                        "Screenshot Saved".to_string()
+                    },
+                    item.file_name,
+                    "green",
+                ),
+                Err(err) => ("Quick Clip Failed".to_string(), err, "rose"),
+            }
+        };
+
+        let toast_app = app_clone.clone();
+        let t_title = title.clone();
+        let t_sub = subtitle.clone();
+        let _ = app_clone.run_on_main_thread(move || {
+            spotify::show_overlay_toast(&toast_app, SHARED_WEBVIEW_ARGS, &t_title, &t_sub);
+        });
+
+        if let Some(win) = app_clone.get_webview_window("main") {
+            let payload = serde_json::json!({
+                "kind": "toast",
+                "title": title,
+                "subtitle": subtitle,
+                "tone": tone,
+            });
+            let js = format!(
+                "window.__COUCHCORD_HUD_EVENT__ && window.__COUCHCORD_HUD_EVENT__({payload});"
+            );
+            let _ = win.eval(&js);
+        }
+    });
+}
+
 fn dismiss_hud_for_external_focus(app: &AppHandle) {
     let in_voice = {
         let state_ref = app.state::<Mutex<AppState>>();
@@ -758,6 +903,23 @@ fn dismiss_hud_for_external_focus(app: &AppHandle) {
         g.in_voice
     };
     apply_hud_mode(app, resolve_target_hud_mode(HudMode::PipVoice, in_voice));
+}
+
+#[tauri::command]
+async fn set_discord_mute_state(app: AppHandle, muted: bool) {
+    let prev = controller::get_discord_self_muted();
+    controller::set_discord_self_muted(muted);
+    if prev != muted {
+        let title = if muted { "Discord Muted" } else { "Discord Unmuted" };
+        let sub = if muted { "DualSense mic LED synced" } else { "Mic live" };
+        let toast_app = app.clone();
+        std::thread::spawn(move || {
+            let h = toast_app.clone();
+            let _ = toast_app.run_on_main_thread(move || {
+                spotify::show_overlay_toast(&h, SHARED_WEBVIEW_ARGS, title, sub);
+            });
+        });
+    }
 }
 
 #[tauri::command]
@@ -888,12 +1050,23 @@ fn toggle_hud_maximize(app: AppHandle, state: State<'_, Mutex<AppState>>) -> Cou
     snapshot
 }
 
-#[tauri::command]
-fn quit_app(app: AppHandle, state: State<'_, Mutex<AppState>>) {
-    spotify::close_spotify_windows(&app, state.inner());
+fn exit_with_cleanup(app: &AppHandle, state: &Mutex<AppState>) {
+    let _ = capture::stop_replay_buffer();
+    system::resume_all_suspended_processes();
+    spotify::close_spotify_windows(app, state);
     platform::switch_ds4_profile(false);
     drivers::hidhide_clear_all_for_uninstall();
+    // Guarantee the process always exits even if a driver/window teardown call stalls.
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        std::process::exit(0);
+    });
     app.exit(0);
+}
+
+#[tauri::command]
+fn quit_app(app: AppHandle, state: State<'_, Mutex<AppState>>) {
+    exit_with_cleanup(&app, state.inner());
 }
 
 #[tauri::command]
@@ -980,10 +1153,29 @@ fn launch_or_focus_launcher(app: AppHandle, id: String) -> Result<String, String
 }
 
 #[tauri::command]
+fn start_window_drag(
+    state: State<'_, Mutex<AppState>>,
+    window: WebviewWindow,
+) -> Result<(), String> {
+    if window.label() == "main" {
+        let is_max = match state.lock() {
+            Ok(g) => g.is_maximized,
+            Err(p) => p.into_inner().is_maximized,
+        };
+        if is_max {
+            return Ok(());
+        }
+    }
+    window.start_dragging().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn refocus_active_game(app: AppHandle) -> Result<String, String> {
-    let msg = system::refocus_active_game(main_window_hwnd_raw(&app))?;
+    let (target_hwnd, title) = system::find_refocus_game_target(main_window_hwnd_raw(&app))?;
+    platform::set_last_external_hwnd(target_hwnd);
     dismiss_hud_for_external_focus(&app);
-    Ok(msg)
+    system::focus_app_window(target_hwnd)?;
+    Ok(format!("Returned to {title}"))
 }
 
 #[tauri::command]
@@ -1007,10 +1199,53 @@ async fn get_game_covers(
 }
 
 #[tauri::command]
-async fn launch_game(app: AppHandle, launch_uri: String) -> Result<String, String> {
-    let msg = tauri::async_runtime::spawn_blocking(move || system::launch_game_uri(&launch_uri))
-        .await
-        .map_err(|e| format!("Launch game task failed: {e}"))??;
+async fn launch_game(
+    app: AppHandle,
+    launch_uri: String,
+    game_id: Option<String>,
+) -> Result<String, String> {
+    let msg = tauri::async_runtime::spawn_blocking(move || {
+        let mut applied_notes: Vec<String> = Vec::new();
+        let mut extra_args: Option<String> = None;
+        if let Some(id) = game_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let profile = system::get_game_profile(id);
+            if !profile.args.trim().is_empty() {
+                extra_args = Some(profile.args.clone());
+                applied_notes.push("args".to_string());
+            }
+            if profile.hdr_enabled {
+                if system::set_display_hdr(true).is_ok() {
+                    applied_notes.push("HDR".to_string());
+                }
+            }
+            if profile.refresh_hz >= 23
+                && system::set_display_mode_with_persist(0, 0, profile.refresh_hz, false).is_ok()
+            {
+                applied_notes.push(format!("{}Hz", profile.refresh_hz));
+            }
+            let pre = profile.pre_script.trim();
+            if !pre.is_empty() {
+                #[cfg(target_os = "windows")]
+                {
+                    use std::os::windows::process::CommandExt;
+                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                    let _ = std::process::Command::new("cmd.exe")
+                        .args(["/C", pre])
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .spawn();
+                    applied_notes.push("pre-script".to_string());
+                }
+            }
+        }
+        let base = system::launch_game_uri_with_args(&launch_uri, extra_args.as_deref())?;
+        if applied_notes.is_empty() {
+            Ok::<String, String>(base)
+        } else {
+            Ok(format!("{base} (applied: {})", applied_notes.join(", ")))
+        }
+    })
+    .await
+    .map_err(|e| format!("Launch game task failed: {e}"))??;
     dismiss_hud_for_external_focus(&app);
     Ok(msg)
 }
@@ -1064,10 +1299,8 @@ async fn save_game_profile(profile: system::GameLaunchProfile) -> Result<(), Str
 fn set_air_mouse_enabled(app: AppHandle, enabled: bool) -> Result<bool, String> {
     if enabled {
         dismiss_hud_for_external_focus(&app);
-        let exit_app = app.clone();
-        controller::start_air_mouse(move || {
-            apply_hud_mode(&exit_app, HudMode::HudActive);
-        });
+        // Exiting Air Mouse must leave the overlay hidden; never reopen CouchCord.
+        controller::start_air_mouse(|| {});
         Ok(true)
     } else {
         controller::stop_air_mouse();
@@ -1081,8 +1314,18 @@ fn get_native_controller_state() -> controller::NativeControllerState {
 }
 
 #[tauri::command]
+fn get_native_controller_states() -> Vec<controller::NativeControllerState> {
+    controller::get_all_native_controller_states()
+}
+
+#[tauri::command]
 fn set_controller_stream_active(active: bool) {
     controller::set_telemetry_stream_active(active);
+}
+
+#[tauri::command]
+fn dispatch_couch_action(action: String) {
+    controller::dispatch_couch_action(&action);
 }
 
 #[tauri::command]
@@ -1303,6 +1546,11 @@ fn resync_overlay_after_display_change(app: &AppHandle) {
         }
         HudMode::OskOnly => {
             position_osk_bottom(&window);
+            platform::set_window_cloaked(&window, false);
+            platform::focus_overlay_window(&window);
+        }
+        HudMode::OverlayOnly => {
+            restore_or_size_hud(&window, true, None);
             platform::set_window_cloaked(&window, false);
             platform::focus_overlay_window(&window);
         }
@@ -1721,8 +1969,7 @@ async fn spotify_open_login(
     app: AppHandle,
     state: State<'_, Mutex<AppState>>,
 ) -> Result<spotify::SpotifySnapshot, String> {
-    let win = spotify::ensure_spotify_window(&app, SHARED_WEBVIEW_ARGS)?;
-    spotify::navigate_spotify_to_login(&win)?;
+    spotify::set_spotify_login_open(true);
     let snap = {
         let mut g = match state.lock() {
             Ok(g) => g,
@@ -1736,11 +1983,31 @@ async fn spotify_open_login(
         g.spotify_state.clone()
     };
 
-    platform::set_webview_memory_usage_target(&win, false);
-    let _ = win.set_focusable(true);
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.set_always_on_top(false);
+        let _ = main_win.hide();
+    }
+
+    if let Some(win) = app.get_webview_window("spotify").ok_or(()).ok() {
+        let _ = win;
+    }
+    let win = spotify::ensure_spotify_login_window(&app)?;
     let _ = win.set_always_on_top(true);
     let _ = win.show();
+    let _ = win.set_focus();
     platform::focus_overlay_window(&win);
+    let _ = win.set_always_on_top(false);
+    let win_refocus = win.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(220));
+        let _ = win_refocus.unminimize();
+        let _ = win_refocus.set_always_on_top(true);
+        let _ = win_refocus.show();
+        let _ = win_refocus.set_focus();
+        platform::focus_overlay_window(&win_refocus);
+        let _ = win_refocus.set_always_on_top(false);
+    });
+
     spotify::sync_spotify_to_main(&app, &snap);
     Ok(snap)
 }
@@ -1800,14 +2067,19 @@ async fn spotify_hide_to_background(
     app: AppHandle,
     state: State<'_, Mutex<AppState>>,
 ) -> Result<(), String> {
-    let snap = {
+    spotify::set_spotify_login_open(false);
+    let (snap, mode_now) = {
         let mut g = match state.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
         g.spotify_classic_ui = false;
         g.spotify_state.classic_ui = false;
-        g.spotify_state.clone()
+        g.spotify_state.needs_login = false;
+        if !g.spotify_state.authenticated {
+            g.spotify_state.active = false;
+        }
+        (g.spotify_state.clone(), g.mode)
     };
     if let Some(win) = app.get_webview_window("spotify") {
         let _ = win.eval("window.__CC_SPOTIFY_SET_CLASSIC__ && window.__CC_SPOTIFY_SET_CLASSIC__(false);");
@@ -1816,8 +2088,12 @@ async fn spotify_hide_to_background(
         platform::set_webview_memory_usage_target(&win, true);
     }
     if let Some(main_win) = app.get_webview_window("main") {
-        let _ = main_win.show();
-        platform::focus_overlay_window(&main_win);
+        let _ = main_win.set_always_on_top(true);
+        let _ = main_win.set_focusable(true);
+        if mode_now == HudMode::HudActive {
+            let _ = main_win.show();
+            platform::focus_overlay_window(&main_win);
+        }
     }
     spotify::sync_spotify_to_main(&app, &snap);
     std::thread::spawn(|| {
@@ -1833,12 +2109,12 @@ async fn report_spotify_state(
     state: State<'_, Mutex<AppState>>,
     mut state_payload: spotify::SpotifySnapshot,
 ) -> Result<(), String> {
-    let (toast_key, should_hide_after_login, auto_unload_mins, classic_ui) = {
+    let (toast_key, should_hide_after_login, auto_unload_mins, classic_ui, mode_now) = {
         let mut g = match state.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
-        let was_needs_login = g.spotify_state.needs_login;
+        let was_needs_login = g.spotify_state.needs_login || spotify::is_spotify_login_open();
         state_payload.active = true;
         state_payload.classic_ui = g.spotify_classic_ui;
 
@@ -1858,17 +2134,25 @@ async fn report_spotify_state(
             was_needs_login && !state_payload.needs_login && state_payload.authenticated && !g.spotify_classic_ui,
             g.spotify_auto_unload_minutes,
             g.spotify_classic_ui,
+            g.mode,
         )
     };
 
     if should_hide_after_login && !classic_ui {
+        spotify::set_spotify_login_open(false);
         if let Some(sp_win) = app.get_webview_window("spotify") {
             let _ = sp_win.set_focusable(false);
             let _ = sp_win.hide();
             platform::set_webview_memory_usage_target(&sp_win, true);
         }
         if let Some(main_win) = app.get_webview_window("main") {
-            platform::focus_overlay_window(&main_win);
+            let _ = main_win.set_always_on_top(true);
+            let _ = main_win.set_focusable(true);
+            if mode_now == HudMode::HudActive {
+                let _ = main_win.show();
+                let _ = main_win.set_focus();
+                platform::focus_overlay_window(&main_win);
+            }
         }
     }
 
@@ -1923,6 +2207,41 @@ fn save_controller_studio_store(
 #[tauri::command]
 fn get_driver_status() -> drivers::DriverStatus {
     controller::current_driver_status()
+}
+
+#[tauri::command]
+async fn test_virtual_driver(mode: drivers::OutputMode) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || drivers::test_virtual_driver(mode))
+        .await
+        .map_err(|e| format!("Virtual driver test task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn get_display_devices() -> Result<Vec<system::DisplayDeviceInfo>, String> {
+    tauri::async_runtime::spawn_blocking(system::list_display_devices)
+        .await
+        .map_err(|e| format!("Get display devices task failed: {e}"))
+}
+
+#[tauri::command]
+async fn set_primary_display(device_name: String) -> Result<system::DisplaySummary, String> {
+    tauri::async_runtime::spawn_blocking(move || system::set_primary_display(&device_name))
+        .await
+        .map_err(|e| format!("Set primary display task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn set_display_mode_for(
+    device_name: String,
+    width: u32,
+    height: u32,
+    refresh_hz: u32,
+) -> Result<system::DisplaySummary, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        system::set_display_mode_for(&device_name, width, height, refresh_hz)
+    })
+    .await
+    .map_err(|e| format!("Set display mode task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -2162,10 +2481,7 @@ fn setup_system_tray(app: &AppHandle) -> tauri::Result<()> {
                 }
             }
             "quit" => {
-                spotify::close_spotify_windows(app, app.state::<Mutex<AppState>>().inner());
-                platform::switch_ds4_profile(false);
-                drivers::hidhide_clear_all_for_uninstall();
-                app.exit(0);
+                exit_with_cleanup(app, app.state::<Mutex<AppState>>().inner());
             }
             _ => {}
         })
@@ -2275,7 +2591,9 @@ pub fn run() {
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
+            start_window_drag,
             set_voice_state,
+            set_discord_mute_state,
             overlay_paint_ready,
             set_hud_mode,
             toggle_classic_ui,
@@ -2299,7 +2617,9 @@ pub fn run() {
             save_game_profile,
             set_air_mouse_enabled,
             get_native_controller_state,
+            get_native_controller_states,
             set_controller_stream_active,
+            dispatch_couch_action,
             set_gyro_settings,
             calibrate_gyro_zero,
             set_display_calibration,
@@ -2322,6 +2642,9 @@ pub fn run() {
             set_display_hdr,
             set_display_mode,
             confirm_display_mode,
+            get_display_devices,
+            set_primary_display,
+            set_display_mode_for,
             complete_onboarding,
             set_bluetooth_enabled,
             toggle_bluetooth_device,
@@ -2351,14 +2674,60 @@ pub fn run() {
             save_controller_studio_store,
             get_driver_status,
             install_virtual_drivers,
+            test_virtual_driver,
             test_controller_rumble,
             scan_ds4windows_profiles,
             import_ds4windows_profiles,
             inspect_uninstall_plan,
-            execute_complete_uninstall
+            execute_complete_uninstall,
+            take_screenshot,
+            list_captures,
+            delete_capture,
+            trim_capture,
+            get_replay_status,
+            start_replay_buffer,
+            stop_replay_buffer,
+            save_replay_now,
+            get_capture_diagnostics,
+            create_capture_benchmark_record,
+            get_capture_settings,
+            save_capture_settings,
+            get_capture_stream_url,
+            read_capture_bytes,
+            open_external_url,
+            get_power_plan,
+            set_power_plan,
+            suspend_game_process,
+            resume_game_process,
+            get_suspended_pids,
+            get_couch_audio_settings,
+            save_couch_audio_settings,
+            apply_couch_audio_profile,
+            wake_tv_cec,
+            export_bug_report,
+            export_backup_bundle,
+            import_backup_bundle
         ])
         .setup(move |app| {
             let handle = app.handle();
+            if let Ok(dir) = capture::captures_dir() {
+                let _ = app.asset_protocol_scope().allow_directory(&dir, true);
+            }
+            std::thread::spawn(|| {
+                for delay_ms in [1500u64, 2500, 4000, 6000] {
+                    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                    let cap_settings = capture::get_capture_settings();
+                    if !cap_settings.auto_start || capture::get_replay_status().running {
+                        break;
+                    }
+                    match capture::start_replay_buffer(cap_settings.buffer_seconds) {
+                        Ok(_) => break,
+                        Err(err) => {
+                            eprintln!("[CouchCord] Auto-start replay buffer attempt failed: {err}");
+                        }
+                    }
+                }
+            });
 
             // Register Windows Task Scheduler logon startup once on first run,
             // preserving subsequent user toggles in the Settings tab.
@@ -2375,6 +2744,33 @@ pub fn run() {
             // Create main overlay window from tauri.conf.json ("create": false) with
             // CouchCord's CSS/JS injection script attached at document start.
             let _main_window = create_main_overlay_window(handle)?;
+            platform::install_capture_media_interceptor(&_main_window);
+            let z_handle = handle.clone();
+            std::thread::spawn(move || {
+                let mut was_taskmgr = false;
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                    let now_taskmgr = platform::is_task_manager_open();
+                    if now_taskmgr != was_taskmgr {
+                        was_taskmgr = now_taskmgr;
+                        let mode_now = {
+                            let state_ref = z_handle.state::<Mutex<AppState>>();
+                            let g = match state_ref.lock() {
+                                Ok(g) => g,
+                                Err(p) => p.into_inner(),
+                            };
+                            g.mode
+                        };
+                        if let Some(win) = z_handle.get_webview_window("main") {
+                            let want_top = matches!(
+                                mode_now,
+                                HudMode::HudActive | HudMode::PipVoice | HudMode::OskOnly | HudMode::OverlayOnly
+                            );
+                            platform::sync_overlay_zorder_for_taskmgr(&win, want_top);
+                        }
+                    }
+                }
+            });
 
             setup_system_tray(handle)?;
 
@@ -2401,12 +2797,15 @@ pub fn run() {
             let mon_trig = handle.clone();
             system::start_auto_osk_monitor(
                 move || {
-                    let state_ref = mon_check.state::<Mutex<AppState>>();
-                    let g = match state_ref.lock() {
-                        Ok(g) => g,
-                        Err(p) => p.into_inner(),
+                    let allow = {
+                        let state_ref = mon_check.state::<Mutex<AppState>>();
+                        let g = match state_ref.lock() {
+                            Ok(g) => g,
+                            Err(p) => p.into_inner(),
+                        };
+                        g.auto_osk && (g.mode == HudMode::Hidden || g.mode == HudMode::PipVoice)
                     };
-                    let allow = g.auto_osk && (g.mode == HudMode::Hidden || g.mode == HudMode::PipVoice);
+                    // Never hold AppState while touching Tauri window APIs off the main thread.
                     (allow, main_window_hwnd_raw(&mon_check))
                 },
                 move || {
@@ -2514,25 +2913,125 @@ pub fn run() {
                 }
             });
 
+            let action_handle = handle.clone();
+            drivers::hidhide_ensure_self_whitelisted();
+            controller::set_couch_action_handler(move |action| match action {
+                "discord_mute_toggle" => {
+                    if let Some(win) = action_handle.get_webview_window("main") {
+                        let _ = win.eval(
+                            "window.__COUCHCORD_TOGGLE_MUTE__ && window.__COUCHCORD_TOGGLE_MUTE__();",
+                        );
+                    }
+                }
+                "discord_deafen_toggle" => {
+                    if let Some(win) = action_handle.get_webview_window("main") {
+                        let _ = win.eval(
+                            "window.__COUCHCORD_TOGGLE_DEAFEN__ && window.__COUCHCORD_TOGGLE_DEAFEN__();",
+                        );
+                    }
+                }
+                "cycle_audio_output" => {
+                    let self_hwnd = main_window_hwnd_raw(&action_handle);
+                    let _ = system::cycle_default_audio_device(&action_handle, self_hwnd, "output");
+                }
+                "cycle_audio_input" => {
+                    let self_hwnd = main_window_hwnd_raw(&action_handle);
+                    let _ = system::cycle_default_audio_device(&action_handle, self_hwnd, "input");
+                }
+                "volume_up" => controller::send_vk_tap(0xAF),
+                "volume_down" => controller::send_vk_tap(0xAE),
+                "system_mute_toggle" => controller::send_vk_tap(0xAD),
+                "media_play_pause" => controller::send_vk_tap(0xB3),
+                "media_next" => controller::send_vk_tap(0xB0),
+                "media_prev" => controller::send_vk_tap(0xB1),
+                "alt_enter" => controller::send_alt_enter(),
+                "toggle_hud" => {
+                    let h = action_handle.clone();
+                    let _ = action_handle.run_on_main_thread(move || toggle_overlay(&h));
+                }
+                "toggle_osk" => {
+                    let h = action_handle.clone();
+                    let _ = action_handle.run_on_main_thread(move || toggle_osk_overlay(&h));
+                }
+                "open_radial" => {
+                    let h = action_handle.clone();
+                    let _ = action_handle.run_on_main_thread(move || toggle_standalone_overlay(&h, "radial"));
+                }
+                "open_capture_studio" => {
+                    let h = action_handle.clone();
+                    let _ = action_handle.run_on_main_thread(move || toggle_standalone_overlay(&h, "capture"));
+                }
+                "quick_clip" => trigger_quick_clip(&action_handle),
+                "open_quick_drawer" => {
+                    let h = action_handle.clone();
+                    let _ = action_handle.run_on_main_thread(move || toggle_standalone_overlay(&h, "drawer"));
+                }
+                "toggle_air_mouse" => {
+                    let h = action_handle.clone();
+                    let _ = action_handle.run_on_main_thread(move || {
+                        if controller::is_air_mouse_active() {
+                            controller::stop_air_mouse();
+                        } else {
+                            dismiss_hud_for_external_focus(&h);
+                            controller::start_air_mouse(|| {});
+                        }
+                    });
+                }
+                "refocus_game" => {
+                    let _ = refocus_active_game(action_handle.clone());
+                }
+                "toggle_hdr" => {
+                    if let Some(summary) = system::get_display_summary() {
+                        let _ = system::set_display_hdr(!summary.hdr_enabled);
+                    }
+                }
+                "force_kill_game" => {
+                    let self_hwnd = main_window_hwnd_raw(&action_handle);
+                    let _ = system::force_kill_active_game(self_hwnd);
+                }
+                "disconnect_controller" => {
+                    let _ = system::disconnect_controllers();
+                }
+                "toggle_classic_ui" => {
+                    if let Some(win) = action_handle.get_webview_window("main") {
+                        let _ = win.eval(
+                            "window.__COUCHCORD_TOGGLE_CLASSIC__ && window.__COUCHCORD_TOGGLE_CLASSIC__();",
+                        );
+                    }
+                }
+                _ => {}
+            });
+
             let chord_handle = handle.clone();
             let telemetry_handle = handle.clone();
             let visible_check_handle = handle.clone();
             controller::start_controller_daemon(
-                move |chord| match chord {
-                    controller::GlobalChordEvent::ToggleHud => toggle_overlay(&chord_handle),
-                    controller::GlobalChordEvent::ToggleOsk => toggle_osk_overlay(&chord_handle),
-                    controller::GlobalChordEvent::ToggleAirMouse => {
-                        if controller::is_air_mouse_active() {
-                            controller::stop_air_mouse();
-                            apply_hud_mode(&chord_handle, HudMode::HudActive);
-                        } else {
-                            dismiss_hud_for_external_focus(&chord_handle);
-                            let exit_app = chord_handle.clone();
-                            controller::start_air_mouse(move || {
-                                apply_hud_mode(&exit_app, HudMode::HudActive);
-                            });
+                move |chord| {
+                    let h = chord_handle.clone();
+                    let _ = chord_handle.run_on_main_thread(move || match chord {
+                        controller::GlobalChordEvent::ToggleHud => toggle_overlay(&h),
+                        controller::GlobalChordEvent::ToggleOsk => toggle_osk_overlay(&h),
+                        controller::GlobalChordEvent::ToggleRadial => {
+                            toggle_standalone_overlay(&h, "radial");
                         }
-                    }
+                        controller::GlobalChordEvent::QuickClip => {
+                            trigger_quick_clip(&h);
+                        }
+                        controller::GlobalChordEvent::ToggleDrawer => {
+                            toggle_standalone_overlay(&h, "drawer");
+                        }
+                        controller::GlobalChordEvent::ToggleCaptureStudio => {
+                            toggle_standalone_overlay(&h, "capture");
+                        }
+                        controller::GlobalChordEvent::ToggleAirMouse => {
+                            if controller::is_air_mouse_active() {
+                                controller::stop_air_mouse();
+                            } else {
+                                dismiss_hud_for_external_focus(&h);
+                                controller::start_air_mouse(|| {});
+                            }
+                        }
+                    });
                 },
                 move |pad| {
                     if let Some(win) = telemetry_handle.get_webview_window("main") {
@@ -2550,7 +3049,10 @@ pub fn run() {
                         Ok(g) => g,
                         Err(p) => p.into_inner(),
                     };
-                    matches!(g.mode, HudMode::HudActive | HudMode::OskOnly)
+                    matches!(
+                        g.mode,
+                        HudMode::HudActive | HudMode::OskOnly | HudMode::OverlayOnly
+                    ) && !spotify::is_spotify_login_open()
                 },
             );
 
@@ -2570,6 +3072,196 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running CouchCord");
+}
+
+#[tauri::command]
+async fn take_screenshot() -> Result<capture::CaptureItem, String> {
+    tauri::async_runtime::spawn_blocking(capture::take_screenshot)
+        .await
+        .map_err(|e| format!("Screenshot task failed: {e}"))?
+}
+
+#[tauri::command]
+fn list_captures() -> Vec<capture::CaptureItem> {
+    capture::list_captures()
+}
+
+#[tauri::command]
+fn delete_capture(path: String) -> Result<(), String> {
+    capture::delete_capture(path)
+}
+
+#[tauri::command]
+async fn trim_capture(path: String, start_sec: f32, end_sec: f32) -> Result<capture::CaptureItem, String> {
+    tauri::async_runtime::spawn_blocking(move || capture::trim_capture(path, start_sec, end_sec))
+        .await
+        .map_err(|e| format!("Trim task failed: {e}"))?
+}
+
+#[tauri::command]
+fn get_replay_status() -> capture::ReplayStatus {
+    capture::get_replay_status()
+}
+
+#[tauri::command]
+fn start_replay_buffer(seconds: u32) -> Result<capture::ReplayStatus, String> {
+    capture::start_replay_buffer(seconds)
+}
+
+#[tauri::command]
+fn stop_replay_buffer() -> Result<capture::ReplayStatus, String> {
+    capture::stop_replay_buffer()
+}
+
+#[tauri::command]
+async fn save_replay_now(seconds: u32) -> Result<capture::CaptureItem, String> {
+    tauri::async_runtime::spawn_blocking(move || capture::save_replay_now(seconds))
+        .await
+        .map_err(|e| format!("Save replay task failed: {e}"))?
+}
+
+#[tauri::command]
+fn get_capture_diagnostics() -> capture_backend::CaptureBenchmarkRecord {
+    capture_backend::CaptureBenchmarkRecord::baseline(
+        "diagnostic",
+        capture::get_capture_settings().fps,
+        capture::get_capture_settings().buffer_seconds,
+    )
+}
+
+#[tauri::command]
+fn create_capture_benchmark_record(
+    scenario: String,
+    fps: u32,
+    duration_seconds: u32,
+) -> capture_backend::CaptureBenchmarkRecord {
+    capture_backend::CaptureBenchmarkRecord::baseline(scenario, fps, duration_seconds)
+}
+
+#[tauri::command]
+fn get_capture_settings() -> capture::CaptureSettings {
+    capture::get_capture_settings()
+}
+
+#[tauri::command]
+fn save_capture_settings(
+    app: AppHandle,
+    settings: capture::CaptureSettings,
+) -> Result<capture::CaptureSettings, String> {
+    let saved = capture::save_capture_settings(settings)?;
+    if let Ok(dir) = capture::captures_dir() {
+        let _ = app.asset_protocol_scope().allow_directory(&dir, true);
+    }
+    Ok(saved)
+}
+
+#[tauri::command]
+fn get_capture_stream_url(path: String) -> Result<String, String> {
+    capture::get_capture_stream_url(path)
+}
+
+#[tauri::command]
+async fn read_capture_bytes(path: String) -> Result<tauri::ipc::Response, String> {
+    let canonical = capture::ensure_inside_captures_dir_pub(std::path::Path::new(&path))?;
+    let bytes = tauri::async_runtime::spawn_blocking(move || std::fs::read(&canonical))
+        .await
+        .map_err(|e| format!("Read task failed: {e}"))?
+        .map_err(|e| format!("Failed to read capture file: {e}"))?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<String, String> {
+    let trimmed = url.trim();
+    let allowed = ["https://", "http://", "moonlight://", "parsec://"]
+        .iter()
+        .any(|prefix| trimmed.to_ascii_lowercase().starts_with(prefix));
+    if !allowed {
+        return Err(format!("Disallowed URL scheme: {trimmed}"));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("explorer.exe")
+            .arg(trimmed)
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Failed to open URL: {e}"))?;
+        Ok(trimmed.to_string())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("open_external_url is only supported on Windows".to_string())
+    }
+}
+
+#[tauri::command]
+fn get_power_plan() -> String {
+    system::get_power_plan()
+}
+
+#[tauri::command]
+fn set_power_plan(plan: String) -> Result<String, String> {
+    system::set_power_plan(&plan)
+}
+
+#[tauri::command]
+fn suspend_game_process(pid: u32) -> Result<bool, String> {
+    system::suspend_game_process(pid).map(|_| true)
+}
+
+#[tauri::command]
+fn resume_game_process(pid: u32) -> Result<bool, String> {
+    system::resume_game_process(pid).map(|_| true)
+}
+
+#[tauri::command]
+fn get_suspended_pids() -> Vec<u32> {
+    system::get_suspended_pids()
+}
+
+#[tauri::command]
+fn get_couch_audio_settings() -> audio_dsp::CouchAudioSettings {
+    audio_dsp::get_couch_audio_settings()
+}
+
+#[tauri::command]
+fn save_couch_audio_settings(
+    settings: audio_dsp::CouchAudioSettings,
+) -> Result<audio_dsp::CouchAudioSettings, String> {
+    audio_dsp::save_couch_audio_settings(settings)
+}
+
+#[tauri::command]
+fn apply_couch_audio_profile(profile: String) -> Result<audio_dsp::CouchAudioSettings, String> {
+    audio_dsp::apply_couch_audio_profile(&profile)
+}
+
+#[tauri::command]
+fn wake_tv_cec() -> Result<audio_dsp::ActionResult, String> {
+    audio_dsp::wake_tv_cec()
+}
+
+#[tauri::command]
+fn export_bug_report() -> Result<audio_dsp::ActionResult, String> {
+    audio_dsp::export_bug_report()
+}
+
+#[tauri::command]
+fn export_backup_bundle(
+    passphrase: String,
+    dest_path: Option<String>,
+) -> Result<audio_dsp::ActionResult, String> {
+    audio_dsp::export_backup_bundle(&passphrase, dest_path.as_deref())
+}
+
+#[tauri::command]
+fn import_backup_bundle(
+    passphrase: String,
+    src_path: Option<String>,
+) -> Result<audio_dsp::ActionResult, String> {
+    audio_dsp::import_backup_bundle(&passphrase, src_path.as_deref())
 }
 
 #[cfg(test)]

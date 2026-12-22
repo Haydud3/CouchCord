@@ -13,6 +13,10 @@
   box-shadow: 0 8px 26px rgba(0, 0, 0, 0.5);
   font-family: 'Segoe UI', system-ui, sans-serif;
   color: #ffffff;
+  cursor: grab;
+}
+#cc-spotify-classic-bar:active {
+  cursor: grabbing;
 }
 #cc-spotify-classic-bar.hidden,
 #cc-spotify-classic-hints.hidden,

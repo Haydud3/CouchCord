@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-save-replay-now"
+description = "Enables the save_replay_now command without any pre-configured scope."
+commands.allow = ["save_replay_now"]
+
+[[permission]]
+identifier = "deny-save-replay-now"
+description = "Denies the save_replay_now command without any pre-configured scope."
+commands.deny = ["save_replay_now"]

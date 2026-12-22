@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-replay-status"
+description = "Enables the get_replay_status command without any pre-configured scope."
+commands.allow = ["get_replay_status"]
+
+[[permission]]
+identifier = "deny-get-replay-status"
+description = "Denies the get_replay_status command without any pre-configured scope."
+commands.deny = ["get_replay_status"]

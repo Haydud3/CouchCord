@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-wake-tv-cec"
+description = "Enables the wake_tv_cec command without any pre-configured scope."
+commands.allow = ["wake_tv_cec"]
+
+[[permission]]
+identifier = "deny-wake-tv-cec"
+description = "Denies the wake_tv_cec command without any pre-configured scope."
+commands.deny = ["wake_tv_cec"]

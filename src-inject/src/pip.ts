@@ -1,4 +1,4 @@
-import type { DomBridgeSnapshot, PipTelemetryPayload } from './types';
+import type { DomBridgeSnapshot, PipTelemetryPayload, PipTelemetryPreset } from './types';
 
 const MIC_OFF_SVG =
   '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="2" y1="2" x2="22" y2="22"/><path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2"/><path d="M5 10v2a7 7 0 0 0 12 5"/><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12"/><line x1="12" y1="19" x2="12" y2="22"/></svg>';
@@ -13,6 +13,7 @@ export class CompactVoicePip {
   private lastStructSig = '';
   private rowEls = new Map<string, HTMLDivElement>();
   private perfOverlayEnabled = false;
+  private perfPreset: PipTelemetryPreset = 'full';
   private lastPerf: PipTelemetryPayload | null = null;
 
   constructor() {
@@ -33,6 +34,15 @@ export class CompactVoicePip {
     this.syncPerfFooter();
   }
 
+  setPerfPreset(preset: PipTelemetryPreset): void {
+    this.perfPreset = preset === 'minimal' ? 'minimal' : 'full';
+    this.syncPerfFooter();
+  }
+
+  getPerfPreset(): PipTelemetryPreset {
+    return this.perfPreset;
+  }
+
   setTelemetry(perf: PipTelemetryPayload | null): void {
     this.lastPerf = perf;
     this.syncPerfFooter();
@@ -44,16 +54,25 @@ export class CompactVoicePip {
       return;
     }
     const perf = this.lastPerf;
-    const parts: string[] = [`CPU ${Math.round(perf.cpuPercent)}%`];
-    if (typeof perf.gpuPercent === 'number') {
-      const tempSuffix = typeof perf.gpuTempC === 'number' ? ` ${Math.round(perf.gpuTempC)}°C` : '';
-      parts.push(`GPU ${Math.round(perf.gpuPercent)}%${tempSuffix}`);
-    } else if (typeof perf.gpuTempC === 'number') {
-      parts.push(`GPU ${Math.round(perf.gpuTempC)}°C`);
-    }
-    parts.push(`RAM ${Math.round(perf.ramPercent)}%`);
-    if (typeof perf.batteryPercent === 'number') {
-      parts.push(`🔋${Math.round(perf.batteryPercent)}%`);
+    const parts: string[] = [];
+    if (this.perfPreset === 'minimal') {
+      parts.push(`CPU ${Math.round(perf.cpuPercent)}%`);
+      if (typeof perf.gpuPercent === 'number') {
+        parts.push(`GPU ${Math.round(perf.gpuPercent)}%`);
+      }
+      parts.push(`RAM ${Math.round(perf.ramPercent)}%`);
+    } else {
+      parts.push(`CPU ${Math.round(perf.cpuPercent)}%`);
+      if (typeof perf.gpuPercent === 'number') {
+        const tempSuffix = typeof perf.gpuTempC === 'number' ? ` ${Math.round(perf.gpuTempC)}°C` : '';
+        parts.push(`GPU ${Math.round(perf.gpuPercent)}%${tempSuffix}`);
+      } else if (typeof perf.gpuTempC === 'number') {
+        parts.push(`GPU ${Math.round(perf.gpuTempC)}°C`);
+      }
+      parts.push(`RAM ${Math.round(perf.ramPercent)}%`);
+      if (typeof perf.batteryPercent === 'number') {
+        parts.push(`🔋${Math.round(perf.batteryPercent)}%`);
+      }
     }
     this.perfEl.textContent = parts.join(' • ');
     this.perfEl.classList.remove('hidden');
@@ -79,7 +98,15 @@ export class CompactVoicePip {
 
     const stable = [...snap.participants]
       .sort((a, b) => a.id.localeCompare(b.id))
-      .slice(0, 5);
+      .slice(0, 5)
+      .map((member) => {
+        const avatarUrl =
+          member.avatarUrl || (member.isSelf ? snap.selfAvatarUrl || null : null);
+        const isSpeaking = member.isSelf
+          ? !snap.selfMuted && Boolean(snap.selfSpeaking)
+          : Boolean(member.isSpeaking);
+        return { ...member, avatarUrl, isSpeaking };
+      });
 
     const structSig = stable
       .map(

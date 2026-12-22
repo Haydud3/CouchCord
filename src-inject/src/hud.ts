@@ -1,8 +1,12 @@
 import { relaunch } from '@tauri-apps/plugin-process';
 import { check, type Update } from '@tauri-apps/plugin-updater';
 import { sfx } from './audio';
+import { renderCreateStudioModalHtml } from './capture_ui';
+import { MEDIA_HUB_TILES, renderQuickDrawerHtml } from './drawer';
+import { renderMediaPlayerModalHtml } from './player';
 import {
   patchControllerStudioLiveDom,
+  RADIAL_EDITOR_ACTIONS,
   renderControllerStudioTab,
   renderDs4ImportModalHtml,
   renderUninstallModalHtml,
@@ -11,14 +15,21 @@ import {
 import type { DiscordDomBridge } from './dom_bridge';
 import { ipc } from './ipc';
 import type { ControllerOsk } from './osk';
+import { DEFAULT_RADIAL_SLICES, normalizeRadialAction, renderRadialOverlayHtml } from './radial';
 import type {
   AppAudioSessionInfo,
+  CaptureItem,
+  CaptureSettings,
   ChatMessage,
   ConsoleTab,
   ControllerBatteryInfo,
   ControllerProfile,
   ControllerStudioStore,
+  CouchAudioProfile,
+  CouchAudioSettings,
+  CouchEqPreset,
   DirectoryListing,
+  DisplayDeviceInfo,
   DisplaySummary,
   DomBridgeSnapshot,
   DriverStatus,
@@ -33,7 +44,10 @@ import type {
   MacroTriggerMode,
   MappingTargetKind,
   NativeControllerState,
+  NotificationEntry,
   OutputMode,
+  PowerPlan,
+  ReplayStatus,
   SettingsCategoryId,
   SpotifySnapshot,
   StickCurveKind,
@@ -55,9 +69,19 @@ interface ConfirmActionState {
     | 'confirm-display'
     | 'force-kill-game'
     | 'update-available'
-    | 'update-voice-confirm';
+    | 'update-voice-confirm'
+    | 'studio-new-profile-port'
+    | 'delete-capture'
+    | 'delete-profile'
+    | 'remove-custom-game'
+    | 'friend-remove'
+    | 'friend-block';
   hwnd?: number;
   powerAction?: 'sleep' | 'restart' | 'shutdown';
+  newProfileName?: string;
+  targetId?: string;
+  targetPath?: string;
+  targetLabel?: string;
 }
 
 type HudDisplaySummary = DisplaySummary & {
@@ -190,6 +214,7 @@ export class CouchCordHud {
   private bridge: DiscordDomBridge;
   private osk: ControllerOsk;
   private visible = false;
+  private offline = typeof navigator !== 'undefined' && navigator.onLine === false;
   private activeTab: ConsoleTab = 'hub';
   private selectedGuildId: string | null = null;
   private quickPingTarget: FriendItem | null = null;
@@ -201,6 +226,7 @@ export class CouchCordHud {
   private groupPickerSelected = new Set<string>();
   private soundboardModalOpen = false;
   private activeMessageTarget: ChatMessage | null = null;
+  private messageSearchQuery = '';
   private lightboxImageUrl: string | null = null;
   private confirmModal: ConfirmActionState | null = null;
   private guideModalOpen = false;
@@ -224,6 +250,8 @@ export class CouchCordHud {
   private gamesStoreFilter = 'all';
   private currentGameProfile: any = null;
   private spotifySnap: SpotifySnapshot | null = null;
+  private spotifyLoginWindowRequested = false;
+  private spotifyAutoOpenLoginOnNeedsLogin = false;
   private spotifyFilter: 'all' | 'playlist' | 'album' | 'station' | 'artist' = 'all';
   private spotifyRecentSearches: string[] = [];
   private systemRefreshTimer: number | null = null;
@@ -247,11 +275,71 @@ export class CouchCordHud {
     'idle';
   private updateError = '';
   private updateDownloadPercent: number | null = null;
+  // Wave 2: Create Studio & Quick Access Drawer state
+  private captureStudioOpen = false;
+  private captureAdvancedOpen = false;
+  private captures: CaptureItem[] = [];
+  private capturesLoading = false;
+  private replayStatus: ReplayStatus = {
+    running: false,
+    bufferSeconds: 300,
+    bufferedSeconds: 0,
+    engine: 'native_rust',
+    encoder: null,
+    lastSavedPath: null,
+    message: null
+  };
+  private captureSettings: CaptureSettings = {
+    engine: 'native_rust',
+    bufferSeconds: 300,
+    autoDeleteHours: 168,
+    maxStorageMb: 2048,
+    fps: 30,
+    quality: 'balanced',
+    autoStart: false
+  };
+  private powerPlan: PowerPlan = 'balanced';
+  private captureBusyAction: string | null = null;
+  private captureStatusTimer: number | null = null;
+  private captureTrimTargetPath: string | null = null;
+  private captureTrimStartSec = 0;
+  private captureTrimEndSec = 15;
+  private captureStatusMessage = '';
+  private captureReturnFocusKey: string | null = null;
+  private capturePreviewPath: string | null = null;
+  private mediaPlayerItem: CaptureItem | null = null;
+  private mediaPlayerUrl: string | null = null;
+  private mediaPlayerLoading = false;
+  private mediaPlayerError = '';
+  private mediaPlayerPlaying = true;
+  private mediaPlayerMuted = false;
+  private mediaPlayerCurrentSec = 0;
+  private mediaPlayerDurationSec = 60;
+  private drawerOpen = false;
+  private drawerAdvancedOpen = false;
+  private suspendedPids: number[] = [];
+  private drawerBusyPid: number | null = null;
+  private notificationHistory: NotificationEntry[] = [];
+  // Wave 3: Radial Wheel, Couch Audio & CEC, Backup/Diagnostics
+  private radialOpen = false;
+  private radialActiveIndex = 0;
+  private standaloneOverlay = false;
+  private couchAudio: CouchAudioSettings = {
+    activeProfile: 'avr_surround',
+    sidetoneEnabled: false,
+    noiseGatePct: 30,
+    eqPreset: 'flat',
+    cecEnabled: true
+  };
+  private couchAudioLoaded = false;
+  private couchAudioStatus = '';
+  private backupPassphrase = '';
+  private diagStatus = '';
   private updateLastProgressRender = 0;
   private availableUpdate: Update | null = null;
   private pipPerfOverlay = false;
   private voiceDucking = false;
-  private oobeStep: 0 | 1 | 2 | 3 | 4 = 0;
+  private oobeStep: 0 | 1 | 2 = 0;
   private couchShellMode = false;
   private tvSafeZonePct = 0;
   private uiScalePct = 100;
@@ -261,6 +349,8 @@ export class CouchCordHud {
   private gyroCalibrating = false;
   private gyroStatusMsg = '';
   private nativePad: NativeControllerState | null = null;
+  private nativePads: NativeControllerState[] = [];
+  private lastControllerListRefreshMs = 0;
   private controllerStore: ControllerStudioStore | null = null;
   private driverStatus: DriverStatus | null = null;
   private driverInstallBusy = false;
@@ -268,8 +358,17 @@ export class CouchCordHud {
   private studioStickSide: 'left' | 'right' = 'left';
   private studioCaptureSource: string | null = null;
   private studioMacroEditId: string | null = null;
+  private studioSelectedPadKey: string | null = null;
+  private displayDevices: DisplayDeviceInfo[] = [];
+  private displayDevicesLoaded = false;
   private studioSaving = false;
-  private settingsCategory: SettingsCategoryId = 'system';
+  private studioAdvancedOpen = false;
+  private settingsCategory: SettingsCategoryId = 'display';
+  private settingsAdvancedOpen = false;
+  private controlCenterEnabled = false;
+  private toolsReturnCategory: SettingsCategoryId = 'system';
+  private toolsReturnAdvancedOpen = true;
+  private toolsReturnFocusKey = 'settings-advanced-toggle';
   private hasOpenedSettingsBefore = false;
   private ds4ImportModalOpen = false;
   private ds4ScanLoading = false;
@@ -316,6 +415,7 @@ export class CouchCordHud {
   private spSeekHoldUntil = 0;
   private onFocusRestore: ((key: string | null) => void) | null = null;
   private onRequestClassicUi: ((enabled: boolean) => void) | null = null;
+  private onClassicHint: ((text: string) => void) | null = null;
   private onRequestDismiss: (() => void) | null = null;
   private onPerfOverlayChange: ((enabled: boolean) => void) | null = null;
   private onVoiceDuckingChange: ((enabled: boolean) => void) | null = null;
@@ -341,6 +441,7 @@ export class CouchCordHud {
     if (Number.isFinite(savedScale)) {
       this.uiScalePct = Math.round(Math.max(90, Math.min(135, savedScale)));
     }
+    this.controlCenterEnabled = safeStorageGet('couchcord.control_center.v1') === 'true';
     this.applyDisplayCalibrationVars();
     try {
       const savedSearches = JSON.parse(safeStorageGet('couchcord.sp_searches.v1') || '[]');
@@ -382,8 +483,57 @@ export class CouchCordHud {
     this.root.appendChild(this.backdropEl);
     document.body.appendChild(this.root);
 
+    window.addEventListener('offline', () => {
+      this.offline = true;
+      if (this.visible) {
+        this.pushToast('No Internet', 'Check Wi-Fi or Ethernet, then press Retry.', 'rose');
+      }
+      this.render(this.lastSnapshot);
+    });
+    window.addEventListener('online', () => {
+      this.offline = false;
+      this.bridge.refreshNow();
+      if (this.visible) this.pushToast('Back Online', 'Connection restored', 'green');
+      this.render(this.lastSnapshot);
+    });
+
     this.root.addEventListener('click', (e) => {
       this.handleRootClick(e);
+    });
+
+    const syncProfileField = (e: Event) => {
+      const target = e.target as HTMLElement | null;
+      const input = target?.closest?.('[data-cc-profile-field]') as HTMLInputElement | null;
+      if (!input || !this.currentGameProfile) return;
+      const field = input.getAttribute('data-cc-profile-field');
+      if (field) {
+        this.currentGameProfile[field] = input.value;
+      }
+    };
+    this.root.addEventListener('input', syncProfileField);
+    this.root.addEventListener('change', syncProfileField);
+
+    const syncBackupPassphrase = (e: Event) => {
+      const target = e.target as HTMLElement | null;
+      const input = target?.closest?.('[data-cc-backup-passphrase="true"]') as HTMLInputElement | null;
+      if (input) this.backupPassphrase = input.value;
+    };
+    this.root.addEventListener('input', syncBackupPassphrase);
+    this.root.addEventListener('change', syncBackupPassphrase);
+
+    this.headerEl.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      if (document.documentElement.classList.contains('cc-maximized')) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('button, a, input, [data-cc-focusable]')) return;
+      e.preventDefault();
+      void ipc.startWindowDrag();
+    });
+
+    this.headerEl.addEventListener('dblclick', (e) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('button, a, input, [data-cc-focusable]')) return;
+      void ipc.toggleMaximize();
     });
 
     window.addEventListener('couchcord:request-quit', () => {
@@ -400,9 +550,11 @@ export class CouchCordHud {
     onDismiss: () => void;
     onPerfOverlayChange?: (enabled: boolean) => void;
     onVoiceDuckingChange?: (enabled: boolean) => void;
+    onClassicHint?: (text: string) => void;
   }): void {
     this.onRequestClassicUi = opts.onClassicUi;
     this.onRequestDismiss = opts.onDismiss;
+    if (opts.onClassicHint) this.onClassicHint = opts.onClassicHint;
     if (opts.onPerfOverlayChange) {
       this.onPerfOverlayChange = opts.onPerfOverlayChange;
     }
@@ -431,6 +583,22 @@ export class CouchCordHud {
   getScopeElement(): HTMLElement {
     const confirmModal = this.modalSlotEl.querySelector<HTMLElement>('#couchcord-confirm-modal');
     if (confirmModal) return confirmModal;
+    const spShield = this.modalSlotEl.querySelector<HTMLElement>('#couchcord-spotify-login-shield');
+    if (spShield) return spShield;
+    const mpModal = this.modalSlotEl.querySelector<HTMLElement>('#couchcord-media-player-modal');
+    if (mpModal) return mpModal;
+    const captureModal = this.modalSlotEl.querySelector<HTMLElement>('#couchcord-capture-modal');
+    if (captureModal) return captureModal;
+    const drawerModal = this.modalSlotEl.querySelector<HTMLElement>('#couchcord-drawer-backdrop');
+    if (drawerModal) return drawerModal;
+    const radialModal = this.modalSlotEl.querySelector<HTMLElement>('[id*="radial" i]');
+    if (radialModal) return radialModal;
+    const uninstallModal = this.modalSlotEl.querySelector<HTMLElement>('#couchcord-uninstall-modal');
+    if (uninstallModal) return uninstallModal;
+    const ds4ImportModal = this.modalSlotEl.querySelector<HTMLElement>('#couchcord-ds4-import-modal');
+    if (ds4ImportModal) return ds4ImportModal;
+    const gameManageModal = this.modalSlotEl.querySelector<HTMLElement>('#couchcord-game-manage-modal');
+    if (gameManageModal) return gameManageModal;
     const customGameModal = this.modalSlotEl.querySelector<HTMLElement>('#couchcord-custom-game-modal');
     if (customGameModal) return customGameModal;
     const lightboxModal = this.modalSlotEl.querySelector<HTMLElement>('#couchcord-lightbox-modal');
@@ -499,6 +667,434 @@ export class CouchCordHud {
     return this.uninstallModalOpen;
   }
 
+  isRadialOpen(): boolean {
+    return this.radialOpen;
+  }
+
+  openRadial(): void {
+    this.captureStudioOpen = false;
+    this.drawerOpen = false;
+    this.radialOpen = true;
+    this.radialActiveIndex = 0;
+    this.lastFocusedKey = 'radial-0';
+    this.render(this.lastSnapshot);
+  }
+
+  toggleDrawer(): void {
+    if (this.drawerOpen) {
+      this.closeDrawer();
+      return;
+    }
+    this.captureStudioOpen = false;
+    this.radialOpen = false;
+    this.drawerOpen = true;
+    this.drawerAdvancedOpen = false;
+    this.lastFocusedKey = 'drawer-buffer-toggle';
+    this.refreshNativeControllerList();
+    void ipc.getReplayStatus().then((rs) => {
+      if (rs) {
+        this.replayStatus = rs;
+        if (rs.running) this.startCaptureStatusPolling();
+        if (this.drawerOpen) this.render(this.lastSnapshot);
+      }
+    });
+    this.render(this.lastSnapshot);
+  }
+
+  openStandaloneOverlay(kind: 'radial' | 'drawer' | 'capture', standalone: boolean): void {
+    this.standaloneOverlay = standalone;
+    this.radialOpen = false;
+    this.drawerOpen = false;
+    this.captureStudioOpen = false;
+    this.mediaPlayerItem = null;
+    this.stopCaptureStatusPolling();
+    if (standalone) {
+      document.documentElement.classList.add('cc-overlay-only', 'cc-hide-discord');
+      document.documentElement.classList.remove('cc-classic-mode', 'cc-osk-only');
+      if (!this.visible) {
+        this.setVisible(true, this.lastSnapshot);
+      }
+    }
+    if (kind === 'radial') {
+      this.openRadial();
+    } else if (kind === 'drawer') {
+      this.toggleDrawer();
+    } else {
+      this.openCaptureStudio();
+    }
+  }
+
+  toggleStandaloneOverlay(kind: 'radial' | 'drawer' | 'capture'): void {
+    const sameOpen =
+      (kind === 'radial' && this.radialOpen) ||
+      (kind === 'drawer' && this.drawerOpen) ||
+      (kind === 'capture' && this.captureStudioOpen);
+    if (sameOpen) {
+      this.radialOpen = false;
+      this.drawerOpen = false;
+      this.captureStudioOpen = false;
+      this.stopCaptureStatusPolling();
+      this.standaloneOverlay = false;
+      this.render(this.lastSnapshot);
+      this.onRequestDismiss?.();
+      return;
+    }
+    this.openStandaloneOverlay(kind, true);
+  }
+
+  triggerQuickClip(): void {
+    void ipc.getReplayStatus().then((status) => {
+      const rs = status || this.replayStatus;
+      if (rs.running && rs.bufferedSeconds >= 30) {
+        const sec = Math.max(30, Math.min(60, rs.bufferedSeconds));
+        void ipc.saveReplayNow(sec).then((item) => {
+          if (item) {
+            const label = typeof item === 'string' ? item : item.fileName;
+            this.pushToast(`Saved ${sec}s Clip`, label, 'green');
+            if (this.captureStudioOpen) {
+              void ipc.listCaptures().then((caps) => {
+                if (caps) {
+                  this.captures = caps;
+                  this.render(this.lastSnapshot);
+                }
+              });
+            }
+          } else {
+            this.pushToast('Quick Clip Failed', ipc.getLastError() || 'Save failed', 'rose');
+          }
+        });
+      } else {
+        void ipc.takeScreenshot().then((item) => {
+          if (item) {
+            const label = typeof item === 'string' ? item : item.fileName;
+            this.pushToast(
+              rs.running ? 'Buffer Warming — Screenshot Saved' : 'Screenshot Saved',
+              label,
+              'green'
+            );
+            if (this.captureStudioOpen) {
+              void ipc.listCaptures().then((caps) => {
+                if (caps) {
+                  this.captures = caps;
+                  this.render(this.lastSnapshot);
+                }
+              });
+            }
+          } else {
+            this.pushToast('Quick Clip Failed', ipc.getLastError() || 'Unavailable', 'rose');
+          }
+        });
+      }
+    });
+  }
+
+  private maybeDismissStandalone(): void {
+    if (this.standaloneOverlay && !this.radialOpen && !this.drawerOpen && !this.captureStudioOpen) {
+      this.standaloneOverlay = false;
+      this.onRequestDismiss?.();
+    }
+  }
+
+  setRadialActiveIndex(index: number): void {
+    if (!this.radialOpen) return;
+    const slices = this.getActiveStudioProfile()?.radialMenus?.[0]?.slices || DEFAULT_RADIAL_SLICES;
+    if (index < 0 || index >= slices.length) return;
+    this.radialActiveIndex = index;
+    this.modalSlotEl
+      .querySelectorAll<HTMLElement>('[data-cc-radial-index]')
+      .forEach((button) => {
+        button.classList.toggle(
+          'is-active',
+          Number(button.getAttribute('data-cc-radial-index')) === index
+        );
+      });
+    const slice = slices[index];
+    const subtitle = this.modalSlotEl.querySelector<HTMLElement>('.cc-radial-hub-sub');
+    if (subtitle) subtitle.textContent = `${index + 1} / ${slices.length} • Press ✕ to run`;
+    const title = this.modalSlotEl.querySelector<HTMLElement>('.cc-radial-hub-title');
+    if (title) title.textContent = slice?.label || 'Ready';
+    const icon = this.modalSlotEl.querySelector<HTMLElement>('.cc-radial-hub-icon');
+    if (icon) icon.textContent = slice?.icon || '⚡';
+    const runBtn = this.modalSlotEl.querySelector<HTMLElement>('[data-cc-focus-key="radial-run-btn"]');
+    if (runBtn) {
+      runBtn.setAttribute('data-cc-radial-action', slice?.action || '');
+      runBtn.setAttribute('data-cc-radial-value', slice?.value || '');
+      runBtn.textContent = `✕ Run: ${slice?.label || 'Ready'}`;
+    }
+  }
+
+  closeRadial(): void {
+    this.radialOpen = false;
+    this.render(this.lastSnapshot);
+    this.maybeDismissStandalone();
+  }
+
+  openCaptureStudio(returnKey?: string): void {
+    this.drawerOpen = false;
+    this.radialOpen = false;
+    this.captureStudioOpen = true;
+    this.captureAdvancedOpen = false;
+    this.capturesLoading = true;
+    this.captureReturnFocusKey = returnKey && !/^cap-/.test(returnKey) ? returnKey : null;
+    this.captureStatusMessage = '';
+    this.capturePreviewPath = null;
+    this.lastFocusedKey = 'cap-screenshot';
+    this.startCaptureStatusPolling();
+    this.render(this.lastSnapshot);
+    void Promise.all([
+      ipc.listCaptures(),
+      ipc.getReplayStatus(),
+      ipc.getPowerPlan(),
+      ipc.getCaptureSettings()
+    ]).then(([captures, replay, plan, settings]) => {
+      if (captures) this.captures = captures;
+      if (replay) this.replayStatus = replay;
+      if (plan) this.powerPlan = plan;
+      if (settings) this.captureSettings = settings;
+      this.capturesLoading = false;
+      if (replay?.running) this.startCaptureStatusPolling();
+      this.render(this.lastSnapshot);
+    });
+  }
+
+  isCaptureStudioOpen(): boolean {
+    return this.captureStudioOpen;
+  }
+
+  isMediaPlayerOpen(): boolean {
+    return this.mediaPlayerItem !== null;
+  }
+
+  openMediaPlayer(item: CaptureItem): void {
+    this.mediaPlayerItem = item;
+    this.mediaPlayerUrl = null;
+    this.mediaPlayerLoading = true;
+    this.mediaPlayerError = '';
+    this.mediaPlayerPlaying = true;
+    this.mediaPlayerMuted = false;
+    this.mediaPlayerCurrentSec = 0;
+    this.mediaPlayerDurationSec = Math.max(1, item.durationSec || 60);
+    this.captureTrimStartSec = 0;
+    this.captureTrimEndSec = Math.max(1, Math.round(this.mediaPlayerDurationSec));
+    this.lastFocusedKey = item.kind === 'clip' ? 'mp-play-toggle' : 'mp-close';
+    this.render(this.lastSnapshot);
+
+    void ipc.getCaptureStreamUrl(item.path).then((streamUrl) => {
+      if (!this.mediaPlayerItem || this.mediaPlayerItem.path !== item.path) {
+        return;
+      }
+      const resolved = streamUrl || ipc.convertCaptureFileSrc(item.path);
+      this.mediaPlayerLoading = false;
+      this.mediaPlayerUrl = resolved;
+      if (!resolved) {
+        this.mediaPlayerError = 'Media stream is only available inside the CouchCord desktop app.';
+      }
+      this.render(this.lastSnapshot);
+      window.setTimeout(() => this.bindMediaPlayerVideoEvents(), 30);
+    });
+  }
+
+  closeMediaPlayer(): void {
+    const vid = this.modalSlotEl.querySelector<HTMLVideoElement>('#cc-player-video');
+    if (vid) vid.pause();
+    if (this.mediaPlayerUrl?.startsWith('blob:')) {
+      URL.revokeObjectURL(this.mediaPlayerUrl);
+    }
+    this.mediaPlayerItem = null;
+    this.mediaPlayerUrl = null;
+    this.mediaPlayerLoading = false;
+    this.mediaPlayerError = '';
+    this.lastFocusedKey = 'cap-screenshot';
+    this.render(this.lastSnapshot);
+  }
+
+  private bindMediaPlayerVideoEvents(): void {
+    const vid = this.modalSlotEl.querySelector<HTMLVideoElement>('#cc-player-video');
+    if (!vid) return;
+    vid.onloadedmetadata = () => {
+      if (Number.isFinite(vid.duration) && vid.duration > 0) {
+        this.mediaPlayerDurationSec = vid.duration;
+        if (this.captureTrimEndSec > vid.duration || this.captureTrimEndSec <= 1) {
+          this.captureTrimEndSec = Math.max(1, Math.round(vid.duration));
+        }
+        this.patchMediaPlayerTimeline();
+      }
+    };
+    vid.ontimeupdate = () => {
+      this.mediaPlayerCurrentSec = vid.currentTime || 0;
+      this.patchMediaPlayerTimeline();
+    };
+    vid.onplay = () => {
+      this.mediaPlayerPlaying = true;
+      const btn = this.modalSlotEl.querySelector<HTMLElement>('[data-cc-action="mp-play-toggle"]');
+      if (btn) btn.textContent = '⏸ Pause';
+    };
+    vid.onpause = () => {
+      this.mediaPlayerPlaying = false;
+      const btn = this.modalSlotEl.querySelector<HTMLElement>('[data-cc-action="mp-play-toggle"]');
+      if (btn) btn.textContent = '▶ Play';
+    };
+  }
+
+  private patchMediaPlayerTimeline(): void {
+    const total = Math.max(1, this.mediaPlayerDurationSec);
+    const cur = Math.min(total, Math.max(0, this.mediaPlayerCurrentSec));
+    const playhead = this.modalSlotEl.querySelector<HTMLElement>('.cc-mp-playhead');
+    if (playhead) playhead.style.left = `${((cur / total) * 100).toFixed(2)}%`;
+    const curEl = this.modalSlotEl.querySelector<HTMLElement>('.cc-mp-time-cur');
+    if (curEl) {
+      const m = Math.floor(cur / 60);
+      const s = Math.floor(cur % 60);
+      curEl.textContent = `${m}:${s.toString().padStart(2, '0')}`;
+    }
+    const durEl = this.modalSlotEl.querySelector<HTMLElement>('.cc-mp-time-dur');
+    if (durEl) {
+      const m = Math.floor(total / 60);
+      const s = Math.floor(total % 60);
+      durEl.textContent = `${m}:${s.toString().padStart(2, '0')}`;
+    }
+  }
+
+  mediaPlayerCommand(cmd: 'play-toggle' | 'seek-back' | 'seek-fwd' | 'mute-toggle' | 'set-in' | 'set-out'): void {
+    if (!this.mediaPlayerItem) return;
+    const vid = this.modalSlotEl.querySelector<HTMLVideoElement>('#cc-player-video');
+    if (cmd === 'play-toggle' && vid) {
+      if (vid.paused) void vid.play();
+      else vid.pause();
+      return;
+    }
+    if (cmd === 'seek-back' && vid) {
+      vid.currentTime = Math.max(0, (vid.currentTime || 0) - 5);
+      this.mediaPlayerCurrentSec = vid.currentTime;
+      this.patchMediaPlayerTimeline();
+      return;
+    }
+    if (cmd === 'seek-fwd' && vid) {
+      vid.currentTime = Math.min(this.mediaPlayerDurationSec, (vid.currentTime || 0) + 5);
+      this.mediaPlayerCurrentSec = vid.currentTime;
+      this.patchMediaPlayerTimeline();
+      return;
+    }
+    if (cmd === 'mute-toggle') {
+      this.mediaPlayerMuted = !this.mediaPlayerMuted;
+      if (vid) vid.muted = this.mediaPlayerMuted;
+      this.render(this.lastSnapshot);
+      return;
+    }
+    if (cmd === 'set-in') {
+      const cur = Math.floor(vid ? vid.currentTime : this.mediaPlayerCurrentSec);
+      this.captureTrimStartSec = Math.max(0, Math.min(cur, this.captureTrimEndSec - 1));
+      this.render(this.lastSnapshot);
+      return;
+    }
+    if (cmd === 'set-out') {
+      const cur = Math.ceil(vid ? vid.currentTime : this.mediaPlayerCurrentSec);
+      this.captureTrimEndSec = Math.max(this.captureTrimStartSec + 1, Math.min(Math.round(this.mediaPlayerDurationSec), cur));
+      this.render(this.lastSnapshot);
+    }
+  }
+
+  closeCaptureStudio(): void {
+    this.captureStudioOpen = false;
+    this.captureTrimTargetPath = null;
+    this.capturePreviewPath = null;
+    this.stopCaptureStatusPolling();
+    const restoreKey = this.captureReturnFocusKey;
+    this.captureReturnFocusKey = null;
+    if (restoreKey) this.lastFocusedKey = restoreKey;
+    this.render(this.lastSnapshot);
+    if (restoreKey) this.onFocusRestore?.(restoreKey);
+    this.maybeDismissStandalone();
+  }
+
+  private startCaptureStatusPolling(): void {
+    if (this.captureStatusTimer !== null) return;
+    this.stopCaptureStatusPolling();
+    this.captureStatusTimer = window.setInterval(() => {
+      if (
+        (!this.captureStudioOpen && !this.drawerOpen) ||
+        !this.visible ||
+        !this.replayStatus.running
+      ) {
+        this.stopCaptureStatusPolling();
+        return;
+      }
+      void ipc.getReplayStatus().then((status) => {
+        if (status && (this.captureStudioOpen || this.drawerOpen)) {
+          this.replayStatus = status;
+          this.render(this.lastSnapshot);
+        }
+      });
+    }, 1000);
+  }
+
+  private stopCaptureStatusPolling(): void {
+    if (this.captureStatusTimer !== null) {
+      window.clearInterval(this.captureStatusTimer);
+      this.captureStatusTimer = null;
+    }
+  }
+
+  private updateCaptureSettings(
+    next: CaptureSettings,
+    restartReplayBuffer = false
+  ): void {
+    const previous = this.captureSettings;
+    const shouldRestart = restartReplayBuffer && this.replayStatus.running;
+    this.captureSettings = next;
+    this.render(this.lastSnapshot);
+    void ipc.saveCaptureSettings(next).then((saved) => {
+      if (!saved) {
+        this.captureSettings = previous;
+        this.pushToast(
+          'Capture Settings',
+          ipc.getLastError() || 'Could not save capture settings',
+          'rose'
+        );
+        this.render(this.lastSnapshot);
+        return;
+      }
+      this.captureSettings = saved;
+      if (!shouldRestart) {
+        this.render(this.lastSnapshot);
+        return;
+      }
+
+      this.captureBusyAction = 'buffer';
+      this.render(this.lastSnapshot);
+      void ipc.startReplayBuffer(saved.bufferSeconds).then((status) => {
+        this.captureBusyAction = null;
+        if (status) {
+          this.replayStatus = status;
+          this.pushToast(
+            'Replay Buffer Restarted',
+            `Collecting a new ${status.bufferSeconds}s buffer`,
+            'blurple'
+          );
+          this.startCaptureStatusPolling();
+        } else {
+          this.pushToast(
+            'Replay Buffer Failed',
+            ipc.getLastError() || 'Could not apply the new recording settings',
+            'rose'
+          );
+        }
+        this.render(this.lastSnapshot);
+      });
+    });
+  }
+
+  isDrawerOpen(): boolean {
+    return this.drawerOpen;
+  }
+
+  closeDrawer(): void {
+    this.drawerOpen = false;
+    this.drawerAdvancedOpen = false;
+    this.render(this.lastSnapshot);
+    this.maybeDismissStandalone();
+  }
+
   isStudioCapturing(): boolean {
     return this.isControllerStudioActive() && this.studioCaptureSource !== null;
   }
@@ -509,14 +1105,45 @@ export class CouchCordHud {
     this.render(this.lastSnapshot);
   }
 
+  private normalizeStudioKey(raw: string): string {
+    const key = raw === ' ' ? 'Space' : raw.trim();
+    if (!key) return '';
+    const lower = key.toLowerCase();
+    const named: Record<string, string> = {
+      space: 'Space',
+      enter: 'Enter',
+      return: 'Enter',
+      esc: 'Escape',
+      escape: 'Escape',
+      tab: 'Tab',
+      backspace: 'Backspace',
+      shift: 'Shift',
+      ctrl: 'Control',
+      control: 'Control',
+      alt: 'Alt',
+      arrowup: 'ArrowUp',
+      up: 'ArrowUp',
+      arrowdown: 'ArrowDown',
+      down: 'ArrowDown',
+      arrowleft: 'ArrowLeft',
+      left: 'ArrowLeft',
+      arrowright: 'ArrowRight',
+      right: 'ArrowRight'
+    };
+    if (named[lower]) return named[lower];
+    if (lower.length === 1) return lower.toUpperCase();
+    if (/^f([1-9]|1[0-9]|2[0-4])$/i.test(lower)) return lower.toUpperCase();
+    return key;
+  }
+
   handleStudioKeyCapture(e: KeyboardEvent): boolean {
     if (!this.isStudioCapturing()) return false;
     const raw = e.key;
     if (!raw || ['Control', 'Shift', 'Alt', 'Meta', 'Dead'].includes(raw)) {
       return true;
     }
-    const label = raw === ' ' ? 'Space' : raw.length === 1 ? raw.toUpperCase() : raw;
-    this.applyStudioBinding('keyboard_key', label);
+    const label = this.normalizeStudioKey(raw);
+    if (label) this.applyStudioBinding('keyboard_key', label);
     return true;
   }
 
@@ -546,6 +1173,10 @@ export class CouchCordHud {
     this.lastFocusedKey = this.preModalFocusKey;
     this.preModalFocusKey = null;
     this.render(this.lastSnapshot);
+  }
+
+  isSpotifyLoginShieldOpen(): boolean {
+    return Boolean(this.spotifySnap?.active && this.spotifySnap.needsLogin && this.spotifyLoginWindowRequested);
   }
 
   isDmChatOpen(): boolean {
@@ -583,10 +1214,31 @@ export class CouchCordHud {
       void ipc.getNativeControllerState().then((pad) => {
         if (pad) this.setNativeControllerState(pad);
       });
+      this.refreshNativeControllerList();
     }
   }
 
-  openGuideModal(startStep: 0 | 1 | 2 | 3 | 4 = 0): void {
+  private refreshNativeControllerList(): void {
+    void ipc.getNativeControllerStates?.().then((pads) => {
+      if (!pads) return;
+      const signature = (list: NativeControllerState[]) =>
+        list
+          .filter((p) => p.connected)
+          .map(
+            (p) =>
+              `${p.slot}:${p.deviceKey || ''}:${p.kind}:${p.name}:${p.batteryPercent ?? ''}:${p.transport}:${p.activeProfileId || ''}:${p.activeOutputMode || ''}`
+          )
+          .sort()
+          .join('|');
+      const before = signature(this.nativePads);
+      this.nativePads = pads;
+      if (signature(pads) !== before && this.visible && this.isControllerStudioActive()) {
+        this.render(this.lastSnapshot);
+      }
+    });
+  }
+
+  openGuideModal(startStep: 0 | 1 | 2 = 0): void {
     sfx.select();
     this.clearDisplayCountdown();
     this.preModalFocusKey = this.lastFocusedKey;
@@ -596,21 +1248,23 @@ export class CouchCordHud {
     this.confirmModal = null;
     this.oobeStep = startStep;
     this.guideModalOpen = true;
-    this.lastFocusedKey = startStep === 3 ? 'oobe-gyro-calibrate' : 'guide-next';
+    this.lastFocusedKey = 'guide-next';
     this.syncControllerStream();
     this.refreshSystemSnapshot();
     this.render(this.lastSnapshot);
   }
 
-  closeGuideModal(): void {
+  closeGuideModal(markComplete = false): void {
     if (!this.guideModalOpen) return;
     this.guideModalOpen = false;
-    this.onboardingCompleted = true;
+    if (markComplete) {
+      this.onboardingCompleted = true;
+      void sysIpc.completeOnboarding?.();
+    }
     document.documentElement.classList.remove('cc-overscan-guide');
     this.syncControllerStream();
     this.lastFocusedKey = this.preModalFocusKey;
     this.preModalFocusKey = null;
-    void sysIpc.completeOnboarding?.();
     this.render(this.lastSnapshot);
   }
 
@@ -623,10 +1277,10 @@ export class CouchCordHud {
     this.dmActionTargetId = null;
     this.preModalFocusKey = this.lastFocusedKey;
     this.confirmModal = {
-      title: 'Close CouchCord?',
-      subtitle: 'Quit exits CouchCord completely, or choose Hide to Tray to keep background notifications.',
-      confirmLabel: 'Quit CouchCord (✕)',
-      altLabel: 'Hide to Tray',
+      title: 'Hide CouchCord?',
+      subtitle: 'Hide keeps CouchCord running in the background, ready when you need it. Choose Quit to close it completely.',
+      confirmLabel: 'Hide to Background',
+      altLabel: 'Quit CouchCord',
       kind: 'quit-couchcord'
     };
     this.lastFocusedKey = 'confirm-primary';
@@ -742,6 +1396,7 @@ export class CouchCordHud {
   }
 
   setSpotifySnapshot(sp: SpotifySnapshot | null): void {
+    const prevNeedsLogin = Boolean(this.spotifySnap?.active && this.spotifySnap?.needsLogin);
     if (sp && this.spotifySnap) {
       const now = Date.now();
       const next = { ...sp };
@@ -755,7 +1410,21 @@ export class CouchCordHud {
     } else {
       this.spotifySnap = sp;
     }
-    if (this.visible && (this.activeTab === 'music' || this.activeTab === 'settings' || sp?.isPlaying)) {
+    const nextNeedsLogin = Boolean(this.spotifySnap?.active && this.spotifySnap?.needsLogin);
+    if (!nextNeedsLogin || this.spotifySnap?.authenticated) {
+      this.spotifyLoginWindowRequested = false;
+    } else if (this.spotifyAutoOpenLoginOnNeedsLogin && !this.spotifyLoginWindowRequested) {
+      this.spotifyAutoOpenLoginOnNeedsLogin = false;
+      this.spotifyLoginWindowRequested = true;
+      void ipc.spotifyOpenLogin();
+    }
+    if (
+      this.visible &&
+      (prevNeedsLogin !== nextNeedsLogin ||
+        this.activeTab === 'music' ||
+        this.activeTab === 'settings' ||
+        sp?.isPlaying)
+    ) {
       this.render(this.lastSnapshot);
       this.patchSpotifyProgress();
     }
@@ -874,7 +1543,7 @@ export class CouchCordHud {
   }
 
   isControllerStudioActive(): boolean {
-    return this.activeTab === 'settings' && this.settingsCategory === 'controller';
+    return this.activeTab === 'studio';
   }
 
   isSpotifyActive(): boolean {
@@ -953,6 +1622,14 @@ export class CouchCordHud {
     this.render(this.lastSnapshot);
   }
 
+  private setControlCenterEnabled(enabled: boolean): void {
+    this.controlCenterEnabled = enabled;
+    safeStorageSet('couchcord.control_center.v1', String(enabled));
+    if (!enabled && this.settingsCategory === 'control') {
+      this.settingsCategory = 'system';
+    }
+  }
+
   private adjustGyroSettings(nextSens: number, nextInvertY: boolean): void {
     this.gyroSensitivity = Math.round(Math.max(0.4, Math.min(2.5, nextSens)) * 10) / 10;
     this.gyroInvertY = nextInvertY;
@@ -962,20 +1639,80 @@ export class CouchCordHud {
 
   setNativeControllerState(pad: NativeControllerState): void {
     this.nativePad = pad;
+    if (pad.connected) {
+      const slot = Number(pad.slot ?? 0);
+      const rest = this.nativePads.filter((p) => Number(p.slot ?? 0) !== slot);
+      this.nativePads = [...rest, pad].sort((a, b) => Number(a.slot ?? 0) - Number(b.slot ?? 0));
+    } else {
+      this.nativePads = [];
+    }
     if (pad.connected && (!this.gamepadStatus.connected || !this.gamepadStatus.name)) {
       this.gamepadStatus = { connected: true, name: pad.name || pad.kind || 'Controller' };
     }
     this.patchLiveGuideTelemetry();
-    if (this.visible && this.isControllerStudioActive()) {
-      patchControllerStudioLiveDom(this.mainEl, this.nativePad);
+    if (this.visible) {
+      if (this.isControllerStudioActive()) {
+        patchControllerStudioLiveDom(this.mainEl, this.getSelectedStudioPad());
+      }
+      const now = Date.now();
+      if (now - this.lastControllerListRefreshMs > 2000) {
+        this.lastControllerListRefreshMs = now;
+        this.refreshNativeControllerList();
+      }
     }
   }
 
+  private padKeyOf(pad: NativeControllerState | null | undefined): string {
+    return (pad?.deviceKey || `slot:${Number(pad?.slot ?? 0)}`).trim().toLowerCase();
+  }
+
+  private getStudioPads(): NativeControllerState[] {
+    const connected = this.nativePads.filter((p) => p.connected);
+    if (connected.length > 0) return connected;
+    return this.nativePad?.connected ? [this.nativePad] : [];
+  }
+
+  private getSelectedStudioPad(): NativeControllerState | null {
+    const pads = this.getStudioPads();
+    if (this.studioSelectedPadKey) {
+      const key = this.studioSelectedPadKey.trim().toLowerCase();
+      const match = pads.find((p) => this.padKeyOf(p) === key);
+      if (match) return match;
+    }
+    return this.nativePad?.connected ? this.nativePad : pads[0] || null;
+  }
+
+  private getProfileIdForPad(
+    pad: NativeControllerState | null,
+    store: ControllerStudioStore | null = this.controllerStore
+  ): string | null {
+    if (!store) return pad?.activeProfileId || null;
+    if (pad) {
+      const key = this.padKeyOf(pad);
+      const binding = (store.controllerBindings || []).find(
+        (b) => b.controllerId.trim().toLowerCase() === key
+      );
+      if (binding && store.profiles.some((p) => p.id === binding.profileId)) {
+        return binding.profileId;
+      }
+      if (pad.activeProfileId && store.profiles.some((p) => p.id === pad.activeProfileId)) {
+        return pad.activeProfileId;
+      }
+    }
+    if (store.activeProfileId && store.profiles.some((p) => p.id === store.activeProfileId)) {
+      return store.activeProfileId;
+    }
+    return store.profiles[0]?.id || null;
+  }
+
   private loadControllerStudioData(): void {
+    void ipc.getNativeControllerStates?.().then((pads) => {
+      if (pads) this.nativePads = pads;
+    });
     void ipc.getControllerStudioStore().then((store) => {
       if (store) {
         this.controllerStore = store;
-        if (this.visible && this.activeTab === 'settings') {
+        if (this.visible && (this.activeTab === 'settings' || this.activeTab === 'studio')) {
           this.render(this.lastSnapshot);
         }
       }
@@ -983,7 +1720,7 @@ export class CouchCordHud {
     void ipc.getDriverStatus().then((drv) => {
       if (drv) {
         this.driverStatus = drv;
-        if (this.visible && this.activeTab === 'settings') {
+        if (this.visible && (this.activeTab === 'settings' || this.activeTab === 'studio')) {
           this.render(this.lastSnapshot);
         }
       }
@@ -1024,7 +1761,10 @@ export class CouchCordHud {
 
   private getActiveStudioProfile(): ControllerProfile | null {
     if (!this.controllerStore || this.controllerStore.profiles.length === 0) return null;
+    const selectedPad = this.getSelectedStudioPad();
+    const profileId = this.getProfileIdForPad(selectedPad);
     return (
+      this.controllerStore.profiles.find((p) => p.id === profileId) ||
       this.controllerStore.profiles.find((p) => p.id === this.controllerStore!.activeProfileId) ||
       this.controllerStore.profiles[0]
     );
@@ -1033,8 +1773,8 @@ export class CouchCordHud {
   private mutateActiveProfile(mutator: (p: ControllerProfile) => void, toastMsg?: string): void {
     if (!this.controllerStore) return;
     const nextStore = structuredClone(this.controllerStore);
-    const target =
-      nextStore.profiles.find((p) => p.id === nextStore.activeProfileId) || nextStore.profiles[0];
+    const effectiveId = this.getActiveStudioProfile()?.id || nextStore.activeProfileId;
+    const target = nextStore.profiles.find((p) => p.id === effectiveId) || nextStore.profiles[0];
     if (!target) return;
     mutator(target);
     this.commitControllerStore(nextStore, toastMsg);
@@ -1193,6 +1933,7 @@ export class CouchCordHud {
   private toggleStudioField(field: string): void {
     this.mutateActiveProfile((p) => {
       if (field === 'hidePhysicalPad') p.hidePhysicalPad = !p.hidePhysicalPad;
+      else if (field === 'muteButtonDiscord') p.muteButtonDiscord = p.muteButtonDiscord === false;
       else if (field === 'stick.left.invertY') p.leftStick.invertY = !p.leftStick.invertY;
       else if (field === 'stick.right.invertY') p.rightStick.invertY = !p.rightStick.invertY;
       else if (field === 'l2.hairTrigger') p.l2.hairTrigger = !p.l2.hairTrigger;
@@ -1220,6 +1961,7 @@ export class CouchCordHud {
         macroId: kind === 'macro' ? value : null
       });
     }, `Bound ${src}`);
+    window.setTimeout(() => this.onFocusRestore?.(`studio-map-${src}`), 0);
   }
 
   private openDs4ImportModal(): void {
@@ -1272,38 +2014,11 @@ export class CouchCordHud {
     if (metaEl) {
       const bat =
         typeof pad.batteryPercent === 'number'
-          ? `${pad.charging ? '⚡ ' : '🔋 '}${pad.batteryPercent}%`
-          : pad.transport || 'Ready';
+          ? ` · ${pad.charging ? 'charging' : 'battery'} ${pad.batteryPercent}%`
+          : '';
       metaEl.textContent = pad.connected
-        ? `${pad.name || pad.kind} • ${pad.transport} • ${bat}`
-        : 'Press any button on your DualSense, DualShock 4, or Xbox controller';
-    }
-    const btns = pad.buttons >>> 0;
-    modal.querySelectorAll<HTMLElement>('[data-cc-pad-btn]').forEach((el) => {
-      const bit = Number(el.getAttribute('data-cc-pad-btn') || '-1');
-      const active = bit >= 0 && Boolean(btns & (1 << bit));
-      el.classList.toggle('is-lit', active);
-    });
-    const lsEl = modal.querySelector<HTMLElement>('[data-cc-pad-stick="left"]');
-    if (lsEl) {
-      lsEl.textContent = `L (${pad.lx.toFixed(2)}, ${pad.ly.toFixed(2)})`;
-      lsEl.classList.toggle('is-lit', Math.hypot(pad.lx, pad.ly) > 0.25);
-    }
-    const rsEl = modal.querySelector<HTMLElement>('[data-cc-pad-stick="right"]');
-    if (rsEl) {
-      rsEl.textContent = `R (${pad.rx.toFixed(2)}, ${pad.ry.toFixed(2)})`;
-      rsEl.classList.toggle('is-lit', Math.hypot(pad.rx, pad.ry) > 0.25);
-    }
-    const trigEl = modal.querySelector<HTMLElement>('[data-cc-pad-triggers]');
-    if (trigEl) {
-      trigEl.textContent = `L2 ${Math.round(pad.l2 * 100)}% • R2 ${Math.round(pad.r2 * 100)}%`;
-      trigEl.classList.toggle('is-lit', pad.l2 > 0.1 || pad.r2 > 0.1);
-    }
-    const gyroEl = modal.querySelector<HTMLElement>('[data-cc-pad-gyro]');
-    if (gyroEl) {
-      gyroEl.textContent = pad.hasGyro
-        ? `Gyro IMU: X ${pad.gyroX} • Y ${pad.gyroY} • Z ${pad.gyroZ}`
-        : 'XInput Pad: Right-Stick Precision Fallback Ready';
+        ? `${pad.name || pad.kind} connected${bat}`
+        : 'Turn on your controller and press any button';
     }
   }
 
@@ -1435,6 +2150,7 @@ export class CouchCordHud {
   closeDmChat(): void {
     if (!this.dmChatTargetId) return;
     this.dmChatTargetId = null;
+    this.messageSearchQuery = '';
     this.lastFocusedKey = this.preDmChatFocusKey;
     this.preDmChatFocusKey = null;
     this.render(this.lastSnapshot);
@@ -1597,19 +2313,20 @@ export class CouchCordHud {
     this.customGameModalOpen = false;
     this.gameManageTargetId = game.id;
     this.lastFocusedKey = 'gm-play';
-    this.currentGameProfile = null;
+    this.currentGameProfile = {
+      gameId: game.id,
+      args: '',
+      hdrEnabled: false,
+      refreshHz: 120,
+      borderless: true,
+      preScript: '',
+      postScript: ''
+    };
     this.render(this.lastSnapshot);
     void ipc.getGameProfile(game.id).then((profile) => {
-      this.currentGameProfile = profile || {
-        gameId: game.id,
-        args: '',
-        hdrEnabled: false,
-        refreshHz: 120,
-        borderless: true,
-        preScript: '',
-        postScript: ''
-      };
-      if (this.gameManageTargetId === game.id) {
+      if (this.gameManageTargetId !== game.id) return;
+      if (profile) {
+        this.currentGameProfile = profile;
         this.render(this.lastSnapshot);
       }
     });
@@ -1770,6 +2487,9 @@ export class CouchCordHud {
       } else {
         void this.checkForUpdates();
       }
+    }
+    if (this.activeTab === 'studio') {
+      this.loadControllerStudioData();
     }
     if (this.activeTab === 'games' || this.activeTab === 'hub' || this.isControllerStudioActive()) {
       if (this.gameLibrary.length === 0) {
@@ -1952,16 +2672,10 @@ export class CouchCordHud {
   }
 
   switchTab(dir: -1 | 1): void {
-    const order: ConsoleTab[] = [
-      'hub',
-      'friends',
-      'servers',
-      'games',
-      'music',
-      'settings'
-    ];
+    const order: ConsoleTab[] = ['hub', 'friends', 'servers', 'music', 'settings'];
     const idx = order.indexOf(this.activeTab);
-    this.activeTab = order[(idx + dir + order.length) % order.length];
+    const base = idx === -1 ? (dir > 0 ? order.length - 1 : 0) : idx;
+    this.activeTab = order[(base + dir + order.length) % order.length];
     this.onTabActivated();
   }
 
@@ -1972,6 +2686,7 @@ export class CouchCordHud {
         : tab === 'system'
         ? 'settings'
         : tab;
+    this.settingsAdvancedOpen = false;
     if (tab === 'controller') {
       this.settingsCategory = 'controller';
       this.hasOpenedSettingsBefore = true;
@@ -1980,11 +2695,15 @@ export class CouchCordHud {
       this.hasOpenedSettingsBefore = true;
     } else if (tab === 'settings') {
       if (!this.hasOpenedSettingsBefore) {
-        this.settingsCategory = 'system';
+        this.settingsCategory = 'display';
         this.hasOpenedSettingsBefore = true;
       }
     }
     if (this.activeTab === normalized && tab !== 'controller' && tab !== 'system') return;
+    if (normalized !== 'music') {
+      this.spotifyAutoOpenLoginOnNeedsLogin = false;
+      this.spotifyLoginWindowRequested = false;
+    }
     this.activeTab = normalized;
     this.onTabActivated();
   }
@@ -2001,6 +2720,10 @@ export class CouchCordHud {
 
   pushToast(title: string, subtitle = '', tone: ToastItem['tone'] = 'blurple'): void {
     const id = Date.now() + Math.random();
+    this.notificationHistory = [
+      { id, title, subtitle, tone, timestamp: Date.now() },
+      ...this.notificationHistory
+    ].slice(0, 30);
     this.toasts = [...this.toasts.slice(-2), { id, title, subtitle, tone, leaving: false }];
     if (this.visible) {
       this.renderToasts();
@@ -2027,6 +2750,12 @@ export class CouchCordHud {
     this.visible = visible;
     this.lastSnapshot = snap;
     if (!visible) {
+      this.captureStudioOpen = false;
+      this.drawerOpen = false;
+      this.radialOpen = false;
+      this.mediaPlayerItem = null;
+      this.standaloneOverlay = false;
+      this.stopCaptureStatusPolling();
       this.syncSystemRefreshLoop();
       this.syncControllerStream();
       this.lastRenderSig = '';
@@ -2081,6 +2810,10 @@ export class CouchCordHud {
       return;
     }
 
+    if (this.captureStudioOpen) {
+      this.startCaptureStatusPolling();
+    }
+
     if (this.hideAnimTimer !== null) {
       window.clearTimeout(this.hideAnimTimer);
       this.hideAnimTimer = null;
@@ -2100,7 +2833,7 @@ export class CouchCordHud {
     }
     this.syncSystemRefreshLoop();
     this.syncControllerStream();
-    if (this.activeTab === 'settings') {
+    if (this.activeTab === 'settings' || this.activeTab === 'studio') {
       this.loadControllerStudioData();
     }
     if (this.activeTab === 'games' || this.activeTab === 'hub' || this.isControllerStudioActive()) {
@@ -2230,8 +2963,11 @@ export class CouchCordHud {
 
     const renderSig = JSON.stringify({
       t: this.activeTab,
+      off: this.offline,
+      ccn: this.controlCenterEnabled,
       s: this.selectedGuildId,
       dm: this.dmChatTargetId,
+      msq: this.messageSearchQuery,
       ff: this.activeTab === 'friends' ? this.friendsFilter : null,
       qp: this.quickPingTarget?.id ?? null,
       gm: this.groupModalTargetId,
@@ -2321,10 +3057,12 @@ export class CouchCordHud {
       gy: { s: this.gyroSensitivity, inv: this.gyroInvertY, b: this.gyroBias, cal: this.gyroCalibrating, msg: this.gyroStatusMsg },
       gp: this.gamepadStatus,
       scCat: this.activeTab === 'settings' ? this.settingsCategory : null,
+      sadv: this.activeTab === 'settings' ? this.settingsAdvancedOpen : null,
       st:
         this.isControllerStudioActive()
           ? {
               sub: this.studioSubTab,
+              adv: this.studioAdvancedOpen,
               side: this.studioStickSide,
               cap: this.studioCaptureSource,
               mac: this.studioMacroEditId,
@@ -2332,7 +3070,9 @@ export class CouchCordHud {
               bus: this.driverInstallBusy,
               rmb: this.rumbleTestActive,
               drv: this.driverStatus,
-              store: this.controllerStore
+              store: this.controllerStore,
+              pad: this.padKeyOf(this.getSelectedStudioPad()),
+              padKey: this.studioSelectedPadKey
             }
           : this.activeTab === 'settings'
           ? {
@@ -2341,7 +3081,8 @@ export class CouchCordHud {
               updPct: this.updateDownloadPercent,
               updErr: this.updateError,
               updOptOut: this.disableUpdatePrompts,
-              availVer: this.availableUpdate?.version ?? null
+              availVer: this.availableUpdate?.version ?? null,
+              adv: this.settingsAdvancedOpen
             }
           : null,
       d4: this.ds4ImportModalOpen
@@ -2360,6 +3101,50 @@ export class CouchCordHud {
             has: this.uninstallPlan?.hasInstaller ?? false
           }
         : null,
+      gprof: this.currentGameProfile,
+      mp: this.mediaPlayerItem
+        ? {
+            path: this.mediaPlayerItem.path,
+            url: this.mediaPlayerUrl,
+            ld: this.mediaPlayerLoading,
+            err: this.mediaPlayerError,
+            m: this.mediaPlayerMuted,
+            ts: this.captureTrimStartSec,
+            te: this.captureTrimEndSec,
+            busy: this.captureBusyAction
+          }
+        : null,
+      cap: this.captureStudioOpen
+        ? {
+            l: this.captures.length,
+            rs: this.replayStatus,
+            cs: this.captureSettings,
+            msg: this.captureStatusMessage,
+            tl: this.capturesLoading,
+            trim: this.captureTrimTargetPath,
+            ts: this.captureTrimStartSec,
+            te: this.captureTrimEndSec,
+            adv: this.captureAdvancedOpen
+          }
+        : null,
+      drw: this.drawerOpen
+        ? {
+            pids: this.suspendedPids.join(','),
+            busy: this.drawerBusyPid,
+            p: this.powerPlan,
+            n: this.notificationHistory.length,
+            adv: this.drawerAdvancedOpen,
+            rs: { r: this.replayStatus.running, b: this.replayStatus.bufferedSeconds },
+            ctl: this.nativePads
+              .filter((p) => p.connected)
+              .map((p) => `${p.name}:${p.batteryPercent ?? ''}`)
+              .join(',')
+          }
+        : null,
+      rad: this.radialOpen ? { idx: this.radialActiveIndex } : null,
+      ca: this.activeTab === 'settings' && this.settingsCategory === 'audio' ? { ...this.couchAudio, msg: this.couchAudioStatus } : null,
+      diag: this.activeTab === 'settings' && this.settingsCategory === 'system' ? this.diagStatus : null,
+      dispDevs: this.activeTab === 'settings' && this.settingsCategory === 'system' ? this.displayDevices.length : 0,
       sfx: sfx.enabled,
       snap
     });
@@ -2367,7 +3152,7 @@ export class CouchCordHud {
       this.patchSpotifyProgress();
       this.patchSystemTelemetry();
       if (this.isControllerStudioActive()) {
-        patchControllerStudioLiveDom(this.mainEl, this.nativePad);
+        patchControllerStudioLiveDom(this.mainEl, this.getSelectedStudioPad());
       }
       return;
     }
@@ -2445,6 +3230,8 @@ export class CouchCordHud {
         ? this.renderGamesTab()
         : this.activeTab === 'music'
         ? this.renderMusicTab()
+        : this.activeTab === 'studio'
+        ? this.renderStudioTab()
         : this.renderSettingsTab(snap);
 
     const musicSubKey =
@@ -2462,7 +3249,24 @@ export class CouchCordHud {
     const tabStageKey = `${this.activeTab}:${this.dmChatTargetId ?? ''}:${
       this.activeTab === 'friends' ? this.friendsFilter : ''
     }:${musicSubKey}`;
-    const mainSig = `${tabStageKey}::${incomingBannerHtml}::${bodyHtml}`;
+    const offlineBannerHtml = this.offline
+      ? `
+      <div class="cc-offline-banner" role="status">
+        <div class="cc-offline-copy">
+          <strong>No internet connection</strong>
+          <span>Check Wi-Fi or Ethernet, then press Retry. Your current call stays connected.</span>
+        </div>
+        <button type="button"
+                class="cc-btn cc-btn-sm cc-btn-primary"
+                data-cc-focusable="true"
+                data-cc-focus-key="offline-retry"
+                data-cc-action="retry-connection">
+          Retry
+        </button>
+      </div>
+    `
+      : '';
+    const mainSig = `${tabStageKey}::${incomingBannerHtml}::${offlineBannerHtml}::${bodyHtml}`;
 
     this.mainEl.classList.toggle('is-settings-fullbleed', this.activeTab === 'settings');
 
@@ -2486,6 +3290,7 @@ export class CouchCordHud {
       this.lastFeedKey = currentFeedKey;
 
       this.mainEl.innerHTML = `
+        ${offlineBannerHtml}
         ${incomingBannerHtml}
         <div class="cc-tab-stage ${stageChanged ? 'is-entering' : ''}">
           ${bodyHtml}
@@ -2524,7 +3329,9 @@ export class CouchCordHud {
       m: snap.selfMuted,
       d: snap.selfDeafened,
       iv: snap.inVoice,
-      sp: this.isSpotifyActive()
+      sp: this.isSpotifyActive(),
+      mk: this.getFooterModalKind(),
+      mp: this.mediaPlayerMuted
     });
     if (footerSig !== this.lastFooterSig) {
       this.footerEl.innerHTML = this.renderFooter(snap);
@@ -2573,7 +3380,8 @@ export class CouchCordHud {
       if (targetGame) {
         const hasCov = this.gameCovers.has(targetGame.id) ? 1 : 0;
         const ref = this.gameCoverRefreshingId === targetGame.id ? 1 : 0;
-        modalKey = `gmm:${targetGame.id}:${hasCov}:${ref}:${targetGame.isRunning ? 1 : 0}`;
+        const p = this.currentGameProfile;
+        modalKey = `gmm:${targetGame.id}:${hasCov}:${ref}:${targetGame.isRunning ? 1 : 0}:${p?.hdrEnabled ? 1 : 0}:${p?.borderless ? 1 : 0}:${p?.refreshHz ?? ''}:${p?.args ?? ''}:${p?.preScript ?? ''}:${p?.postScript ?? ''}`;
         modalHtml = this.renderGameManageModal(targetGame);
       }
     } else if (this.lightboxImageUrl) {
@@ -2608,10 +3416,104 @@ export class CouchCordHud {
     } else if (dmTarget) {
       modalKey = `dm:${dmTarget.id}:${dmTarget.groupMembers.length}:${Boolean(dmTarget.activeCall)}`;
       modalHtml = this.renderDmActionModal(dmTarget);
+    } else if (this.spotifySnap?.active && this.spotifySnap.needsLogin && this.spotifyLoginWindowRequested) {
+      modalKey = 'spotify-login-shield';
+      modalHtml = `
+        <div id="couchcord-spotify-login-shield" class="cc-modal-backdrop" role="dialog" aria-label="Completing Spotify Sign-In" style="background: rgba(8, 11, 19, 0.56); backdrop-filter: blur(4px);">
+          <div class="cc-modal-card" style="max-width: 440px; text-align: center;">
+            <div class="cc-modal-title">Completing Spotify Sign-In…</div>
+            <div class="cc-modal-sub" style="margin-top: 8px;">Finish logging in inside the Spotify window. CouchCord will unlock automatically when done.</div>
+            <div class="cc-modal-actions" style="justify-content: center; margin-top: 18px; gap: 10px;">
+              <button type="button"
+                      class="cc-btn"
+                      data-cc-focusable="true"
+                      data-cc-focus-key="sp-retry-login"
+                      data-cc-action="sp-open-login">
+                Retry Open Window
+              </button>
+              <button type="button"
+                      class="cc-btn cc-btn-primary"
+                      data-cc-focusable="true"
+                      data-cc-focus-key="sp-hide-login-cancel"
+                      data-cc-action="sp-hide-login">
+                Cancel (○)
+              </button>
+            </div>
+          </div>
+        </div>
+      `;
     }
 
     if (!this.guideModalOpen) {
       document.documentElement.classList.remove('cc-overscan-guide');
+    }
+
+    if (modalKey === 'none') {
+    if (this.mediaPlayerItem) {
+      modalKey = `media-player|${this.mediaPlayerItem.path}|${this.mediaPlayerLoading ? 1 : 0}|${this.mediaPlayerUrl || ''}|${this.mediaPlayerError}|${this.mediaPlayerMuted ? 1 : 0}|${this.captureTrimStartSec}|${this.captureTrimEndSec}|${this.captureBusyAction || ''}`;
+      modalHtml = renderMediaPlayerModalHtml({
+        item: this.mediaPlayerItem,
+        streamUrl: this.mediaPlayerUrl,
+        loading: this.mediaPlayerLoading,
+        error: this.mediaPlayerError,
+        playing: this.mediaPlayerPlaying,
+        muted: this.mediaPlayerMuted,
+        currentSec: this.mediaPlayerCurrentSec,
+        durationSec: this.mediaPlayerDurationSec,
+        trimStartSec: this.captureTrimStartSec,
+        trimEndSec: this.captureTrimEndSec,
+        busyAction: this.captureBusyAction
+      });
+    } else if (this.captureStudioOpen) {
+      modalKey = `capture-studio|${this.capturesLoading ? 1 : 0}|${this.captures.length}|${this.replayStatus.running ? 1 : 0}|${this.replayStatus.bufferSeconds}|${this.replayStatus.encoder || ''}|${this.replayStatus.nativeAvailable ? 1 : 0}|${this.captureSettings.engine}|${this.captureSettings.bufferSeconds}|${this.captureSettings.autoDeleteHours}|${this.captureSettings.maxStorageMb}|${this.captureSettings.fps}|${this.captureSettings.quality}|${this.captureSettings.gameAudio ? 1 : 0}|${this.captureSettings.microphone ? 1 : 0}|${this.captureSettings.autoStart ? 1 : 0}|${this.captureSettings.softwareFallback ? 1 : 0}|${this.powerPlan}|${this.captureBusyAction || ''}|${this.captureTrimTargetPath || ''}|${this.captureTrimStartSec}|${this.captureTrimEndSec}|${this.capturePreviewPath || ''}|${this.captureStatusMessage}|${this.captureAdvancedOpen ? 1 : 0}`;
+      modalHtml = renderCreateStudioModalHtml({
+        captures: this.captures,
+        loading: this.capturesLoading,
+        replay: this.replayStatus,
+        captureSettings: this.captureSettings,
+        powerPlan: this.powerPlan,
+        busyAction: this.captureBusyAction,
+        trimTargetPath: this.captureTrimTargetPath,
+        previewTargetPath: this.capturePreviewPath,
+        previewUrl: this.capturePreviewPath
+          ? ipc.convertCaptureFileSrc(this.capturePreviewPath)
+          : null,
+        trimStartSec: this.captureTrimStartSec,
+        trimEndSec: this.captureTrimEndSec,
+        statusMessage: this.captureStatusMessage,
+        showAdvancedSettings: this.captureAdvancedOpen
+      });
+    } else if (this.drawerOpen) {
+      const runningApps = (this.systemSnap?.apps || this.systemSnap?.runningApps || []);
+      const primaryPad =
+        this.nativePads.find((p) => p.connected) || (this.nativePad?.connected ? this.nativePad : null);
+      const controllerLabel = primaryPad
+        ? `${primaryPad.name || primaryPad.kind}${
+            typeof primaryPad.batteryPercent === 'number'
+              ? ` ${primaryPad.charging ? '⚡' : '🔋'}${primaryPad.batteryPercent}%`
+              : ''
+          }${this.nativePads.filter((p) => p.connected).length > 1 ? ` +${this.nativePads.filter((p) => p.connected).length - 1} more` : ''}`
+        : 'Controller ready';
+      modalKey = `quick-drawer|${snap.selfMuted ? 1 : 0}|${snap.selfDeafened ? 1 : 0}|${this.controlCenterEnabled ? 1 : 0}|${this.powerPlan}|${this.replayStatus.running ? 1 : 0}|${this.replayStatus.bufferedSeconds}|${this.replayStatus.bufferSeconds}|${runningApps.length}|${this.suspendedPids.join(',')}|${this.notificationHistory.length}|${this.drawerBusyPid || 0}|${controllerLabel}|${this.replayStatus.nativeAvailable ? 1 : 0}|${this.drawerAdvancedOpen ? 1 : 0}`;
+      modalHtml = renderQuickDrawerHtml({
+        open: true,
+        selfMuted: snap.selfMuted,
+        selfDeafened: snap.selfDeafened,
+        powerPlan: this.powerPlan,
+        replay: this.replayStatus,
+        runningApps,
+        suspendedPids: this.suspendedPids,
+        notifications: this.notificationHistory,
+        busyPid: this.drawerBusyPid,
+        controllerLabel,
+        advancedOpen: this.drawerAdvancedOpen,
+        controlCenterEnabled: this.controlCenterEnabled
+      });
+    } else if (this.radialOpen) {
+      const slices = this.getActiveStudioProfile()?.radialMenus?.[0]?.slices || DEFAULT_RADIAL_SLICES;
+      modalKey = `radial|${this.radialActiveIndex}|${slices.length}`;
+      modalHtml = renderRadialOverlayHtml(slices, this.radialActiveIndex);
+    }
     }
 
     if (modalKey !== this.lastModalKey) {
@@ -2621,8 +3523,71 @@ export class CouchCordHud {
         this.patchLiveGuideTelemetry();
       }
     }
+    if (this.mediaPlayerItem) {
+      modalKey = `media-player|${this.mediaPlayerItem.path}|${this.mediaPlayerLoading ? 1 : 0}|${this.mediaPlayerUrl || ''}|${this.mediaPlayerError}|${this.mediaPlayerMuted ? 1 : 0}|${this.captureTrimStartSec}|${this.captureTrimEndSec}|${this.captureBusyAction || ''}`;
+      modalHtml = renderMediaPlayerModalHtml({
+        item: this.mediaPlayerItem,
+        streamUrl: this.mediaPlayerUrl,
+        loading: this.mediaPlayerLoading,
+        error: this.mediaPlayerError,
+        playing: this.mediaPlayerPlaying,
+        muted: this.mediaPlayerMuted,
+        currentSec: this.mediaPlayerCurrentSec,
+        durationSec: this.mediaPlayerDurationSec,
+        trimStartSec: this.captureTrimStartSec,
+        trimEndSec: this.captureTrimEndSec,
+        busyAction: this.captureBusyAction
+      });
+    } else if (this.captureStudioOpen) {
+      this.patchCaptureBufferProgress();
+    }
 
     this.onFocusRestore?.(this.lastFocusedKey);
+  }
+
+  private patchCaptureBufferProgress(): void {
+    const radius = this.replayStatus;
+    const badge = this.modalSlotEl.querySelector<HTMLElement>('.cc-cap-badge.is-live');
+    if (badge) {
+      badge.textContent = `REC • ${radius.bufferedSeconds}/${radius.bufferSeconds}s`;
+    }
+    const progressBar = this.modalSlotEl.querySelector<HTMLElement>('.cc-cap-progress > span');
+    if (progressBar && radius.bufferSeconds > 0) {
+      const pct = Math.min(
+        100,
+        Math.round((radius.bufferedSeconds / radius.bufferSeconds) * 100)
+      );
+      progressBar.style.width = `${pct}%`;
+    }
+    const progressLabels = this.modalSlotEl.querySelectorAll<HTMLElement>(
+      '.cc-cap-progress-labels > span'
+    );
+    if (progressLabels[0]) {
+      progressLabels[0].textContent = radius.running
+        ? `${radius.bufferedSeconds}s ready`
+        : 'Replay buffer is off';
+    }
+    if (progressLabels[1]) {
+      progressLabels[1].textContent = `${this.captureSettings.fps} FPS`;
+    }
+    this.modalSlotEl
+      .querySelectorAll<HTMLButtonElement>('[data-cc-action="cap-save-replay"]')
+      .forEach((button) => {
+        const seconds = Number(button.getAttribute('data-cc-seconds') || 0);
+        const ready = radius.nativeAvailable && radius.bufferedSeconds >= seconds;
+        button.disabled = this.captureBusyAction === 'replay' || !ready;
+        button.title = ready
+          ? `Save last ${seconds} seconds`
+          : `Waiting for ${seconds}s of footage (${radius.bufferedSeconds}s ready)`;
+        const label = button.querySelector<HTMLElement>('span:last-child');
+        if (label && button.classList.contains('cc-cap-duration')) {
+          label.textContent = ready
+            ? 'Save Clip'
+            : radius.running
+            ? `${radius.bufferedSeconds}/${seconds}s`
+            : 'Off';
+        }
+      });
   }
 
   private renderHeader(snap: DomBridgeSnapshot, primaryCtrl: ControllerBatteryInfo | null): string {
@@ -2630,7 +3595,7 @@ export class CouchCordHud {
       ? this.gamepadStatus.name || primaryCtrl?.name || 'Controller'
       : primaryCtrl
       ? primaryCtrl.name || 'Controller'
-      : 'D-Pad Ready';
+      : 'Controller';
     const isConnected = this.gamepadStatus.connected || Boolean(primaryCtrl);
     const hasBat = Boolean(primaryCtrl && typeof primaryCtrl.percent === 'number');
     const batPct = hasBat ? (primaryCtrl!.percent as number) : 0;
@@ -2640,18 +3605,21 @@ export class CouchCordHud {
       : isConnected
       ? 'Pad'
       : 'Ready';
+    const tabsActive = (tab: ConsoleTab) =>
+      this.activeTab === tab ||
+      (tab === 'settings' && (this.activeTab === 'studio' || this.activeTab === 'games'));
 
     return `
       <div class="cc-header-left">
         <div class="cc-mac-controls" role="group" aria-label="Window Controls">
-          <button type="button" class="cc-mac-btn is-close" data-cc-focusable="true" data-cc-focus-key="hdr-close" data-cc-action="close-app" title="Close CouchCord" aria-label="Close CouchCord">
-            <svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="2.5" y1="2.5" x2="9.5" y2="9.5"/><line x1="9.5" y1="2.5" x2="2.5" y2="9.5"/></svg>
+          <button type="button" tabindex="-1" class="cc-mac-btn is-close" data-cc-action="close-app" title="Hide or quit CouchCord" aria-label="Hide or quit CouchCord">
+            <svg viewBox="0 0 12 12" width="9" height="9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="2.5" y1="2.5" x2="9.5" y2="9.5"/><line x1="9.5" y1="2.5" x2="2.5" y2="9.5"/></svg>
           </button>
-          <button type="button" class="cc-mac-btn is-hide" data-cc-focusable="true" data-cc-focus-key="hdr-hide" data-cc-action="hide-overlay" title="${snap.inVoice ? 'Minimize to Voice PiP (Share / L3+R3)' : 'Hide to Tray (Share / L3+R3)'}" aria-label="Hide CouchCord">
-            <svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="2.5" y1="6" x2="9.5" y2="6"/></svg>
+          <button type="button" tabindex="-1" class="cc-mac-btn is-hide" data-cc-action="hide-overlay" title="Hide CouchCord (Share / L3+R3)" aria-label="Hide CouchCord">
+            <svg viewBox="0 0 12 12" width="9" height="9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="2.5" y1="6" x2="9.5" y2="6"/></svg>
           </button>
-          <button type="button" class="cc-mac-btn is-max" data-cc-focusable="true" data-cc-focus-key="hdr-max" data-cc-action="toggle-maximize" title="Maximize / Restore" aria-label="Maximize or Restore">
-            <svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="7 2 10 2 10 5"/><polyline points="5 10 2 10 2 7"/><line x1="10" y1="2" x2="6.5" y2="5.5"/><line x1="2" y1="10" x2="5.5" y2="6.5"/></svg>
+          <button type="button" tabindex="-1" class="cc-mac-btn is-max" data-cc-action="toggle-maximize" title="Maximize or restore" aria-label="Maximize or restore">
+            <svg viewBox="0 0 12 12" width="9" height="9" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="7 2 10 2 10 5"/><polyline points="5 10 2 10 2 7"/><line x1="10" y1="2" x2="6.5" y2="5.5"/><line x1="2" y1="10" x2="5.5" y2="6.5"/></svg>
           </button>
         </div>
 
@@ -2661,15 +3629,12 @@ export class CouchCordHud {
         </div>
       </div>
 
-      <nav class="cc-tabs" aria-label="Console Tabs">
-        <button type="button" class="cc-bumper-btn" data-cc-action="tab-prev" title="Previous Tab (L1 / Q)">L1</button>
-        <button type="button" class="cc-tab ${this.activeTab === 'hub' ? 'is-active' : ''}" data-cc-focusable="true" data-cc-focus-key="tab-hub" data-cc-tab="hub">${ICONS.radio}<span>Voice Hub</span></button>
-        <button type="button" class="cc-tab ${this.activeTab === 'friends' ? 'is-active' : ''}" data-cc-focusable="true" data-cc-focus-key="tab-friends" data-cc-tab="friends">${ICONS.users}<span>Friends</span></button>
-        <button type="button" class="cc-tab ${this.activeTab === 'servers' ? 'is-active' : ''}" data-cc-focusable="true" data-cc-focus-key="tab-servers" data-cc-tab="servers">${ICONS.grid}<span>Servers</span></button>
-        <button type="button" class="cc-tab ${this.activeTab === 'games' ? 'is-active' : ''}" data-cc-focusable="true" data-cc-focus-key="tab-games" data-cc-tab="games">${ICONS.gamepad}<span>Games</span></button>
-        <button type="button" class="cc-tab ${this.activeTab === 'music' ? 'is-active' : ''}" data-cc-focusable="true" data-cc-focus-key="tab-music" data-cc-tab="music">${ICONS.music}<span>Music</span>${this.spotifySnap?.isPlaying ? '<span class="cc-sp-tab-dot" title="Playing"></span>' : ''}</button>
-        <button type="button" class="cc-tab ${this.activeTab === 'settings' ? 'is-active' : ''}" data-cc-focusable="true" data-cc-focus-key="tab-settings" data-cc-tab="settings">${ICONS.settings}<span>Settings</span></button>
-        <button type="button" class="cc-bumper-btn" data-cc-action="tab-next" title="Next Tab (R1 / E)">R1</button>
+      <nav class="cc-tabs" aria-label="Main Tabs">
+        <button type="button" class="cc-tab ${tabsActive('hub') ? 'is-active' : ''}" data-cc-focusable="true" data-cc-focus-key="tab-hub" data-cc-tab="hub">${ICONS.radio}<span>Home</span></button>
+        <button type="button" class="cc-tab ${tabsActive('friends') ? 'is-active' : ''}" data-cc-focusable="true" data-cc-focus-key="tab-friends" data-cc-tab="friends">${ICONS.users}<span>Friends</span></button>
+        <button type="button" class="cc-tab ${tabsActive('servers') ? 'is-active' : ''}" data-cc-focusable="true" data-cc-focus-key="tab-servers" data-cc-tab="servers">${ICONS.grid}<span>Rooms</span></button>
+        <button type="button" class="cc-tab ${tabsActive('music') ? 'is-active' : ''}" data-cc-focusable="true" data-cc-focus-key="tab-music" data-cc-tab="music">${ICONS.music}<span>Music</span>${this.spotifySnap?.isPlaying ? '<span class="cc-sp-tab-dot" title="Playing"></span>' : ''}</button>
+        <button type="button" class="cc-tab ${tabsActive('settings') ? 'is-active' : ''}" data-cc-focusable="true" data-cc-focus-key="tab-settings" data-cc-tab="settings">${ICONS.settings}<span>Settings</span></button>
       </nav>
 
       <div class="cc-header-right">
@@ -2678,43 +3643,96 @@ export class CouchCordHud {
                 data-cc-focusable="true"
                 data-cc-focus-key="hdr-pad"
                 data-cc-settings-jump="controller"
-                title="${escapeAttr(gpName)}${hasBat ? ` (${Math.round(batPct)}%)` : ''} — Open Controller Settings">
+                title="${escapeAttr(gpName)}${hasBat ? ` (${Math.round(batPct)}%)` : ''} — Controller settings">
           ${ICONS.gamepad}
           <span class="cc-gp-badge-val">${escapeHtml(compactGpLabel)}</span>
-        </button>
-        <button type="button"
-                class="cc-classic-btn cc-desktop-view-btn"
-                data-cc-focusable="true"
-                data-cc-focus-key="hdr-classic"
-                data-cc-action="classic-ui"
-                title="Switch to Discord Desktop View (or press OPTIONS on gamepad)">
-          ${ICONS.monitor}
-          <span class="cc-desktop-view-label">Desktop View</span>
-          <span class="cc-bumper cc-desktop-bumper">OPTIONS</span>
         </button>
       </div>
     `;
   }
 
+  private getFooterModalKind(): 'none' | 'confirm' | 'guide' | 'media' | 'modal' {
+    if (this.confirmModal) return 'confirm';
+    if (this.guideModalOpen) return 'guide';
+    if (
+      this.uninstallModalOpen ||
+      this.ds4ImportModalOpen ||
+      this.customGameModalOpen ||
+      this.gameManageTargetId ||
+      this.lightboxImageUrl ||
+      this.activeMessageTarget ||
+      this.soundboardModalOpen ||
+      this.groupPickerMode ||
+      this.quickPingTarget ||
+      this.groupModalTargetId ||
+      this.dmActionTargetId ||
+      (this.spotifySnap?.active && this.spotifySnap?.needsLogin && this.spotifyLoginWindowRequested)
+    ) {
+      return 'modal';
+    }
+    if (this.mediaPlayerItem) return 'media';
+    if (this.captureStudioOpen || this.drawerOpen || this.radialOpen) return 'modal';
+    return 'none';
+  }
+
   private renderFooter(snap: DomBridgeSnapshot): string {
+    const modalKind = this.getFooterModalKind();
+    const mutedLabel = snap.selfMuted ? 'Unmute' : 'Mute';
+    const deafLabel = snap.selfDeafened ? 'Undeafen' : 'Deafen';
+    const crossLabel = snap.incomingCall ? 'Answer' : 'Select';
+    let circleLabel = 'Back';
+    let showGlobalToggle = true;
+    let squareLabel = mutedLabel;
+    let rightHints = '';
+
+    if (modalKind === 'confirm') {
+      circleLabel = 'Cancel';
+      showGlobalToggle = false;
+    } else if (modalKind === 'guide') {
+      circleLabel = 'Close for now';
+      showGlobalToggle = false;
+    } else if (modalKind === 'media') {
+      circleLabel = 'Close';
+      squareLabel = this.mediaPlayerMuted ? 'Unmute' : 'Mute';
+      rightHints += '<span><b class="cc-bumper">L1 / R1</b> Seek</span><span><b class="cc-bumper">L2 / R2</b> Trim start / end</span>';
+    } else if (modalKind === 'modal') {
+      circleLabel = 'Close';
+      showGlobalToggle = false;
+    } else {
+      if (this.activeTab === 'studio' || this.activeTab === 'games') {
+        circleLabel = 'Settings';
+        if (this.activeTab === 'studio') {
+          rightHints += '<span><b class="cc-bumper">L2 / R2</b> Sub-tab</span>';
+        }
+      } else if (this.activeTab === 'settings') {
+        rightHints += '<span><b class="cc-bumper">○</b> Sidebar</span>';
+      } else if (this.activeTab === 'music' && this.isSpotifyActive()) {
+        rightHints += '<span><b class="cc-bumper">L2 / R2</b> Change view</span>';
+      }
+      rightHints += '<span><b class="cc-bumper">L1 / R1</b> Switch tab</span>';
+      if (snap.inVoice) {
+        rightHints += '<span><b class="cc-bumper">L3 + R3</b> Mini player</span>';
+      }
+      rightHints += '<span><b class="cc-bumper">OPTIONS</b> Desktop view</span>';
+    }
+
+    const mutePair = showGlobalToggle
+      ? `
+        <span class="cc-prompt-pair">
+          <b class="cc-glyph cc-square">${SVG_SQUARE}</b> ${squareLabel}
+          <span class="cc-prompt-dot">·</span>
+          <b class="cc-glyph cc-triangle">△</b> ${deafLabel}
+        </span>`
+      : '';
+
     return `
       <div class="cc-prompts">
-        <span><b class="cc-glyph cc-cross">✕</b> ${snap.incomingCall ? 'Answer' : 'Select'}</span>
-        <span><b class="cc-glyph cc-circle">○</b> Back</span>
-        <span><b class="cc-glyph cc-square">${SVG_SQUARE}</b> ${snap.selfMuted ? 'Unmute' : 'Mute'}</span>
-        <span><b class="cc-glyph cc-triangle">△</b> ${snap.selfDeafened ? 'Undeafen' : 'Deafen'}</span>
-        <span><b class="cc-bumper">L1 / R1</b> Tabs</span>
-        ${
-          this.activeTab === 'music' && this.isSpotifyActive()
-            ? '<span><b class="cc-bumper">L2 / R2</b> Views</span>'
-            : this.isSpotifyActive()
-            ? '<span><b class="cc-bumper">L2 / R2</b> ♪ Play/Next</span>'
-            : ''
-        }
+        <span><b class="cc-glyph cc-cross">✕</b> ${crossLabel}</span>
+        <span><b class="cc-glyph cc-circle">○</b> ${circleLabel}</span>
+        ${mutePair}
       </div>
       <div class="cc-prompts-right">
-        <span><b class="cc-bumper">SHARE</b> ${snap.inVoice ? 'PiP' : 'Hide'}</span>
-        <span><b class="cc-bumper">OPTIONS</b> Classic</span>
+        ${rightHints}
       </div>
     `;
   }
@@ -2797,25 +3815,93 @@ export class CouchCordHud {
     const returnGameHtml = activeGame
       ? `
         <button type="button"
-                class="cc-btn cc-btn-sm cc-btn-primary cc-return-game-pill"
+                class="cc-btn cc-btn-sm cc-return-game-pill"
                 data-cc-focusable="true"
                 data-cc-focus-key="dock-return-game"
                 data-cc-action="refocus-game">
-          🎮 Return to Game • ${escapeHtml(activeGame.title.slice(0, 22))}
+          ▶ Return to ${escapeHtml(activeGame.title.slice(0, 24))}
         </button>
       `
       : '';
 
+    const selfAvatarHtml = snap.selfAvatarUrl
+      ? `<img src="${escapeAttr(snap.selfAvatarUrl)}" alt="" />`
+      : escapeHtml(snap.selfInitials || 'YOU');
+    const selfSpeakingNow = Boolean(snap.selfSpeaking && !snap.selfMuted);
+    const selfStripHtml = `
+      <div class="cc-self-strip">
+        <div class="cc-member-info">
+          <div class="cc-avatar ${selfSpeakingNow ? 'is-speaking' : ''}" style="background:#5865F2">
+            ${selfAvatarHtml}
+          </div>
+          <div class="cc-member-text">
+            <div class="cc-member-name">${escapeHtml(snap.selfName || 'You')}</div>
+            <div class="cc-member-state">${selfSpeakingNow ? 'Speaking' : snap.selfDeafened ? 'Deafened' : snap.selfMuted ? 'Mic muted' : 'Mic ready'}</div>
+          </div>
+        </div>
+        <div class="cc-dock-actions-inline">
+          <button type="button" class="cc-btn ${snap.selfMuted ? 'is-active-danger' : ''}" data-cc-focusable="true" data-cc-focus-key="dock-mute" data-cc-action="toggle-mute">
+            ${snap.selfMuted ? ICONS.micOff : ICONS.mic}
+            <span>${snap.selfMuted ? 'Muted' : 'Mute'}</span>
+          </button>
+          <button type="button" class="cc-btn ${snap.selfDeafened ? 'is-active-danger' : ''}" data-cc-focusable="true" data-cc-focus-key="dock-deafen" data-cc-action="toggle-deafen">
+            ${snap.selfDeafened ? ICONS.volumeX : ICONS.headphones}
+            <span>${snap.selfDeafened ? 'Deaf' : 'Audio'}</span>
+          </button>
+        </div>
+      </div>
+    `;
+
     const isOutgoingRinging = Boolean(
       snap.inVoice && snap.outgoingCallName && !snap.participants.some((p) => !p.isSelf)
     );
-    const dockHtml = snap.inVoice
+
+    const quickVc =
+      snap.voiceChannels.find((vc) => vc.joined) ||
+      snap.voiceChannels.find((vc) => vc.members.length > 0) ||
+      snap.voiceChannels.find((vc) => vc.pinned) ||
+      snap.voiceChannels[0] ||
+      null;
+
+    const quickJoinButton = quickVc
       ? `
-        <div class="cc-card cc-dock is-connected ${isOutgoingRinging ? 'is-ringing' : ''}">
+        <button type="button"
+                class="cc-home-primary"
+                data-cc-focusable="true"
+                data-cc-focus-key="dock-quick-rejoin"
+                data-cc-join-vc="${escapeAttr(quickVc.id)}"
+                data-cc-join-guild="${escapeAttr(quickVc.guildId)}"
+                data-cc-vc-joined="${quickVc.joined ? 'true' : 'false'}">
+          <span class="cc-home-primary-icon">${ICONS.headphones}</span>
+          <span class="cc-home-primary-copy">
+            <strong>${quickVc.joined ? 'Return to' : 'Join'} ${escapeHtml(quickVc.name)}</strong>
+            <span>${escapeHtml(quickVc.guildName)}${quickVc.members.length > 0 ? ` · ${quickVc.members.length} here now` : ''}</span>
+          </span>
+          <span class="cc-home-primary-action">${quickVc.joined ? 'Open' : 'Join'} ✕</span>
+        </button>
+      `
+      : `
+        <button type="button"
+                class="cc-home-primary"
+                data-cc-focusable="true"
+                data-cc-focus-key="dock-find-room"
+                data-cc-tab="servers">
+          <span class="cc-home-primary-icon">${ICONS.grid}</span>
+          <span class="cc-home-primary-copy">
+            <strong>Find a room</strong>
+            <span>Pick a Discord server and join voice</span>
+          </span>
+          <span class="cc-home-primary-action">Rooms ✕</span>
+        </button>
+      `;
+
+    const callDockHtml = snap.inVoice
+      ? `
+        <div class="cc-card cc-dock cc-home-call is-connected ${isOutgoingRinging ? 'is-ringing' : ''}">
           <div class="cc-dock-head">
             <div>
               <div class="cc-live-badge ${isOutgoingRinging ? 'is-ringing' : ''}"><span class="cc-live-dot"></span> ${
-                isOutgoingRinging ? 'Ringing...' : 'Voice Connected'
+                isOutgoingRinging ? 'Calling' : 'In voice'
               }</div>
               <h2 class="cc-h2">${escapeHtml(
                 snap.voiceChannelName ||
@@ -2827,41 +3913,57 @@ export class CouchCordHud {
                   : snap.voiceServerName || 'Active Call'
               )}</div>
             </div>
-            <button type="button" class="cc-btn cc-btn-danger" data-cc-focusable="true" data-cc-focus-key="dock-leave" data-cc-action="${
+            ${returnGameHtml}
+          </div>
+
+          <div class="cc-call-main-actions">
+            <button type="button" class="cc-btn cc-call-main-btn ${snap.selfMuted ? 'is-active-danger' : ''}" data-cc-focusable="true" data-cc-focus-key="dock-mute" data-cc-action="toggle-mute">
+              ${snap.selfMuted ? ICONS.micOff : ICONS.mic}
+              <span>${snap.selfMuted ? 'Unmute' : 'Mute'}</span>
+            </button>
+            <button type="button" class="cc-btn cc-call-main-btn ${snap.selfDeafened ? 'is-active-danger' : ''}" data-cc-focusable="true" data-cc-focus-key="dock-deafen" data-cc-action="toggle-deafen">
+              ${snap.selfDeafened ? ICONS.volumeX : ICONS.headphones}
+              <span>${snap.selfDeafened ? 'Undeafen' : 'Deafen'}</span>
+            </button>
+            <button type="button" class="cc-btn cc-btn-danger cc-call-main-btn" data-cc-focusable="true" data-cc-focus-key="dock-leave" data-cc-action="${
               isOutgoingRinging ? 'cancel-call' : 'disconnect'
             }">
-              ${isOutgoingRinging ? 'Cancel Call' : 'Leave'}
+              ${isOutgoingRinging ? 'Cancel Call' : 'Leave Call'}
             </button>
           </div>
 
           <div class="cc-member-list">
             ${snap.participants
-              .map(
-                (m) => `
-              <div class="cc-member-row ${m.isSpeaking ? 'is-speaking' : ''}"
+              .map((m) => {
+                const isSpeakingNow = Boolean(
+                  m.isSelf ? snap.selfSpeaking && !snap.selfMuted : m.isSpeaking
+                );
+                const memberAvatar = m.isSelf ? m.avatarUrl || snap.selfAvatarUrl : m.avatarUrl;
+                return `
+              <div class="cc-member-row ${isSpeakingNow ? 'is-speaking' : ''}"
                    data-cc-focusable="true"
                    data-cc-focus-key="member-${escapeAttr(m.id)}"
                    data-cc-volume-user="${m.isSelf ? '' : escapeAttr(m.id)}"
                    data-cc-volume-val="${m.volume}"
                    data-cc-action="${m.isSelf ? 'toggle-mute' : 'noop'}">
                 <div class="cc-member-info">
-                  <div class="cc-avatar ${m.isSpeaking ? 'is-speaking' : ''}" style="background:${escapeAttr(m.color)}">
-                    ${m.avatarUrl ? `<img src="${escapeAttr(m.avatarUrl)}" alt="" />` : escapeHtml(m.initials)}
+                  <div class="cc-avatar ${isSpeakingNow ? 'is-speaking' : ''}" style="background:${escapeAttr(m.isSelf ? '#5865F2' : m.color)}">
+                    ${memberAvatar ? `<img src="${escapeAttr(memberAvatar)}" alt="" />` : escapeHtml(m.initials)}
                   </div>
                   <div class="cc-member-text">
-                    <div class="cc-member-name">${escapeHtml(m.name)} ${m.isSelf ? '<span class="cc-you">YOU</span>' : ''}${m.isStreaming ? '<span class="cc-live-stream-pill">🔴 LIVE</span>' : ''}</div>
+                    <div class="cc-member-name">${escapeHtml(m.name)} ${m.isSelf ? '<span class="cc-you">YOU</span>' : ''}${m.isStreaming ? '<span class="cc-live-stream-pill">LIVE</span>' : ''}</div>
                     <div class="cc-member-state">${
-                      m.isSpeaking
+                      isSpeakingNow
                         ? 'Speaking'
                         : m.localMuted
-                        ? 'Local Muted • ✕ Unmute'
+                        ? 'Muted for you'
                         : m.deafened
                         ? 'Deafened'
                         : m.muted
                         ? 'Muted'
-                        : !m.isSelf
-                        ? 'Connected • ◀▶ Vol • ✕ Mute'
-                        : 'Connected'
+                        : m.isSelf
+                        ? 'You'
+                        : '◀ ▶ Volume · ✕ Mute'
                     }</div>
                   </div>
                 </div>
@@ -2869,7 +3971,7 @@ export class CouchCordHud {
                   ${
                     !m.isSelf
                       ? `
-                    <div class="cc-vol-pill" title="Left / Right D-pad to adjust volume">
+                    <div class="cc-vol-pill" title="Left / Right D-pad adjusts volume">
                       <button type="button" class="cc-vol-step" data-cc-vol-delta="-10" data-cc-vol-id="${escapeAttr(m.id)}" aria-label="Decrease volume">−</button>
                       <div class="cc-vol-track"><div class="cc-vol-track-fill" style="width:${Math.min(100, Math.round(m.volume / 2))}%"></div></div>
                       <span>${m.volume}%</span>
@@ -2878,7 +3980,7 @@ export class CouchCordHud {
                     <button type="button"
                             class="cc-btn cc-btn-sm cc-mute-pill-btn ${m.localMuted ? 'is-active-danger' : ''}"
                             data-cc-user-mute="${escapeAttr(m.id)}"
-                            title="Mute / Unmute ${escapeAttr(m.name)} (✕)">
+                            title="Mute or unmute ${escapeAttr(m.name)}">
                       ${m.localMuted ? ICONS.micOff : ICONS.mic}
                       <span>${m.localMuted ? 'Muted' : 'Mute'}</span>
                     </button>
@@ -2900,102 +4002,47 @@ export class CouchCordHud {
                   ${m.deafened ? '<span class="cc-status-tag is-danger">Deaf</span>' : ''}
                 </div>
               </div>
-            `
-              )
+            `;
+              })
               .join('')}
           </div>
 
-          <div class="cc-dock-actions">
-            <button type="button" class="cc-btn ${snap.selfMuted ? 'is-active-danger' : ''}" data-cc-focusable="true" data-cc-focus-key="dock-mute" data-cc-action="toggle-mute">
-              <b class="cc-glyph cc-square">${SVG_SQUARE}</b> ${snap.selfMuted ? 'Unmute' : 'Mute'}
+          <div class="cc-dock-secondary-actions">
+            <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="dock-pip" data-cc-action="enter-pip">
+              Mini Voice View <span class="cc-bumper">L3 + R3</span>
             </button>
-            <button type="button" class="cc-btn ${snap.selfDeafened ? 'is-active-danger' : ''}" data-cc-focusable="true" data-cc-focus-key="dock-deafen" data-cc-action="toggle-deafen">
-              <b class="cc-glyph cc-triangle">△</b> ${snap.selfDeafened ? 'Undeafen' : 'Deafen'}
+            <button type="button" class="cc-btn cc-btn-sm ${snap.isScreenSharing ? 'cc-btn-active-green' : ''}" data-cc-focusable="true" data-cc-focus-key="dock-share-screen" data-cc-action="toggle-screen-share">
+              ${snap.isScreenSharing ? 'Stop sharing' : 'Share screen'}
             </button>
-            <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="dock-pip" data-cc-action="enter-pip">
-              <b class="cc-bumper">L3+R3</b> PiP
-            </button>
-            <button type="button" class="cc-btn ${snap.isScreenSharing ? 'cc-btn-active-green' : ''}" data-cc-focusable="true" data-cc-focus-key="dock-share-screen" data-cc-action="toggle-screen-share">
-              🖥 ${snap.isScreenSharing ? 'Stop Share' : 'Screen'}
-            </button>
-            <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="dock-soundboard" data-cc-action="open-soundboard">
-              🎵 Soundboard
+            <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="dock-soundboard" data-cc-action="open-soundboard">
+              Soundboard
             </button>
           </div>
-          ${returnGameHtml}
           ${this.renderDiscordAudioBar(snap)}
           ${this.renderGameChatBalanceSlider('dock-game-chat-mix', true)}
         </div>
       `
-      : (() => {
-          const quickVc = snap.voiceChannels[0] || null;
-          const quickRejoinHtml = quickVc
-            ? `
-              <button type="button"
-                      class="cc-quick-rejoin"
-                      data-cc-focusable="true"
-                      data-cc-focus-key="dock-quick-rejoin"
-                      data-cc-join-vc="${escapeAttr(quickVc.id)}"
-                      data-cc-join-guild="${escapeAttr(quickVc.guildId)}">
-                <div class="cc-vc-left">
-                  <div class="cc-srv-badge" style="background:${escapeAttr(quickVc.guildColor)}">${escapeHtml(quickVc.guildShort)}</div>
-                  <div class="cc-vc-info">
-                    <div class="cc-vc-meta">Quick Join • ${escapeHtml(quickVc.guildName)}</div>
-                    <div class="cc-vc-title">${escapeHtml(quickVc.name)}</div>
-                  </div>
-                </div>
-                <span class="cc-join-pill">✕ Join</span>
-              </button>
-            `
-            : `
-              <div class="cc-quick-rejoin is-idle">
-                <div class="cc-vc-left">
-                  <div class="cc-srv-badge" style="background:#5865f2">${ICONS.headphones}</div>
-                  <div class="cc-vc-info">
-                    <div class="cc-vc-meta">Headset &amp; Mic Synced</div>
-                    <div class="cc-vc-title">Pick a room or ring a friend</div>
-                  </div>
-                </div>
-              </div>
-            `;
-
-          return `
-            <div class="cc-card cc-dock">
-              <div class="cc-dock-top">
-                <div class="cc-headset-badge">${ICONS.headphones}<span>Controller Headset Ready</span></div>
-                <h2 class="cc-h2">Jump straight into voice</h2>
-                <p class="cc-body-text">
-                  Join a live squad room on the right or ring a friend below with one press.
-                </p>
-                ${quickRejoinHtml}
-              </div>
-
-              <div class="cc-self-strip">
-                <div class="cc-member-info">
-                  <div class="cc-avatar ${snap.selfSpeaking ? 'is-speaking' : ''}" style="background:#5865F2">
-                    ${snap.selfAvatarUrl ? `<img src="${escapeAttr(snap.selfAvatarUrl)}" alt="" />` : escapeHtml(snap.selfInitials)}
-                  </div>
-                  <div class="cc-member-text">
-                    <div class="cc-member-name">${escapeHtml(snap.selfName)}</div>
-                    <div class="cc-member-state">${snap.selfDeafened ? 'Deafened' : snap.selfMuted ? 'Mic Muted' : 'Open Mic Ready'}</div>
-                  </div>
-                </div>
-                <div class="cc-dock-actions-inline">
-                  <button type="button" class="cc-btn ${snap.selfMuted ? 'is-active-danger' : ''}" data-cc-focusable="true" data-cc-focus-key="dock-mute" data-cc-action="toggle-mute">
-                    ${snap.selfMuted ? ICONS.micOff : ICONS.mic}
-                    <span>${snap.selfMuted ? 'Muted' : 'Mute'}</span>
-                  </button>
-                  <button type="button" class="cc-btn ${snap.selfDeafened ? 'is-active-danger' : ''}" data-cc-focusable="true" data-cc-focus-key="dock-deafen" data-cc-action="toggle-deafen">
-                    ${snap.selfDeafened ? ICONS.volumeX : ICONS.headphones}
-                    <span>${snap.selfDeafened ? 'Deaf' : 'Audio'}</span>
-                  </button>
-                </div>
-              </div>
+      : `
+        <section class="cc-card cc-home-hero">
+          <div class="cc-home-hero-copy">
+            <div class="cc-home-kicker">${snap.authenticated ? 'VOICE READY' : 'WELCOME'}</div>
+            <h1 class="cc-home-title">${activeGame ? 'Jump back in or talk with friends.' : 'Start talking with your friends.'}</h1>
+            <p class="cc-home-sub">One press joins voice. Mute, audio and Discord stay under one simple controller-first roof.</p>
+          </div>
+          <div class="cc-home-actions">
+            ${quickJoinButton}
+            <div class="cc-home-secondary-actions">
+              ${quickVc ? `<button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="home-browse-rooms" data-cc-tab="servers">Browse all rooms</button>` : ''}
+              <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="home-friends" data-cc-tab="friends">Call a friend</button>
               ${returnGameHtml}
-              ${this.renderDiscordAudioBar(snap)}
             </div>
-          `;
-        })();
+          </div>
+          ${selfStripHtml}
+          <div class="cc-home-sound">
+            ${this.renderDiscordAudioBar(snap)}
+          </div>
+        </section>
+      `;
 
     const ongoingDmListHtml = snap.ongoingDmCalls
       .map(
@@ -3010,7 +4057,7 @@ export class CouchCordHud {
                 ${dm.avatarUrl ? `<img src="${escapeAttr(dm.avatarUrl)}" alt="" />` : escapeHtml(dm.initials)}
               </div>
               <div class="cc-vc-info">
-                <div class="cc-vc-meta">${dm.isGroup ? 'Group DM Call' : 'Direct Message Call'} • Ongoing</div>
+                <div class="cc-vc-meta">${dm.isGroup ? 'Group call' : 'Direct call'} · happening now</div>
                 <div class="cc-vc-title">${escapeHtml(dm.name)}</div>
                 ${
                   dm.participants.length > 0
@@ -3031,22 +4078,32 @@ export class CouchCordHud {
                     )
                     .join('')}
                 </div>
-                <span class="cc-occ-pill is-live">${dm.participants.length} In Call</span>
+                <span class="cc-occ-pill is-live">${dm.participants.length} in call</span>
               `
-                  : '<span class="cc-occ-pill is-live">In Call</span>'
+                  : '<span class="cc-occ-pill is-live">In call</span>'
               }
-              <span class="cc-join-pill is-join">Join Call</span>
+              <span class="cc-join-pill is-join">Join</span>
             </div>
           </button>
         `
       )
       .join('');
 
+    const prioritizedVoiceChannels = (() => {
+      const priority = snap.voiceChannels.filter(
+        (vc) => vc.joined || vc.members.length > 0 || vc.pinned
+      );
+      const rest = snap.voiceChannels.filter(
+        (vc) => !vc.joined && vc.members.length === 0 && !vc.pinned
+      );
+      const slots = Math.max(2, 6 - snap.ongoingDmCalls.length);
+      return priority.length >= slots ? priority.slice(0, slots) : [...priority, ...rest.slice(0, slots - priority.length)];
+    })();
+
     const voiceListHtml =
       snap.voiceChannels.length > 0 || snap.ongoingDmCalls.length > 0
         ? ongoingDmListHtml +
-          snap.voiceChannels
-            .slice(0, Math.max(2, 7 - snap.ongoingDmCalls.length))
+          prioritizedVoiceChannels
             .map(
               (vc) => `
           <div class="cc-vc-row">
@@ -3060,7 +4117,7 @@ export class CouchCordHud {
               <div class="cc-vc-left">
                 <div class="cc-srv-badge" style="background:${escapeAttr(vc.guildColor)}">${escapeHtml(vc.guildShort)}</div>
                 <div class="cc-vc-info">
-                  <div class="cc-vc-meta">${escapeHtml(vc.guildName)} ${vc.pinned ? '• ★ Pinned' : ''}</div>
+                  <div class="cc-vc-meta">${escapeHtml(vc.guildName)}${vc.pinned ? ' · Pinned' : ''}</div>
                   <div class="cc-vc-title">${escapeHtml(vc.name)}</div>
                   ${
                     vc.members.length > 0
@@ -3081,11 +4138,11 @@ export class CouchCordHud {
                       )
                       .join('')}
                   </div>
-                  <span class="cc-occ-pill is-live">${vc.members.length} Active</span>
+                  <span class="cc-occ-pill is-live">${vc.members.length} here</span>
                 `
-                    : '<span class="cc-occ-pill">Empty</span>'
+                    : '<span class="cc-occ-pill">Quiet</span>'
                 }
-                <span class="cc-join-pill ${vc.joined ? 'is-leave' : ''}">${vc.joined ? 'Connected • Leave' : 'Join'}</span>
+                <span class="cc-join-pill ${vc.joined ? 'is-leave' : ''}">${vc.joined ? 'Leave' : 'Join'}</span>
               </div>
             </button>
             <button type="button"
@@ -3093,8 +4150,9 @@ export class CouchCordHud {
                     data-cc-focusable="true"
                     data-cc-focus-key="vc-pin-${escapeAttr(vc.id)}"
                     data-cc-pin-vc="${escapeAttr(vc.id)}"
-                    title="${vc.pinned ? 'Unpin Room' : 'Pin Room to Top'}">
-              ${vc.pinned ? '★' : '☆'}
+                    title="${vc.pinned ? 'Unpin room' : 'Pin room'}"
+                    aria-label="${vc.pinned ? 'Unpin room' : 'Pin room'}">
+              ${vc.pinned ? '★ Unpin' : '☆ Pin'}
             </button>
           </div>
         `
@@ -3102,8 +4160,8 @@ export class CouchCordHud {
             .join('')
         : `
           <div class="cc-empty-card">
-            <div class="cc-h3">No cached voice rooms yet</div>
-            <p class="cc-body-text">Select a server below or open the Servers tab to scan its voice rooms.</p>
+            <div class="cc-h3">No rooms loaded yet</div>
+            <p class="cc-body-text">Open a Discord server once to load its voice rooms here.</p>
             <div class="cc-server-chips">
               ${snap.servers
                 .slice(0, 4)
@@ -3115,6 +4173,7 @@ export class CouchCordHud {
               `
                 )
                 .join('')}
+              <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="home-empty-desktop" data-cc-action="classic-ui">Open Desktop View</button>
             </div>
           </div>
         `;
@@ -3133,73 +4192,65 @@ export class CouchCordHud {
               const isConnected = this.isFriendConnected(snap, fr);
               const isJoinableCall = Boolean(fr.activeCall && !isConnected);
               return `
-          <div class="cc-friend-card ${isJoinableCall ? 'is-in-call' : ''}"
-               data-cc-focusable="true"
-               data-cc-focus-key="hub-fr-${escapeAttr(fr.id)}"
-               data-cc-call-friend="${escapeAttr(fr.id)}"
-               data-cc-friend-json="${escapeAttr(fr.id)}">
-            <div class="cc-friend-top">
-              <div class="cc-avatar-wrap">
-                <div class="cc-avatar" style="background:${escapeAttr(fr.color)}">
-                  ${fr.avatarUrl ? `<img src="${escapeAttr(fr.avatarUrl)}" alt="" />` : escapeHtml(fr.initials)}
-                </div>
-                <span class="cc-status-dot status-${fr.status}"></span>
+          <button type="button"
+                  class="cc-home-friend-row ${fr.activeCall ? 'is-in-call' : ''}"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="hub-fr-${escapeAttr(fr.id)}"
+                  data-cc-call-friend="${escapeAttr(fr.id)}"
+                  data-cc-friend-json="${escapeAttr(fr.id)}">
+            <div class="cc-avatar-wrap">
+              <div class="cc-avatar" style="background:${escapeAttr(fr.color)}">
+                ${fr.avatarUrl ? `<img src="${escapeAttr(fr.avatarUrl)}" alt="" />` : escapeHtml(fr.initials)}
               </div>
-              <div class="cc-friend-meta">
-                <div class="cc-friend-name ${fr.isGroup ? 'is-group' : ''}">
-                  ${escapeHtml(fr.name)}
-                  ${fr.isGroup ? `<span class="cc-group-badge">GROUP${fr.memberCount ? ` • ${fr.memberCount}` : ''}</span>` : ''}
-                  ${isJoinableCall ? '<span class="cc-occ-pill is-live cc-mini-live-pill">In Call</span>' : ''}
-                </div>
-                <div class="cc-friend-sub ${fr.isGroup ? 'is-group' : ''}">
-                  ${escapeHtml(
-                    fr.isGroup && fr.groupMembers.length > 0 && !isJoinableCall
-                      ? fr.groupMembers.join(', ')
-                      : fr.statusText
-                  )}
-                </div>
-                ${fr.activityGame ? `<span class="cc-game-pill">🎮 ${escapeHtml(fr.activityGame)}</span>` : ''}
-              </div>
-              ${fr.unread ? '<span class="cc-unread-dot" title="Unread"></span>' : ''}
+              <span class="cc-status-dot status-${fr.status}"></span>
             </div>
-            <div class="cc-friend-actions">
-              <span class="cc-call-tag ${isJoinableCall ? 'is-join' : isConnected ? 'is-joined' : ''}">${isConnected ? '✓ Connected' : isJoinableCall ? '✕ Join Call' : '✕ Call'}</span>
-              ${
-                fr.isGroup
-                  ? `<button type="button" class="cc-ping-tag cc-mini-btn" data-cc-members-btn="${escapeAttr(fr.id)}">Members</button>`
-                  : '<span class="cc-ping-tag">□ Ping</span>'
-              }
+            <div class="cc-home-friend-copy">
+              <div class="cc-home-friend-name">${escapeHtml(fr.name)}${fr.isGroup ? ' <span class="cc-group-badge">GROUP</span>' : ''}</div>
+              <div class="cc-home-friend-sub">${escapeHtml(
+                fr.isGroup && fr.groupMembers.length > 0 && !isJoinableCall
+                  ? fr.groupMembers.slice(0, 2).join(', ')
+                  : fr.statusText
+              )}${fr.activityGame ? ` · ${escapeHtml(fr.activityGame)}` : ''}</div>
             </div>
-          </div>
+            <span class="cc-call-tag ${isJoinableCall ? 'is-join' : isConnected ? 'is-joined' : ''}">${isConnected ? 'In call' : isJoinableCall ? 'Join' : 'Call'}</span>
+            ${
+              fr.isGroup
+                ? `<span class="cc-ping-tag cc-mini-btn" data-cc-members-btn="${escapeAttr(fr.id)}">Members</span>`
+                : ''
+            }
+          </button>
         `;
             })
             .join('')
-        : `<div class="cc-empty-inline">Open Direct Messages in Discord to populate your online friends rail.</div>`;
+        : `<div class="cc-empty-inline">
+            <div style="margin-bottom:8px;">Open Discord Direct Messages once to load friends here.</div>
+            <div class="cc-sys-row-actions">
+              <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="home-friends-sync" data-cc-action="friends-sync">Refresh Friends</button>
+              <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="home-friends-desktop" data-cc-action="classic-ui">Open Desktop View</button>
+            </div>
+          </div>`;
 
     const hubMusicHtml = this.renderHubMusicMiniPlayer();
 
     return `
-      <div class="cc-hub-grid">
-        <section class="cc-col-left">
-          <div class="cc-section-title">${snap.inVoice ? 'Live Party Dock' : 'Audio & Quick Resume'}</div>
-          ${dockHtml}
-          ${hubMusicHtml}
-        </section>
-
-        <section class="cc-col-right">
-          <div class="cc-section-title">Active &amp; Pinned Voice Channels</div>
-          <div class="cc-vc-list" data-cc-scroll-key="vc-list">
-            ${voiceListHtml}
-          </div>
-        </section>
-      </div>
-
-      <section class="cc-friends-rail-section">
-        <div class="cc-section-title">Online Friends — One-Press DM Call (✕) or Quick-Ping (□)</div>
-        <div class="cc-friends-rail">
-          ${friendsRailHtml}
+      <div class="cc-home">
+        ${callDockHtml}
+        <div class="cc-home-columns">
+          <section class="cc-home-col cc-home-col-main">
+            <div class="cc-section-title">Rooms with people</div>
+            <div class="cc-vc-list" data-cc-scroll-key="vc-list">
+              ${voiceListHtml}
+            </div>
+          </section>
+          <aside class="cc-home-col cc-home-col-side">
+            <div class="cc-section-title">Friends online</div>
+            <div class="cc-home-friends">
+              ${friendsRailHtml}
+            </div>
+            ${hubMusicHtml}
+          </aside>
         </div>
-      </section>
+      </div>
     `;
   }
 
@@ -3439,6 +4490,16 @@ export class CouchCordHud {
 
     return `
       <div class="cc-games-page is-game-first">
+        <div class="cc-subpage-head">
+          <button type="button"
+                  class="cc-btn cc-btn-sm"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="games-back"
+                  data-cc-action="back-to-settings">
+            ← Back to Settings
+          </button>
+          <span class="cc-advanced-badge">Game Library</span>
+        </div>
         <header class="cc-games-bar">
           <div class="cc-games-filter-strip" role="tablist" aria-label="Game Store Filter">
             <span class="cc-games-filter-label" aria-hidden="true">Catalog:</span>
@@ -3519,7 +4580,7 @@ export class CouchCordHud {
                       data-cc-focusable="true"
                       data-cc-focus-key="games-add-custom"
                       data-cc-action="open-add-custom-game"
-                      title="Add Custom Game Executable">
+                      title="Add a Game">
                 + Add Game
               </button>
               <button type="button"
@@ -3527,8 +4588,8 @@ export class CouchCordHud {
                       data-cc-focusable="true"
                       data-cc-focus-key="games-refresh"
                       data-cc-action="refresh-games"
-                      title="Rescan Installed Manifests">
-                ${this.gameLibraryLoading ? '...' : '⟳ Scan'}
+                      title="Scan for installed games">
+                ${this.gameLibraryLoading ? '...' : '⟳ Scan Games'}
               </button>
               <button type="button"
                       class="cc-btn cc-btn-xs"
@@ -3569,7 +4630,7 @@ export class CouchCordHud {
             <div class="cc-empty-card" style="margin-top:20px;">
               <h3 class="cc-h3">No games found in this store filter</h3>
               <p class="cc-body-text">
-                Select another store filter above or press "+ Add Game" to browse folders for any executable.
+                Select another store tab above or press "+ Add Game" to browse folders for any game app.
               </p>
             </div>
           `
@@ -3611,6 +4672,7 @@ export class CouchCordHud {
                      data-cc-focusable="true"
                      data-cc-focus-key="prof-args"
                      data-cc-profile-field="args"
+                     aria-label="Custom CLI Arguments"
                      value="${escapeAttr(prof.args)}"
                      placeholder="-dx12" />
             </div>
@@ -3667,8 +4729,24 @@ export class CouchCordHud {
                      data-cc-focusable="true"
                      data-cc-focus-key="prof-prescript"
                      data-cc-profile-field="preScript"
+                     aria-label="Pre-Launch Script or Tool"
                      value="${escapeAttr(prof.preScript)}"
                      placeholder="C:\\Path\\To\\Tool.exe" />
+            </div>
+
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Post-Exit Script / Cleanup</div>
+                <div class="cc-ps-row-sub">Optional script or tool to run after the game exits</div>
+              </div>
+              <input type="text"
+                     class="cc-input"
+                     data-cc-focusable="true"
+                     data-cc-focus-key="prof-postscript"
+                     data-cc-profile-field="postScript"
+                     aria-label="Post-Exit Script or Cleanup"
+                     value="${escapeAttr(prof.postScript || '')}"
+                     placeholder="C:\\Path\\To\\Cleanup.exe" />
             </div>
           </div>
 
@@ -3731,7 +4809,7 @@ export class CouchCordHud {
           <div class="cc-custom-game-head">
             <div>
               <div class="cc-modal-title">Add Custom Game</div>
-              <div class="cc-modal-sub">Browse folders with D-Pad / ✕ or enter an executable path with the Controller Keyboard</div>
+              <div class="cc-modal-sub">Browse folders with D-Pad / ✕ or enter the game's file path with the Controller Keyboard</div>
             </div>
             <button type="button"
                     class="cc-btn cc-btn-sm"
@@ -3807,7 +4885,7 @@ export class CouchCordHud {
                   `
                     )
                     .join('')
-                : '<div class="cc-empty-inline">No subfolders or launchable executables found here. Choose another drive/folder above or type the path with OSK below.</div>'
+                : '<div class="cc-empty-inline">No subfolders or games found here. Choose another drive or folder above, or type the path with the on-screen keyboard below.</div>'
             }
           </div>
 
@@ -3820,7 +4898,7 @@ export class CouchCordHud {
               <span class="cc-chat-composer-placeholder">${
                 this.customGameExePath
                   ? escapeHtml(this.customGameExePath)
-                  : 'Game executable path (.exe / .lnk / .url)...'
+                  : 'Game file or shortcut path (e.g. C:\\Games\\MyGame.exe)...'
               }</span>
               <span class="cc-join-pill">✕ Type Path</span>
             </button>
@@ -3865,6 +4943,58 @@ export class CouchCordHud {
         </div>
       </div>
     `;
+  }
+
+  private filterLoadedMessages(messages: ChatMessage[]): ChatMessage[] {
+    const q = this.messageSearchQuery.trim().toLowerCase();
+    if (!q) return messages;
+    return messages.filter((m) =>
+      `${m.author} ${m.text} ${m.replyToAuthor || ''} ${m.replyToText || ''}`
+        .toLowerCase()
+        .includes(q)
+    );
+  }
+
+  private chatSearchEmptyText(base: string): string {
+    const q = this.messageSearchQuery.trim();
+    return q
+      ? `No messages match "${q}" in loaded messages. Try Older or a different search.`
+      : base;
+  }
+
+  private renderChatHistoryBar(scope: 'dm' | 'srv'): string {
+    const q = this.messageSearchQuery.trim();
+    return `
+      <div class="cc-chat-history-bar">
+        <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="${scope}-attach-capture" data-cc-action="open-capture-studio" data-cc-capture-return="${scope}-reply-osk">📎 Attach</button>
+        <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="${scope}-search-messages" data-cc-action="${scope}-search-messages">🔍 Search Messages</button>
+        <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="${scope}-older-messages" data-cc-action="page-messages-older">↑ Older</button>
+        <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="${scope}-latest-messages" data-cc-action="page-messages-latest">↓ Latest</button>
+        ${
+          q
+            ? `<span class="cc-badge-pill">Search: ${escapeHtml(q)}</span>
+               <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="${scope}-clear-search" data-cc-action="clear-message-search">✕ Clear</button>`
+            : ''
+        }
+      </div>
+    `;
+  }
+
+  private openMessageSearchOsk(scope: 'dm' | 'srv'): void {
+    sfx.select();
+    const restoreKey = `${scope}-search-messages`;
+    this.osk.open(null, {
+      targetLabel: scope === 'dm' ? 'Search This Conversation' : 'Search This Channel',
+      initialText: this.messageSearchQuery,
+      onFocusReset: (key) => this.onFocusRestore?.(key ?? 'osk-start'),
+      onClose: () => this.onFocusRestore?.(restoreKey),
+      onSubmitText: (text) => {
+        this.messageSearchQuery = text.trim();
+        this.lastFocusedKey = this.messageSearchQuery ? `${scope}-clear-search` : restoreKey;
+        this.render(this.lastSnapshot);
+        this.onFocusRestore?.(this.lastFocusedKey);
+      }
+    });
   }
 
   private renderChatFeed(messages: DomBridgeSnapshot['messages'], emptyText: string, tall = false): string {
@@ -3939,6 +5069,9 @@ export class CouchCordHud {
     const pendingCount = (snap.friendsDirectory || []).filter((d) =>
       d.relation.startsWith('pending')
     ).length;
+    const blockedCount = (snap.friendsDirectory || []).filter(
+      (d) => d.relation === 'blocked'
+    ).length;
     return `
       <div class="cc-friends-toolbar">
         <div class="cc-friends-toolbar-group">
@@ -3970,6 +5103,13 @@ export class CouchCordHud {
                   data-cc-friends-tab="pending">
             Pending (${pendingCount})
           </button>
+          <button type="button"
+                  class="cc-btn cc-friends-tab-btn ${this.friendsFilter === 'blocked' ? 'cc-btn-primary is-active' : ''}"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="fr-tab-blocked"
+                  data-cc-friends-tab="blocked">
+            Blocked (${blockedCount})
+          </button>
         </div>
         <div class="cc-friends-toolbar-actions">
           <button type="button"
@@ -4000,6 +5140,10 @@ export class CouchCordHud {
 
   private renderFriendsDirectory(snap: DomBridgeSnapshot, toolbarHtml: string): string {
     const dirEntries: FriendDirectoryEntry[] = (snap.friendsDirectory || []).filter((entry) => {
+      if (this.friendsFilter === 'blocked') {
+        return entry.relation === 'blocked';
+      }
+      if (entry.relation === 'blocked') return false;
       if (this.friendsFilter === 'online') {
         return entry.status !== 'offline' && !entry.relation.startsWith('pending');
       }
@@ -4014,6 +5158,8 @@ export class CouchCordHud {
         ? 'Online Friends'
         : this.friendsFilter === 'all'
         ? 'All Friends'
+        : this.friendsFilter === 'blocked'
+        ? 'Blocked Users'
         : 'Pending Friend Requests';
 
     const emptyMsg =
@@ -4021,6 +5167,8 @@ export class CouchCordHud {
         ? 'No pending incoming or outgoing friend requests.'
         : this.friendsFilter === 'online'
         ? 'No friends currently online. Press ↻ Sync to refresh from Discord.'
+        : this.friendsFilter === 'blocked'
+        ? 'No blocked users here. Block someone from their friend card, or unblock people from Desktop View.'
         : 'No friends synced yet. Press ↻ Sync to load your Discord friends list.';
 
     if (dirEntries.length === 0) {
@@ -4029,6 +5177,10 @@ export class CouchCordHud {
         <div class="cc-empty-card">
           <h2 class="cc-h2">${heading}</h2>
           <p class="cc-body-text">${emptyMsg}</p>
+          <div class="cc-server-chips">
+            <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="friends-empty-sync" data-cc-action="friends-sync">Refresh Friends</button>
+            <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="friends-empty-desktop" data-cc-action="classic-ui">Open Desktop View</button>
+          </div>
         </div>
       `;
     }
@@ -4050,13 +5202,26 @@ export class CouchCordHud {
                 ? '<span class="cc-dir-badge is-incoming">Incoming</span>'
                 : entry.relation === 'pending_out'
                 ? '<span class="cc-dir-badge is-outgoing">Outgoing</span>'
+                : entry.relation === 'blocked'
+                ? '<span class="cc-dir-badge is-blocked">Blocked</span>'
                 : '<span class="cc-dir-badge">Friend</span>';
             const subText =
               entry.username && entry.username !== entry.name
                 ? `@${entry.username}${entry.statusText ? ` • ${entry.statusText}` : ''}`
                 : entry.statusText || (entry.relation === 'pending_in' ? 'Incoming Friend Request' : entry.relation === 'pending_out' ? 'Outgoing Friend Request' : '');
             const actionsHtml =
-              entry.relation === 'pending_in'
+              entry.relation === 'blocked'
+                ? `
+                  <button type="button"
+                          class="cc-btn cc-btn-primary"
+                          data-cc-focusable="true"
+                          data-cc-focus-key="dir-unblock-${keyId}"
+                          data-cc-dir-unblock="${targetId}"
+                          data-cc-dir-name="${targetName}">
+                    Unblock
+                  </button>
+                `
+                : entry.relation === 'pending_in'
                 ? `
                   <button type="button"
                           class="cc-btn cc-btn-answer"
@@ -4266,9 +5431,12 @@ export class CouchCordHud {
                 : ''
             }
 
+            ${this.renderChatHistoryBar('dm')}
             ${this.renderChatFeed(
-              snap.messages.slice(-14),
-              'No visible messages yet — send one below with the Controller Keyboard.',
+              this.filterLoadedMessages(snap.messages.slice(-14)),
+              this.chatSearchEmptyText(
+                'No visible messages yet — send one below with the Controller Keyboard.'
+              ),
               true
             )}
 
@@ -4293,6 +5461,10 @@ export class CouchCordHud {
         <div class="cc-empty-card">
           <h2 class="cc-h2">Friends &amp; Direct Messages</h2>
           <p class="cc-body-text">No DM conversations detected yet. Switch to Desktop View once to sync your DM sidebar, or browse Online / All Friends above.</p>
+          <div class="cc-server-chips">
+            <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="dm-empty-sync" data-cc-action="friends-sync">Refresh Friends</button>
+            <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="dm-empty-desktop" data-cc-action="classic-ui">Open Desktop View</button>
+          </div>
         </div>
       `;
     }
@@ -4473,8 +5645,9 @@ export class CouchCordHud {
                             data-cc-focusable="true"
                             data-cc-focus-key="srv-vc-pin-${escapeAttr(vc.id)}"
                             data-cc-pin-vc="${escapeAttr(vc.id)}"
-                            title="${vc.pinned ? 'Unpin Room' : 'Pin Room to Top'}">
-                      ${vc.pinned ? '★' : '☆'}
+                            title="${vc.pinned ? 'Unpin room' : 'Pin room to top'}"
+                            aria-label="${vc.pinned ? 'Unpin room' : 'Pin room'}">
+                      ${vc.pinned ? '★ Unpin' : '☆ Pin'}
                     </button>
                   </div>
                 `
@@ -4510,9 +5683,10 @@ export class CouchCordHud {
           }
 
           <div class="cc-section-title">Recent Chat (#${escapeHtml(snap.activeChannelName)})</div>
+          ${this.renderChatHistoryBar('srv')}
           ${this.renderChatFeed(
-            snap.messages,
-            'No visible messages in the current text channel.',
+            this.filterLoadedMessages(snap.messages),
+            this.chatSearchEmptyText('No visible messages in the current text channel.'),
             false
           )}
           <button type="button" class="cc-chat-composer" data-cc-focusable="true" data-cc-focus-key="srv-reply-osk" data-cc-action="open-osk">
@@ -4526,6 +5700,9 @@ export class CouchCordHud {
 
   private renderMusicTab(): string {
     const sp = this.spotifySnap;
+    const spDevices = sp?.devices || [];
+    const activeDeviceName =
+      sp?.activeDeviceName || spDevices.find((d) => d.active)?.name || 'No device selected';
     const autoUnloadLabel =
       this.spotifyAutoUnloadMinutes === 0 ? 'Off' : `${this.spotifyAutoUnloadMinutes} min`;
 
@@ -4575,7 +5752,7 @@ export class CouchCordHud {
                         class="cc-spotify-ghost-btn"
                         data-cc-focusable="true"
                         data-cc-focus-key="sp-open-settings"
-                        data-cc-tab="settings"
+                        data-cc-settings-jump="audio"
                         title="Configure In-Game Song Toast and Audio Balance">
                   ${ICONS.sliders}
                   <span>Audio &amp; Overlay Settings</span>
@@ -4625,7 +5802,6 @@ export class CouchCordHud {
           <div class="cc-spotify-footer-legend">
             <span><b class="cc-bumper">L2 / R2</b> Previous / Next Track</span>
             <span><b class="cc-glyph cc-cross">✕</b> Select / Open</span>
-            <span><b class="cc-glyph cc-square">${SVG_SQUARE}</b> Volume &amp; Voice Mix</span>
             <span><b>Overlay:</b> In-game Now Playing Toast</span>
           </div>
         </div>
@@ -4892,6 +6068,33 @@ export class CouchCordHud {
                 </div>
               </div>
             </div>
+
+            <div class="cc-sp-device-box">
+              <div class="cc-sp-device-head">
+                <span class="cc-sp-vol-label">📺 Playback Device</span>
+                <span class="cc-sp-device-current">${escapeHtml(activeDeviceName)}</span>
+                <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="sp-devices-refresh" data-cc-sp-device-refresh="true">↻ Refresh</button>
+              </div>
+              <div class="cc-sp-device-list">
+                ${
+                  spDevices.length > 0
+                    ? spDevices
+                        .map(
+                          (d, idx) => `
+                    <button type="button"
+                            class="cc-btn cc-btn-sm ${d.active ? 'cc-btn-primary is-active' : ''}"
+                            data-cc-focusable="true"
+                            data-cc-focus-key="sp-device-${idx}"
+                            data-cc-sp-device="${escapeAttr(d.name)}">
+                      ${d.active ? '✓ ' : ''}${escapeHtml(d.name)}
+                    </button>
+                  `
+                        )
+                        .join('')
+                    : '<div class="cc-empty-inline">No playback devices — press Refresh, then pick a device.</div>'
+                }
+              </div>
+            </div>
           </section>
         </div>
 
@@ -5077,502 +6280,6 @@ export class CouchCordHud {
     `;
   }
 
-  private renderSystemTab(): string {
-    const sys = this.systemSnap;
-    const activeGame = this.getActiveGame();
-    const fgApp = activeGame || sys?.apps[0] || null;
-    const prefOutId = sys?.preferredAudioOutputId ?? this.preferredAudioOutputId;
-    const prefInId = sys?.preferredAudioInputId ?? this.preferredAudioInputId;
-    const audioDisplaced = this.isPreferredAudioDisplaced();
-    const prefOutName = this.getPreferredAudioOutputName();
-
-    const netLabel = sys?.ethernetConnected
-      ? 'Wired Ethernet Connected'
-      : sys?.wifiConnectedSsid
-      ? `Wi-Fi Connected (${sys.wifiConnectedSsid})`
-      : sys?.wifiEnabled
-      ? 'Wi-Fi Enabled (Disconnected)'
-      : 'Offline (Wi-Fi Off)';
-
-    const cpuPct = Math.max(0, Math.min(100, sys?.cpuPercent ?? 0));
-    const ramPct = Math.max(0, Math.min(100, sys?.ramPercent ?? 0));
-    const ramUsedGb = ((sys?.ramUsedMb ?? 0) / 1024).toFixed(1);
-    const ramTotalGb = ((sys?.ramTotalMb ?? 0) / 1024).toFixed(1);
-    const hasGpu = typeof sys?.gpuPercent === 'number';
-    const gpuPct = hasGpu ? Math.max(0, Math.min(100, sys?.gpuPercent ?? 0)) : 0;
-    const gpuName = sys?.gpuName || 'Graphics Adapter';
-    const gpuVram =
-      typeof sys?.gpuVramUsedMb === 'number' && typeof sys?.gpuVramTotalMb === 'number' && sys.gpuVramTotalMb > 0
-        ? `${(sys.gpuVramUsedMb / 1024).toFixed(1)} / ${(sys.gpuVramTotalMb / 1024).toFixed(1)} GB VRAM`
-        : sys
-        ? gpuName
-        : 'Sampling...';
-    const toneClass = (pct: number) => (pct >= 85 ? 'is-hot' : pct >= 65 ? 'is-warn' : '');
-
-    const disp = sys?.display ?? null;
-    const hdrOn = Boolean(disp?.hdrEnabled ?? disp?.hdr);
-    const hdrSupported = disp?.hdrSupported !== false;
-    const rates = disp?.availableRates ?? disp?.availableRefreshRates;
-    let nextHz = (disp?.refreshHz ?? 60) >= 120 ? 60 : 120;
-    if (rates && rates.length > 1) {
-      const sorted = [...rates].sort((a, b) => a - b);
-      const idx = sorted.indexOf(disp!.refreshHz);
-      nextHz = sorted[(idx + 1) % sorted.length];
-    } else if (disp?.maxRefreshHz && disp.maxRefreshHz > disp.refreshHz) {
-      nextHz = disp.maxRefreshHz;
-    }
-
-    const detectedLaunchers = sys?.launchers || [];
-    const controllers = this.getControllers();
-
-    return `
-      <div class="cc-system-grid">
-        <section class="cc-card cc-telemetry-card">
-          <div class="cc-dock-head">
-            <div>
-              <div class="cc-section-title">PC Performance Monitor</div>
-              <h2 class="cc-h2">${escapeHtml(gpuName)}</h2>
-            </div>
-            <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="sys-refresh" data-cc-action="sys-refresh">
-              Refresh Stats
-            </button>
-          </div>
-          <div class="cc-telemetry-grid">
-            <div class="cc-telemetry-tile" data-cc-telemetry-tile="cpu">
-              <div class="cc-telemetry-head">
-                <span class="cc-telemetry-label">CPU Usage</span>
-                <span class="cc-telemetry-val">${sys ? `${cpuPct}%` : '--'}</span>
-              </div>
-              <div class="cc-telemetry-bar"><div class="cc-telemetry-fill ${toneClass(cpuPct)}" style="width:${cpuPct}%"></div></div>
-              <div class="cc-sys-sub">System processor load</div>
-            </div>
-            <div class="cc-telemetry-tile" data-cc-telemetry-tile="ram">
-              <div class="cc-telemetry-head">
-                <span class="cc-telemetry-label">RAM Usage</span>
-                <span class="cc-telemetry-val">${sys ? `${ramPct}%` : '--'}</span>
-              </div>
-              <div class="cc-telemetry-bar"><div class="cc-telemetry-fill ${toneClass(ramPct)}" style="width:${ramPct}%"></div></div>
-              <div class="cc-sys-sub">${sys?.ramTotalMb ? `${ramUsedGb} / ${ramTotalGb} GB • CouchCord ${sys.ramMb} MB` : `CouchCord ${sys?.ramMb ?? 0} MB`}</div>
-            </div>
-            <div class="cc-telemetry-tile" data-cc-telemetry-tile="gpu">
-              <div class="cc-telemetry-head">
-                <span class="cc-telemetry-label">GPU Usage</span>
-                <span class="cc-telemetry-val">${this.formatGpuTelemetryValue(hasGpu, gpuPct, sys?.gpuTempC)}</span>
-              </div>
-              <div class="cc-telemetry-bar"><div class="cc-telemetry-fill ${toneClass(gpuPct)}" style="width:${gpuPct}%"></div></div>
-              <div class="cc-sys-sub">${escapeHtml(gpuVram)}</div>
-            </div>
-          </div>
-        </section>
-
-        <section class="cc-card">
-          <div class="cc-dock-head">
-            <div>
-              <div class="cc-section-title">Launchers &amp; Running Apps</div>
-              <h2 class="cc-h2">${fgApp ? escapeHtml(fgApp.title) : 'Desktop &amp; Games'}</h2>
-            </div>
-          </div>
-
-          <div class="cc-action-grid" style="margin-top:14px;">
-            <button type="button"
-                    class="cc-btn cc-btn-primary"
-                    data-cc-focusable="true"
-                    data-cc-focus-key="sys-return-game"
-                    data-cc-action="refocus-game"
-                    ${activeGame ? '' : 'disabled'}>
-              ${activeGame ? `🎮 Return to ${escapeHtml(activeGame.title.slice(0, 18))}` : '🎮 Return to Game'}
-            </button>
-            <button type="button" class="cc-btn ${fgApp ? 'cc-btn-danger' : ''}" data-cc-focusable="true" data-cc-focus-key="sys-close-fg" data-cc-action="sys-close-fg" ${fgApp ? `data-cc-close-hwnd="${fgApp.hwnd}" data-cc-close-title="${escapeAttr(fgApp.title)}"` : 'disabled'}>
-              ${fgApp ? `Close ${escapeHtml(fgApp.title.slice(0, 18))}` : 'No App Detected'}
-            </button>
-            <button type="button"
-                    class="cc-btn"
-                    data-cc-focusable="true"
-                    data-cc-focus-key="sys-air-mouse"
-                    data-cc-action="toggle-air-mouse">
-              🖱️ Air Mouse
-            </button>
-            <button type="button"
-                    class="cc-btn cc-btn-danger"
-                    data-cc-focusable="true"
-                    data-cc-focus-key="sys-force-kill"
-                    data-cc-action="force-kill-game">
-              ⚡ Force Kill Frozen Game
-            </button>
-          </div>
-
-          ${
-            detectedLaunchers.length > 0
-              ? `
-            <div class="cc-section-title" style="margin-top:16px;">Game Launchers</div>
-            <div class="cc-launcher-grid">
-              ${detectedLaunchers
-                .map(
-                  (launcher) => `
-                <button type="button"
-                        class="cc-btn cc-btn-sm ${launcher.running ? 'cc-btn-active-green' : ''}"
-                        data-cc-focusable="true"
-                        data-cc-focus-key="sys-launcher-${escapeAttr(launcher.id)}"
-                        data-cc-launcher-id="${escapeAttr(launcher.id)}"
-                        data-cc-launcher-name="${escapeAttr(launcher.name)}">
-                  ${launcher.running ? `↩ ${escapeHtml(launcher.name)}` : `🚀 ${escapeHtml(launcher.name)}`}
-                </button>
-              `
-                )
-                .join('')}
-            </div>
-          `
-              : `
-            <div class="cc-action-grid" style="margin-top:10px;">
-              <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="sys-playnite" data-cc-action="sys-playnite">
-                ${sys?.playniteRunning ? 'Return to Playnite' : 'Launch Playnite Fullscreen'}
-              </button>
-            </div>
-          `
-          }
-
-          <div class="cc-section-title" style="margin-top:18px;">Open Applications (${sys?.apps.length ?? 0})</div>
-          <div class="cc-sys-list" data-cc-scroll-key="sys-apps">
-            ${
-              sys && sys.apps.length > 0
-                ? sys.apps
-                    .map(
-                      (app, idx) => `
-                  <div class="cc-sys-row ${app.isGame ? 'is-active' : ''}">
-                    <div class="cc-sys-meta">
-                      <div class="cc-sys-title">${app.isGame ? '🎮 ' : ''}${escapeHtml(app.title)}</div>
-                      <div class="cc-sys-sub">${escapeHtml(app.exeName)} • PID ${app.pid}</div>
-                    </div>
-                    <div class="cc-sys-row-actions">
-                      <button type="button" class="cc-btn cc-btn-sm cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="sys-app-focus-${idx}" data-cc-focus-hwnd="${app.hwnd}">
-                        Switch
-                      </button>
-                      <button type="button" class="cc-btn cc-btn-sm cc-btn-danger" data-cc-focusable="true" data-cc-focus-key="sys-app-close-${idx}" data-cc-close-hwnd="${app.hwnd}" data-cc-close-title="${escapeAttr(app.title)}">
-                        Close
-                      </button>
-                    </div>
-                  </div>
-                `
-                    )
-                    .join('')
-                : '<div class="cc-empty-inline">Scanning open windows...</div>'
-            }
-          </div>
-        </section>
-
-        <section class="cc-card">
-          <div class="cc-section-title">Couch Shell &amp; PC Power</div>
-          <div class="cc-action-grid is-two" style="margin-bottom:12px;">
-            <button type="button"
-                    class="cc-btn cc-btn-primary"
-                    data-cc-focusable="true"
-                    data-cc-focus-key="sys-exit-desktop"
-                    data-cc-action="exit-to-desktop">
-              🖥 Exit to Windows Desktop
-            </button>
-            <button type="button"
-                    class="cc-btn ${this.couchShellMode ? 'cc-btn-active-green' : ''}"
-                    data-cc-focusable="true"
-                    data-cc-focus-key="sys-shell-toggle"
-                    data-cc-action="set-toggle-shell-mode">
-              🛋 Couch Shell Boot: ${this.couchShellMode ? 'On' : 'Off'}
-            </button>
-          </div>
-          <div class="cc-action-grid is-three" style="margin-bottom:18px;">
-            <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="sys-pwr-sleep" data-cc-power="sleep">
-              Sleep PC
-            </button>
-            <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="sys-pwr-restart" data-cc-power="restart">
-              Restart
-            </button>
-            <button type="button" class="cc-btn cc-btn-danger" data-cc-focusable="true" data-cc-focus-key="sys-pwr-shutdown" data-cc-power="shutdown">
-              Shut Down
-            </button>
-          </div>
-
-          <div class="cc-section-title">Audio Output &amp; Microphone</div>
-          ${
-            audioDisplaced
-              ? `
-            <button type="button"
-                    class="cc-btn cc-btn-primary cc-restore-tv-banner"
-                    data-cc-focusable="true"
-                    data-cc-focus-key="sys-restore-tv"
-                    data-cc-action="restore-tv-audio">
-              🔊 Restore TV Audio (${escapeHtml(prefOutName)})
-            </button>
-          `
-              : ''
-          }
-          ${this.renderSystemEndpointSlider('output', 'Master Volume', sys?.defaultOutputVolume ?? 100, Boolean(sys?.defaultOutputMuted))}
-          <div class="cc-sys-list" data-cc-scroll-key="sys-out">
-            ${
-              sys && sys.audioOutputs.length > 0
-                ? sys.audioOutputs
-                    .map((dev, idx) => {
-                      const isPinned = Boolean(prefOutId && prefOutId === dev.id);
-                      return `
-                  <div class="cc-audio-row-wrap">
-                    <button type="button"
-                            class="cc-sys-row ${dev.isDefault ? 'is-active' : ''}"
-                            data-cc-focusable="true"
-                            data-cc-focus-key="sys-out-${idx}"
-                            data-cc-audio-id="${escapeAttr(dev.id)}"
-                            data-cc-audio-name="${escapeAttr(dev.name)}">
-                      <div class="cc-sys-meta cc-text-left">
-                        <div class="cc-sys-title">🔊 ${escapeHtml(dev.name)}</div>
-                        <div class="cc-sys-sub">${isPinned ? '★ Pinned TV Audio' : 'Output Speaker / TV'}</div>
-                      </div>
-                      <span class="cc-badge-pill ${dev.isDefault ? 'is-good' : ''}">${dev.isDefault ? 'Default' : 'Set Output'}</span>
-                    </button>
-                    <button type="button"
-                            class="cc-btn cc-btn-sm cc-pin-audio-btn ${isPinned ? 'cc-btn-active-green' : ''}"
-                            data-cc-focusable="true"
-                            data-cc-focus-key="sys-out-pin-${idx}"
-                            data-cc-pin-audio="output"
-                            data-cc-pin-audio-id="${escapeAttr(dev.id)}"
-                            data-cc-pin-audio-name="${escapeAttr(dev.name)}"
-                            data-cc-pin-active="${isPinned ? 'true' : 'false'}"
-                            title="${isPinned ? 'Unpin TV Audio' : 'Pin as Preferred TV Audio'}">
-                      ${isPinned ? '★ Pinned' : '★ Pin TV'}
-                    </button>
-                  </div>
-                `;
-                    })
-                    .join('')
-                : '<div class="cc-empty-inline">No playback devices detected.</div>'
-            }
-          </div>
-
-          <div class="cc-section-title" style="margin-top:16px;">Microphone Input</div>
-          ${this.renderSystemEndpointSlider('input', 'Mic Gain', sys?.defaultInputVolume ?? 100, Boolean(sys?.defaultInputMuted))}
-          <div class="cc-sys-list" data-cc-scroll-key="sys-in">
-            ${
-              sys && sys.audioInputs.length > 0
-                ? sys.audioInputs
-                    .map((dev, idx) => {
-                      const isPinned = Boolean(prefInId && prefInId === dev.id);
-                      return `
-                  <div class="cc-audio-row-wrap">
-                    <button type="button"
-                            class="cc-sys-row ${dev.isDefault ? 'is-active' : ''}"
-                            data-cc-focusable="true"
-                            data-cc-focus-key="sys-in-${idx}"
-                            data-cc-audio-id="${escapeAttr(dev.id)}"
-                            data-cc-audio-name="${escapeAttr(dev.name)}">
-                      <div class="cc-sys-meta cc-text-left">
-                        <div class="cc-sys-title">🎙️ ${escapeHtml(dev.name)}</div>
-                        <div class="cc-sys-sub">${isPinned ? '★ Pinned Microphone' : 'Recording Microphone'}</div>
-                      </div>
-                      <span class="cc-badge-pill ${dev.isDefault ? 'is-good' : ''}">${dev.isDefault ? 'Default' : 'Set Mic'}</span>
-                    </button>
-                    <button type="button"
-                            class="cc-btn cc-btn-sm cc-pin-audio-btn ${isPinned ? 'cc-btn-active-green' : ''}"
-                            data-cc-focusable="true"
-                            data-cc-focus-key="sys-in-pin-${idx}"
-                            data-cc-pin-audio="input"
-                            data-cc-pin-audio-id="${escapeAttr(dev.id)}"
-                            data-cc-pin-audio-name="${escapeAttr(dev.name)}"
-                            data-cc-pin-active="${isPinned ? 'true' : 'false'}"
-                            title="${isPinned ? 'Unpin Microphone' : 'Pin as Preferred Microphone'}">
-                      ${isPinned ? '★ Pinned' : '★ Pin Mic'}
-                    </button>
-                  </div>
-                `;
-                    })
-                    .join('')
-                : '<div class="cc-empty-inline">No microphones detected.</div>'
-            }
-          </div>
-        </section>
-
-        <section class="cc-card">
-          <div class="cc-section-title">Per-App Audio Mixer &amp; Game/Chat Balance</div>
-          ${this.renderGameChatBalanceSlider('sys-game-chat-mix', false)}
-          ${this.renderAppAudioMixer(sys?.appAudioSessions)}
-        </section>
-
-        <section class="cc-card">
-          <div class="cc-dock-head">
-            <div>
-              <div class="cc-section-title">Bluetooth &amp; Controllers</div>
-              <div class="cc-badge-pill ${sys?.bluetoothEnabled ? 'is-good' : 'is-warn'}">
-                ${sys?.bluetoothEnabled ? 'Bluetooth Radio On' : 'Bluetooth Radio Off'}
-              </div>
-            </div>
-            <div class="cc-sys-row-actions">
-              <button type="button" class="cc-btn cc-btn-sm ${sys?.bluetoothEnabled ? 'cc-btn-active-green' : ''}" data-cc-focusable="true" data-cc-focus-key="sys-bt-radio" data-cc-action="sys-bt-radio" data-cc-bt-next="${sys?.bluetoothEnabled ? 'false' : 'true'}">
-                ${sys?.bluetoothEnabled ? 'Turn Off' : 'Turn On'}
-              </button>
-              <button type="button" class="cc-btn cc-btn-sm cc-btn-danger" data-cc-focusable="true" data-cc-focus-key="sys-bt-disc-pad" data-cc-action="sys-bt-disc-pad">
-                Disconnect Pad
-              </button>
-            </div>
-          </div>
-
-          ${
-            controllers.length > 0
-              ? `
-            <div class="cc-ctrl-battery-strip">
-              ${controllers
-                .map((ctrl) => {
-                  const hasPct = typeof ctrl.percent === 'number';
-                  const isLow = hasPct && (ctrl.percent as number) <= 15 && !ctrl.charging;
-                  const pctText = hasPct
-                    ? `${Math.round(ctrl.percent as number)}%`
-                    : escapeHtml(ctrl.levelLabel || (ctrl.wired ? 'Wired' : 'Connected'));
-                  return `
-                <span class="cc-badge-pill ${isLow ? 'is-warn' : 'is-good'}">
-                  🎮 ${escapeHtml(ctrl.name || 'Controller')} • ${ctrl.charging ? '⚡' : '🔋'} ${pctText}${ctrl.charging ? ' (Charging)' : ''}
-                </span>
-              `;
-                })
-                .join('')}
-            </div>
-          `
-              : ''
-          }
-
-          <div class="cc-sys-list" style="margin-top:14px;" data-cc-scroll-key="sys-bt">
-            ${
-              sys && sys.bluetoothDevices.length > 0
-                ? sys.bluetoothDevices
-                    .map(
-                      (bt, idx) => `
-                  <div class="cc-sys-row ${bt.connected ? 'is-active' : ''}">
-                    <div class="cc-sys-meta">
-                      <div class="cc-sys-title">${escapeHtml(bt.name)}</div>
-                      <div class="cc-sys-sub">${escapeHtml(bt.category)} • ${bt.connected ? 'Connected' : 'Paired'}</div>
-                    </div>
-                    <button type="button"
-                            class="cc-btn cc-btn-sm ${bt.connected ? 'cc-btn-danger' : 'cc-btn-primary'}"
-                            data-cc-focusable="true"
-                            data-cc-focus-key="sys-bt-dev-${idx}"
-                            data-cc-bt-id="${escapeAttr(bt.id)}"
-                            data-cc-bt-connect="${bt.connected ? 'false' : 'true'}"
-                            data-cc-bt-name="${escapeAttr(bt.name)}">
-                      ${bt.connected ? 'Disconnect' : 'Connect'}
-                    </button>
-                  </div>
-                `
-                    )
-                    .join('')
-                : '<div class="cc-empty-inline">No paired Bluetooth devices found.</div>'
-            }
-          </div>
-        </section>
-
-        <section class="cc-card cc-display-card">
-          <div class="cc-dock-head">
-            <div>
-              <div class="cc-section-title">TV &amp; Display</div>
-              <h2 class="cc-h2">${disp ? `${disp.width}×${disp.height} @ ${disp.refreshHz} Hz` : 'Primary Display'}</h2>
-            </div>
-            ${
-              disp
-                ? `
-              <span class="cc-badge-pill ${hdrOn ? 'is-good' : ''}">
-                HDR ${hdrOn ? 'On' : 'Off'}
-              </span>
-            `
-                : ''
-            }
-          </div>
-          ${
-            disp
-              ? `
-            <div class="cc-display-summary">
-              <span class="cc-badge-pill">${disp.width}×${disp.height} @ ${disp.refreshHz} Hz</span>
-              <span class="cc-badge-pill">Scale ${disp.scalePercent}%</span>
-              <span class="cc-badge-pill ${hdrOn ? 'is-good' : ''}">HDR ${hdrOn ? 'Enabled' : 'Disabled'}</span>
-            </div>
-            <div class="cc-action-grid" style="margin-top:14px;">
-              <button type="button"
-                      class="cc-btn ${hdrOn ? 'cc-btn-active-green' : ''}"
-                      data-cc-focusable="true"
-                      data-cc-focus-key="sys-disp-hdr"
-                      data-cc-action="sys-disp-hdr"
-                      data-cc-hdr-next="${hdrOn ? 'false' : 'true'}"
-                      ${hdrSupported ? '' : 'disabled'}>
-                ${hdrSupported ? `HDR: ${hdrOn ? 'On' : 'Off'}` : 'HDR: Not Supported'}
-              </button>
-              <button type="button"
-                      class="cc-btn"
-                      data-cc-focusable="true"
-                      data-cc-focus-key="sys-disp-hz"
-                      data-cc-disp-mode="${disp.width}:${disp.height}:${nextHz}">
-                Switch to ${nextHz} Hz
-              </button>
-            </div>
-            <div class="cc-section-title" style="margin-top:14px;">Safe Resolution Presets</div>
-            <div class="cc-display-presets">
-              ${(
-                [
-                  ['1080p', 1920, 1080],
-                  ['1440p', 2560, 1440],
-                  ['4K', 3840, 2160]
-                ] as const
-              )
-                .map(([label, w, h]) => {
-                  const isCurrent = disp.width === w && disp.height === h;
-                  return `
-                <button type="button"
-                        class="cc-btn cc-btn-sm ${isCurrent ? 'cc-btn-active-green' : ''}"
-                        data-cc-focusable="true"
-                        data-cc-focus-key="sys-disp-${label}"
-                        data-cc-disp-mode="${w}:${h}:${disp.refreshHz || 60}">
-                  ${label}
-                </button>
-              `;
-                })
-                .join('')}
-            </div>
-          `
-              : '<div class="cc-empty-inline">Reading active TV / monitor display mode...</div>'
-          }
-        </section>
-
-        <section class="cc-card">
-          <div class="cc-dock-head">
-            <div>
-              <div class="cc-section-title">Internet &amp; Wi-Fi</div>
-              <div class="cc-badge-pill ${sys?.ethernetConnected || sys?.wifiConnectedSsid ? 'is-good' : 'is-warn'}">
-                ${escapeHtml(netLabel)}
-              </div>
-            </div>
-            <button type="button" class="cc-btn cc-btn-sm ${sys?.wifiEnabled ? 'cc-btn-active-green' : ''}" data-cc-focusable="true" data-cc-focus-key="sys-wifi-toggle" data-cc-action="sys-wifi-toggle" data-cc-wifi-next="${sys?.wifiEnabled ? 'false' : 'true'}">
-              ${sys?.wifiEnabled ? 'Wi-Fi On' : 'Wi-Fi Off'}
-            </button>
-          </div>
-
-          <div class="cc-sys-list" style="margin-top:14px; max-height:220px;" data-cc-scroll-key="sys-wifi">
-            ${
-              sys && sys.wifiNetworks.length > 0
-                ? sys.wifiNetworks
-                    .map(
-                      (net, idx) => `
-                  <button type="button"
-                          class="cc-sys-row ${net.connected ? 'is-active' : ''}"
-                          data-cc-focusable="true"
-                          data-cc-focus-key="sys-wifi-${idx}"
-                          data-cc-wifi-ssid="${escapeAttr(net.ssid)}">
-                    <div class="cc-sys-meta cc-text-left">
-                      <div class="cc-sys-title">${escapeHtml(net.ssid)}</div>
-                      <div class="cc-sys-sub">Signal: ${escapeHtml(net.signal)}</div>
-                    </div>
-                    <span class="cc-badge-pill ${net.connected ? 'is-good' : ''}">${net.connected ? 'Connected' : 'Connect'}</span>
-                  </button>
-                `
-                    )
-                    .join('')
-                : '<div class="cc-empty-inline">No visible Wi-Fi networks.</div>'
-            }
-          </div>
-        </section>
-      </div>
-    `;
-  }
-
   private renderConsoleToggle(opts: {
     isOn: boolean;
     focusKey: string;
@@ -5591,6 +6298,516 @@ export class CouchCordHud {
         <span class="cc-toggle-state">${opts.isOn ? 'ON' : 'OFF'}</span>
         <span class="cc-toggle-track"><span class="cc-toggle-thumb"></span></span>
       </button>
+    `;
+  }
+
+  private renderSimpleStudioView(): string {
+    const pad =
+      this.getSelectedStudioPad() ||
+      this.nativePad ||
+      this.nativePads.find((p) => p.connected) ||
+      null;
+    const connected = Boolean(pad?.connected || this.gamepadStatus.connected);
+    const padName = pad?.name || this.gamepadStatus.name || 'Controller';
+    const profile = this.getActiveStudioProfile();
+    const drv = this.driverStatus;
+    const battery =
+      pad && pad.batteryPercent !== null && pad.batteryPercent !== undefined
+        ? `${Math.round(pad.batteryPercent)}%${pad.charging ? ' charging' : ''}`
+        : 'Battery not reported';
+    const outputLabel = profile?.outputMode === 'passthrough' ? 'PC Passthrough' : 'Virtual Controller';
+    const needsDriver = Boolean(
+      profile &&
+        profile.outputMode !== 'passthrough' &&
+        (!drv?.vigemInstalled || (profile.hidePhysicalPad && !drv?.hidhideInstalled))
+    );
+    return `
+      <div class="cc-studio-simple">
+        <div class="cc-simple-status-card ${connected ? 'is-good' : ''}">
+          <div class="cc-simple-status-icon">🎮</div>
+          <div class="cc-simple-status-copy">
+            <strong>${connected ? escapeHtml(padName) : 'No controller detected'}</strong>
+            <span>${connected ? `${escapeHtml(battery)} · ${escapeHtml(outputLabel)}` : 'Connect a controller over USB or Bluetooth, then press Retry.'}</span>
+          </div>
+          <span class="cc-badge-pill ${connected ? 'is-good' : ''}">${connected ? 'Connected' : 'Offline'}</span>
+        </div>
+
+        <div class="cc-section-title" style="margin-top:16px;">Quick tuning presets</div>
+        <div class="cc-studio-simple-presets">
+          ${([
+            ['balanced', 'Balanced', 'Default sticks and smooth triggers'],
+            ['fps', 'FPS', 'Tight sticks, hair triggers, gyro aim'],
+            ['racing', 'Racing', 'Wide steering and trigger travel'],
+            ['fighting', 'Fighting', 'Snappy inputs for combos'],
+            ['couch', 'Couch & Media', 'Relaxed sticks for browsing and menus']
+          ] as const)
+            .map(
+              ([id, label, desc]) => `
+            <button type="button" class="cc-studio-preset-chip"
+                    data-cc-focusable="true" data-cc-focus-key="studio-simple-preset-${id}"
+                    data-cc-studio-preset="${id}" ${profile ? '' : 'disabled'}>
+              <strong>${label}</strong>
+              <span>${desc}</span>
+            </button>`
+            )
+            .join('')}
+        </div>
+
+        <div class="cc-section-title" style="margin-top:16px;">Quick fixes</div>
+        <div class="cc-studio-simple-actions">
+          <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="studio-simple-gyro"
+                  data-cc-action="oobe-gyro-calibrate" ${this.gyroCalibrating ? 'disabled' : ''}>
+            ${this.gyroCalibrating ? 'Calibrating Gyro…' : 'Calibrate Gyro'}
+          </button>
+          <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="studio-simple-rumble"
+                  data-cc-action="studio-test-rumble">
+            ${this.rumbleTestActive ? 'Stop Vibration Test' : 'Test Vibration'}
+          </button>
+          ${
+            needsDriver
+              ? `<button type="button" class="cc-btn cc-btn-sm cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="studio-simple-drivers"
+                         data-cc-action="studio-install-drivers" ${this.driverInstallBusy ? 'disabled' : ''}>
+                   ${this.driverInstallBusy ? 'Installing Drivers…' : 'Set Up Virtual Controller'}
+                 </button>`
+              : ''
+          }
+        </div>
+        ${this.gyroStatusMsg ? `<div class="cc-empty-inline">${escapeHtml(this.gyroStatusMsg)}</div>` : ''}
+
+        <div class="cc-studio-simple-advanced">
+          <button type="button" class="cc-btn cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="studio-open-advanced"
+                  data-cc-action="studio-open-advanced">
+            Advanced Studio
+          </button>
+          <span class="cc-muted-text">Remap buttons, sticks, macros, touchpad, lights, per-game profiles and drivers.</span>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderStudioTab(): string {
+    const store = this.controllerStore;
+    const selectedPad = this.getSelectedStudioPad();
+    const selectedProfileId = this.getProfileIdForPad(selectedPad, store);
+    const studioStore =
+      store && selectedProfileId && store.profiles.some((p) => p.id === selectedProfileId)
+        ? { ...store, activeProfileId: selectedProfileId }
+        : store;
+    const controllerHtml = renderControllerStudioTab({
+      store: studioStore,
+      driverStatus: this.driverStatus,
+      driverInstallBusy: this.driverInstallBusy,
+      subTab: this.studioSubTab,
+      stickSide: this.studioStickSide,
+      captureSource: this.studioCaptureSource,
+      macroEditId: this.studioMacroEditId,
+      studioSaving: this.studioSaving,
+      nativePad: selectedPad,
+      nativePads: this.nativePads,
+      selectedPadKey: selectedPad ? this.padKeyOf(selectedPad) : this.studioSelectedPadKey,
+      gameLibrary: this.gameLibrary,
+      runningApps: this.systemSnap?.apps || [],
+      rumbleTestActive: this.rumbleTestActive
+    });
+
+    return `
+      <div class="cc-studio-hub">
+        <div class="cc-subpage-head">
+          <button type="button"
+                  class="cc-btn cc-btn-sm"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="studio-back"
+                  data-cc-action="back-to-settings">
+            ← Back to Settings
+          </button>
+          <span class="cc-advanced-badge">${this.studioAdvancedOpen ? 'Advanced Studio' : 'Controller Studio'}</span>
+        </div>
+        <div class="cc-studio-hub-head">
+          <div>
+            <div class="cc-eyebrow">STUDIO</div>
+            <h2 class="cc-h2">${this.studioAdvancedOpen ? 'Advanced Studio' : 'My Controller'}</h2>
+            <p class="cc-muted-text">${this.studioAdvancedOpen ? 'Fine-tune mappings, sticks, macros, touchpad, lights, profiles and drivers. Use Simple View to return to the essentials.' : 'Check your controller, pick a tuning preset or run a quick fix. Remapping, macros and drivers live behind Advanced Studio.'}</p>
+          </div>
+        </div>
+        <div class="cc-studio-hub-actions" role="group" aria-label="Studio Shortcuts">
+          <button type="button"
+                  class="cc-studio-hub-action"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="studio-hub-capture"
+                  data-cc-action="open-capture-studio"
+                  title="Open Clips &amp; Screenshots (PS + Share)">
+            <span class="cc-studio-hub-action-icon">🎞️</span>
+            <span class="cc-studio-hub-action-copy">
+              <strong>Clips &amp; Screenshots</strong>
+              <span>Replay buffer, capture gallery &amp; trimming</span>
+            </span>
+            <span class="cc-studio-hub-shortcut">PS + Share</span>
+          </button>
+          <button type="button"
+                  class="cc-studio-hub-action"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="studio-hub-games"
+                  data-cc-action="open-game-library"
+                  title="Open Game Library">
+            <span class="cc-studio-hub-action-icon">🎮</span>
+            <span class="cc-studio-hub-action-copy">
+              <strong>Game Library</strong>
+              <span>Launch games, covers &amp; per-game setup</span>
+            </span>
+            <span class="cc-studio-hub-shortcut">Extras</span>
+          </button>
+          <button type="button"
+                  class="cc-studio-hub-action"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="studio-hub-radial"
+                  data-cc-action="radial-open"
+                  title="Open Radial Action Wheel (PS + Cross)">
+            <span class="cc-studio-hub-action-icon">🎡</span>
+            <span class="cc-studio-hub-action-copy">
+              <strong>Radial Wheel</strong>
+              <span>Shortcuts around the right stick</span>
+            </span>
+            <span class="cc-studio-hub-shortcut">PS + Cross</span>
+          </button>
+          <button type="button"
+                  class="cc-studio-hub-action"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="studio-hub-drawer"
+                  data-cc-action="drawer-toggle"
+                  title="Open Quick Actions">
+            <span class="cc-studio-hub-action-icon">⚡</span>
+            <span class="cc-studio-hub-action-copy">
+              <strong>Quick Actions</strong>
+              <span>Save a clip, make a screenshot, mute or deafen</span>
+            </span>
+            <span class="cc-studio-hub-shortcut">PS + Options</span>
+          </button>
+        </div>
+        <div class="cc-studio-hub-controller">
+          ${
+            this.studioAdvancedOpen
+              ? `<div class="cc-studio-mode-bar">
+                   <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true"
+                           data-cc-focus-key="studio-simple-back" data-cc-action="studio-simple-back">
+                     ← Simple View
+                   </button>
+                   <span class="cc-advanced-badge">Advanced Studio</span>
+                 </div>
+                 ${controllerHtml}`
+              : this.renderSimpleStudioView()
+          }
+        </div>
+      </div>
+    `;
+  }
+
+  private renderControlCenterHtml(
+    sys: HudSystemSnapshot | null,
+    updateStatusText: string,
+    updateActionLabel: string,
+    updateActionDisabled: boolean
+  ): string {
+    const disp = sys?.display ?? null;
+    const hdrOn = Boolean(disp?.hdrEnabled ?? disp?.hdr);
+    const hdrSupported = disp?.hdrSupported !== false;
+    const rates = disp?.availableRates ?? disp?.availableRefreshRates;
+    let nextHz = (disp?.refreshHz ?? 60) >= 120 ? 60 : 120;
+    if (rates && rates.length > 1) {
+      const sorted = [...rates].sort((a, b) => a - b);
+      const idx = sorted.indexOf(disp!.refreshHz);
+      nextHz = sorted[(idx + 1) % sorted.length];
+    } else if (disp?.maxRefreshHz && disp.maxRefreshHz > disp.refreshHz) {
+      nextHz = disp.maxRefreshHz;
+    }
+    const netLabel = sys?.ethernetConnected
+      ? 'Ethernet connected'
+      : sys?.wifiConnectedSsid
+      ? `Wi-Fi: ${sys.wifiConnectedSsid}`
+      : sys?.wifiEnabled
+      ? 'Wi-Fi on'
+      : 'Offline';
+    const apps = (sys?.apps || []).slice(0, 4);
+    const notifs = this.notificationHistory.slice(0, 3);
+    return `
+      <div class="cc-control-center">
+        <section class="cc-card cc-control-card">
+          <div class="cc-section-title">Quick Controls</div>
+          <div class="cc-ps-list">
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Wi-Fi</div>
+                <div class="cc-ps-row-sub">${escapeHtml(netLabel)}</div>
+              </div>
+              <button type="button" class="cc-btn cc-btn-sm ${sys?.wifiEnabled ? 'cc-btn-active-green' : ''}"
+                      data-cc-focusable="true" data-cc-focus-key="cc-wifi-toggle"
+                      data-cc-action="sys-wifi-toggle" data-cc-wifi-next="${sys?.wifiEnabled ? 'false' : 'true'}">
+                ${sys?.wifiEnabled ? 'Wi-Fi On' : 'Wi-Fi Off'}
+              </button>
+            </div>
+            ${
+              sys && sys.wifiNetworks.length > 0
+                ? `<div class="cc-sys-list" data-cc-scroll-key="cc-wifi">
+                    ${sys.wifiNetworks
+                      .map(
+                        (net, idx) => `
+                      <button type="button" class="cc-sys-row ${net.connected ? 'is-active' : ''}"
+                              data-cc-focusable="true" data-cc-focus-key="cc-wifi-${idx}"
+                              data-cc-wifi-ssid="${escapeAttr(net.ssid)}">
+                        <div class="cc-sys-meta cc-text-left">
+                          <div class="cc-sys-title">📶 ${escapeHtml(net.ssid)}</div>
+                          <div class="cc-sys-sub">Signal: ${escapeHtml(net.signal)}</div>
+                        </div>
+                        <span class="cc-badge-pill ${net.connected ? 'is-good' : ''}">${net.connected ? 'Connected' : 'Connect'}</span>
+                      </button>`
+                      )
+                      .join('')}
+                  </div>`
+                : '<div class="cc-empty-inline">No nearby Wi-Fi networks found.</div>'
+            }
+
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Bluetooth</div>
+                <div class="cc-ps-row-sub">Reconnect controllers and audio gear without leaving the couch.</div>
+              </div>
+              <div class="cc-sys-row-actions">
+                <button type="button" class="cc-btn cc-btn-sm ${sys?.bluetoothEnabled ? 'cc-btn-active-green' : ''}"
+                        data-cc-focusable="true" data-cc-focus-key="cc-bt-toggle"
+                        data-cc-action="sys-bt-radio" data-cc-bt-next="${sys?.bluetoothEnabled ? 'false' : 'true'}">
+                  ${sys?.bluetoothEnabled ? 'Bluetooth On' : 'Bluetooth Off'}
+                </button>
+                <button type="button" class="cc-btn cc-btn-sm cc-btn-danger"
+                        data-cc-focusable="true" data-cc-focus-key="cc-bt-disc-pad"
+                        data-cc-action="sys-bt-disc-pad">
+                  Disconnect Controller
+                </button>
+              </div>
+            </div>
+            ${
+              sys && sys.bluetoothDevices.length > 0
+                ? `<div class="cc-sys-list" data-cc-scroll-key="cc-bt">
+                    ${sys.bluetoothDevices
+                      .map(
+                        (dev, idx) => `
+                      <div class="cc-sys-row ${dev.connected ? 'is-active' : ''}">
+                        <div class="cc-sys-meta">
+                          <div class="cc-sys-title">🎧 ${escapeHtml(dev.name)}</div>
+                          <div class="cc-sys-sub">${dev.connected ? 'Connected' : 'Paired'} • ${escapeHtml(dev.category)}</div>
+                        </div>
+                        <div class="cc-sys-row-actions">
+                          <button type="button" class="cc-btn cc-btn-sm ${dev.connected ? 'cc-btn-danger' : 'cc-btn-primary'}"
+                                  data-cc-focusable="true" data-cc-focus-key="cc-bt-dev-${idx}"
+                                  data-cc-bt-id="${escapeAttr(dev.id)}" data-cc-bt-name="${escapeAttr(dev.name)}"
+                                  data-cc-bt-connect="${dev.connected ? 'false' : 'true'}">
+                            ${dev.connected ? 'Disconnect' : 'Connect'}
+                          </button>
+                        </div>
+                      </div>`
+                      )
+                      .join('')}
+                  </div>`
+                : '<div class="cc-empty-inline">No paired Bluetooth devices found.</div>'
+            }
+
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">TV &amp; Display</div>
+                <div class="cc-ps-row-sub">${disp ? `${disp.width}×${disp.height} @ ${disp.refreshHz} Hz · ${hdrOn ? 'HDR On' : 'HDR Off'}` : 'Reading active display…'}</div>
+              </div>
+            </div>
+            ${
+              disp
+                ? `<div class="cc-action-grid">
+                    <button type="button" class="cc-btn ${hdrOn ? 'cc-btn-active-green' : ''}"
+                            data-cc-focusable="true" data-cc-focus-key="cc-disp-hdr"
+                            data-cc-action="sys-disp-hdr" data-cc-hdr-next="${hdrOn ? 'false' : 'true'}"
+                            ${hdrSupported ? '' : 'disabled'}>
+                      ${hdrSupported ? `HDR: ${hdrOn ? 'On' : 'Off'}` : 'HDR: Not Supported'}
+                    </button>
+                    <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="cc-disp-hz"
+                            data-cc-disp-mode="${disp.width}:${disp.height}:${nextHz}">
+                      Switch to ${nextHz} Hz
+                    </button>
+                  </div>
+                  <div class="cc-display-presets">
+                    ${([['1080p', 1920, 1080], ['1440p', 2560, 1440], ['4K', 3840, 2160]] as const)
+                      .map(([label, w, h]) => {
+                        const isCurrent = disp.width === w && disp.height === h;
+                        return `<button type="button" class="cc-btn cc-btn-sm ${isCurrent ? 'cc-btn-active-green' : ''}"
+                                        data-cc-focusable="true" data-cc-focus-key="cc-disp-${label}"
+                                        data-cc-disp-mode="${w}:${h}:${disp.refreshHz || 60}">
+                                  ${label}
+                                </button>`;
+                      })
+                      .join('')}
+                  </div>`
+                : '<div class="cc-empty-inline">Display information is still loading.</div>'
+            }
+          </div>
+        </section>
+
+        <section class="cc-card cc-control-card">
+          <div class="cc-section-title">Sound &amp; Games</div>
+          ${this.renderGameChatBalanceSlider('cc-game-chat-mix', false)}
+          ${this.renderAppAudioMixer(sys?.appAudioSessions)}
+        </section>
+
+        <section class="cc-card cc-control-card">
+          <div class="cc-section-title">Capture &amp; Media</div>
+          <div class="cc-action-grid">
+            <button type="button" class="cc-btn cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="cc-open-capture"
+                    data-cc-action="open-capture-studio">Open Clips &amp; Screenshots</button>
+            <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="cc-screenshot"
+                    data-cc-action="cap-screenshot">Take Screenshot</button>
+            <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="cc-open-games"
+                    data-cc-action="open-game-library">Open Game Library</button>
+          </div>
+          <div class="cc-display-presets">
+            ${MEDIA_HUB_TILES.map(
+              (tile) =>
+                `<button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="cc-media-${escapeAttr(tile.id)}"
+                         data-cc-action="drawer-launch-media" data-cc-media-url="${escapeAttr(tile.url)}" data-cc-media-label="${escapeAttr(tile.label)}">${escapeHtml(tile.label)}</button>`
+            ).join('')}
+          </div>
+          <div class="cc-section-title" style="margin-top:12px;">Quick Resume</div>
+          ${
+            apps.length > 0
+              ? `<div class="cc-sys-list" data-cc-scroll-key="cc-apps">
+                  ${apps
+                    .map((app) => {
+                      const isSuspended = this.suspendedPids.includes(app.pid);
+                      const isBusy = this.drawerBusyPid === app.pid;
+                      return `<div class="cc-sys-row ${isSuspended ? 'is-suspended' : ''}">
+                        <div class="cc-sys-meta">
+                          <div class="cc-sys-title">${escapeHtml(app.title || app.exeName)}</div>
+                          <div class="cc-sys-sub">${escapeHtml(app.exeName)}${isSuspended ? ' • Frozen' : ''}</div>
+                        </div>
+                        <button type="button" class="cc-btn cc-btn-sm ${isSuspended ? 'cc-btn-primary' : ''}"
+                                data-cc-focusable="true" data-cc-focus-key="cc-app-${app.pid}"
+                                data-cc-action="${isSuspended ? 'drawer-resume-pid' : 'drawer-freeze-pid'}"
+                                data-cc-pid="${app.pid}" ${isBusy ? 'disabled' : ''}>
+                          ${isBusy ? '…' : isSuspended ? 'Resume' : 'Freeze'}
+                        </button>
+                      </div>`;
+                    })
+                    .join('')}
+                </div>`
+              : '<div class="cc-empty-inline">No running games or apps to pause.</div>'
+          }
+          <div class="cc-section-title" style="margin-top:12px;">Notifications</div>
+          ${
+            notifs.length > 0
+              ? `<div class="cc-drawer-notif-list">
+                  ${notifs
+                    .map((n) => `<div class="cc-drawer-notif is-${escapeAttr(n.tone)}">
+                      <div class="cc-drawer-notif-title">${escapeHtml(n.title)}</div>
+                      ${n.subtitle ? `<div class="cc-drawer-notif-sub">${escapeHtml(n.subtitle)}</div>` : ''}
+                    </div>`)
+                    .join('')}
+                </div>
+                <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="cc-clear-notifs"
+                        data-cc-action="drawer-clear-notifs">Clear Notifications</button>`
+              : '<div class="cc-empty-inline">No recent notifications.</div>'
+          }
+        </section>
+
+        <section class="cc-card cc-control-card">
+          <div class="cc-section-title">Memory &amp; Recovery</div>
+          <div class="cc-ps-list">
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Memory</div>
+                <div class="cc-ps-row-sub">${sys ? `${sys.ramMb} MB in use by CouchCord` : 'Measuring memory…'}</div>
+              </div>
+              <div class="cc-sys-row-actions">
+                <button type="button" class="cc-btn cc-btn-sm cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="cc-trim-now"
+                        data-cc-action="set-trim-ram">Free Memory Now</button>
+              </div>
+            </div>
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Automatic Memory Saver</div>
+                <div class="cc-ps-row-sub">Trim CouchCord when hidden or idle.</div>
+              </div>
+              ${this.renderConsoleToggle({ isOn: this.ramSaver, focusKey: 'cc-ram-saver', action: 'set-toggle-ramsaver' })}
+            </div>
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Idle Sleep</div>
+                <div class="cc-ps-row-sub">Pause background work after hiding while not in a call.</div>
+              </div>
+              <button type="button" class="cc-btn cc-btn-sm cc-console-cycle-btn ${this.ecoSuspendMinutes > 0 ? 'is-active' : ''}"
+                      data-cc-focusable="true" data-cc-focus-key="cc-eco-suspend" data-cc-action="set-cycle-ecosuspend">
+                ${this.ecoSuspendMinutes === 0 ? 'Off' : `${this.ecoSuspendMinutes} min`}
+              </button>
+            </div>
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">CouchCord Updates</div>
+                <div class="cc-ps-row-sub">${escapeHtml(updateStatusText)}</div>
+              </div>
+              <button type="button" class="cc-btn cc-btn-sm cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="cc-check-updates"
+                      data-cc-action="check-for-updates" ${updateActionDisabled ? 'disabled' : ''}>
+                ${escapeHtml(updateActionLabel)}
+              </button>
+            </div>
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Encrypted Backup</div>
+                <div class="cc-ps-row-sub">Save or restore settings and profiles. Select the password field and press Cross to type.</div>
+              </div>
+              <div class="cc-sys-row-actions">
+                <input type="password" class="cc-input" style="width:130px;padding:6px 10px;" placeholder="Passphrase"
+                       aria-label="Backup passphrase" data-cc-focusable="true" data-cc-focus-key="cc-backup-passphrase"
+                       value="${escapeAttr(this.backupPassphrase)}" data-cc-backup-passphrase="true" />
+                <button type="button" class="cc-btn cc-btn-sm cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="cc-export-backup"
+                        data-cc-action="export-backup">Export</button>
+                <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="cc-import-backup"
+                        data-cc-action="import-backup">Import</button>
+              </div>
+            </div>
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Bridge Health &amp; Bug Report</div>
+                <div class="cc-ps-row-sub">${escapeHtml(this.diagStatus || this.bridge.getBridgeHealth().detail || 'Connection healthy')}</div>
+              </div>
+              <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="cc-export-bug"
+                      data-cc-action="export-bug-report">Export Bug Report</button>
+            </div>
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Legacy Controller Sync</div>
+                <div class="cc-ps-row-sub">Regenerate the DS4Windows compatibility profile.</div>
+              </div>
+              <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="cc-resync-ds4"
+                      data-cc-action="set-resync-ds4">Re-sync</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="cc-card cc-control-card cc-control-danger-card">
+          <div class="cc-section-title">Power</div>
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">PC Power</div>
+              <div class="cc-ps-row-sub">Sleep, restart, or shut down — each asks for confirmation.</div>
+            </div>
+            <div class="cc-sys-row-actions">
+              <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="cc-pwr-sleep" data-cc-power="sleep">Sleep</button>
+              <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="cc-pwr-restart" data-cc-power="restart">Restart</button>
+              <button type="button" class="cc-btn cc-btn-sm cc-btn-danger" data-cc-focusable="true" data-cc-focus-key="cc-pwr-shutdown" data-cc-power="shutdown">Shut Down</button>
+            </div>
+          </div>
+          <div class="cc-ps-row is-danger">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Uninstall CouchCord</div>
+              <div class="cc-ps-row-sub">Remove the app, profiles, cache, startup tasks and optional controller drivers.</div>
+            </div>
+            <button type="button" class="cc-btn cc-btn-sm cc-btn-danger" data-cc-focusable="true" data-cc-focus-key="cc-uninstall"
+                    data-cc-action="open-uninstall-modal">Uninstall…</button>
+          </div>
+        </section>
+      </div>
     `;
   }
 
@@ -5680,42 +6897,52 @@ export class CouchCordHud {
       meta: string;
       title: string;
       subtitle: string;
+      hidden?: boolean;
     }> = [
-      {
-        id: 'system',
-        icon: ICONS.shield,
-        label: 'System & Updates',
-        meta: this.availableUpdate ? `v${this.availableUpdate.version} ready` : 'v0.3.2 · Uninstall',
-        title: 'System, Updates & Clean Uninstall',
-        subtitle:
-          'Manage CouchCord software updates, DS4Windows profile synchronization, or completely uninstall CouchCord.'
-      },
-      {
-        id: 'controller',
-        icon: ICONS.gamepad,
-        label: 'Controller & Input',
-        meta: `${studioModeShort} · ${ctrlBatText}`,
-        title: 'Controller & Input',
-        subtitle:
-          'Virtual Xbox 360 / DS4 emulation, HidHide device hiding, stick curves, remapping, macros, and per-game auto-profiles.'
-      },
       {
         id: 'display',
         icon: ICONS.monitor,
-        label: 'Display & Shell',
-        meta: `${this.uiScalePct}% Scale · ${this.couchShellMode ? 'Shell On' : 'Windowed'}`,
-        title: 'Display & Shell',
-        subtitle:
-          'Windows startup shell behavior, TV overscan safe-zone, 10-foot scaling, and overlay translucency.'
+        label: 'Display & TV',
+        meta: `${this.uiScalePct}% text · ${this.couchShellMode ? 'Console mode' : 'Windowed'}`,
+        title: 'Display & TV',
+        subtitle: 'Make text, transparency and startup fit your screen and living room.'
       },
       {
         id: 'audio',
         icon: ICONS.headphones,
-        label: 'Sound & Party Audio',
-        meta: `${sfx.enabled ? 'SFX On' : 'SFX Off'} · ${this.audioHijackGuard ? 'Audio Shield' : 'Standard'}`,
-        title: 'Sound & Party Audio',
+        label: 'Sound & Mic',
+        meta: `${this.audioHijackGuard ? 'Audio guard on' : 'Standard audio'}`,
+        title: 'Sound & Mic',
+        subtitle: 'Choose how your TV, headset and microphone behave in voice chat.'
+      },
+      {
+        id: 'controller',
+        icon: ICONS.gamepad,
+        label: 'Controller',
+        meta: `${ctrlBatText}`,
+        title: 'Controller',
         subtitle:
-          'Console navigation SFX, controller headphone hijack guard, smart voice ducking, and Spotify overlay preferences.'
+          'Check your controller and open Controller Studio for remapping, sticks, macros or per-game profiles.'
+      },
+      ...(this.controlCenterEnabled
+        ? [
+            {
+              id: 'control' as SettingsCategoryId,
+              icon: ICONS.sliders,
+              label: 'Control Center',
+              meta: 'Wi-Fi · Bluetooth · TV',
+              title: 'Control Center',
+              subtitle: 'Extra PC controls for power users — Wi-Fi, Bluetooth, TV, sound mix, capture and recovery.'
+            }
+          ]
+        : []),
+      {
+        id: 'system',
+        icon: ICONS.settings,
+        label: 'System & More',
+        meta: this.availableUpdate ? `Update v${this.availableUpdate.version} ready` : 'Updates, backups & extras',
+        title: 'System & Advanced',
+        subtitle: 'Updates, backups, desktop view and optional power-user tools.'
       },
       {
         id: 'memory',
@@ -5723,30 +6950,57 @@ export class CouchCordHud {
         label: 'Memory & Eco',
         meta: memText,
         title: 'Memory & Performance',
-        subtitle:
-          'Keep background memory lean while gaming by trimming WebView2 working set and suspending idle tabs.'
+        subtitle: 'Keep background memory low while gaming.',
+        hidden: true
       },
       {
         id: 'wireless',
         icon: ICONS.radio,
-        label: 'Wireless & Connections',
+        label: 'Wi-Fi & Bluetooth',
         meta: sys?.wifiConnectedSsid ? `Wi-Fi (${sys.wifiConnectedSsid})` : sys?.bluetoothEnabled ? 'BT On' : 'Wireless Off',
-        title: 'Wireless, Wi-Fi & Bluetooth',
-        subtitle: 'Manage Wi-Fi networks, Bluetooth adapters, controllers, and wireless accessories.'
+        title: 'Wi-Fi & Bluetooth',
+        subtitle: 'Connect wireless networks, controllers and accessories.',
+        hidden: true
       },
       {
         id: 'profile',
         icon: ICONS.user,
-        label: 'Profile & Device',
+        label: 'Account & Devices',
         meta: snap.selfName || 'Discord Player',
-        title: 'Profile & Connected Hardware',
-        subtitle:
-          'Signed-in Discord account, connected controller hardware status, and live output display summary.'
+        title: 'Account & Devices',
+        subtitle: 'Signed-in Discord account, controller hardware and display summary.',
+        hidden: true
       }
     ];
 
     const currentCat =
       categories.find((c) => c.id === this.settingsCategory) || categories[0];
+    const advancedGateHtml = `
+      <button type="button"
+              class="cc-advanced-toggle"
+              data-cc-focusable="true"
+              data-cc-focus-key="settings-advanced-toggle"
+              data-cc-action="toggle-settings-advanced">
+        <span class="cc-advanced-toggle-copy">
+          <strong>${this.settingsAdvancedOpen ? 'Hide advanced options' : 'Show advanced options'}</strong>
+          <span>${this.settingsAdvancedOpen ? 'Everyday settings stay visible above.' : 'Optional tuning for tinkerers. Everyday controls stay above.'}</span>
+        </span>
+        <span class="cc-advanced-toggle-chevron">${this.settingsAdvancedOpen ? '▲' : '▼'}</span>
+      </button>
+    `;
+    const settingsBackHtml = currentCat.hidden
+      ? `
+        <div class="cc-settings-back-row">
+          <button type="button"
+                  class="cc-btn cc-btn-sm"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="settings-back-system"
+                  data-cc-action="back-to-settings">
+            ← Back to System &amp; Advanced
+          </button>
+        </div>
+      `
+      : '';
 
     const statusLabels: Record<DomBridgeSnapshot['selfStatus'], string> = {
       online: 'Online',
@@ -5757,27 +7011,84 @@ export class CouchCordHud {
 
     let detailBodyHtml = '';
     if (this.settingsCategory === 'controller') {
-      detailBodyHtml = renderControllerStudioTab({
-        store: this.controllerStore,
-        driverStatus: this.driverStatus,
-        driverInstallBusy: this.driverInstallBusy,
-        subTab: this.studioSubTab,
-        stickSide: this.studioStickSide,
-        captureSource: this.studioCaptureSource,
-        macroEditId: this.studioMacroEditId,
-        studioSaving: this.studioSaving,
-        nativePad: this.nativePad,
-        gameLibrary: this.gameLibrary,
-        runningApps: this.systemSnap?.apps || [],
-        rumbleTestActive: this.rumbleTestActive
-      });
+      const activeProf = this.getActiveStudioProfile();
+      const outputModeLabel =
+        activeProf?.outputMode === 'virtual_x360'
+          ? 'Xbox controller mode'
+          : activeProf?.outputMode === 'virtual_ds4'
+          ? 'PlayStation controller mode'
+          : 'Direct controller mode';
+      detailBodyHtml = `
+        <div class="cc-simple-status-card ${ctrlConnected ? 'is-good' : ''}">
+          <div class="cc-simple-status-icon">${ICONS.gamepad}</div>
+          <div class="cc-simple-status-copy">
+            <strong>${ctrlConnected ? 'Controller ready' : 'No controller detected'}</strong>
+            <span>${escapeHtml(ctrlName)} · ${escapeHtml(ctrlBatText)} · ${escapeHtml(outputModeLabel)}</span>
+          </div>
+          <span class="cc-badge-pill ${ctrlConnected ? 'is-good' : 'is-warn'}">${ctrlConnected ? 'Connected' : 'Waiting'}</span>
+        </div>
+        <div class="cc-ps-list">
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Air Mouse</div>
+              <div class="cc-ps-row-sub">Use the right stick (or tilt a DualSense) to move the Windows pointer.</div>
+            </div>
+            <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="set-air-mouse" data-cc-action="toggle-air-mouse">
+              Turn on Air Mouse
+            </button>
+          </div>
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Controller Studio</div>
+              <div class="cc-ps-row-sub">Remap buttons, tune sticks, make macros or set per-game profiles.</div>
+            </div>
+            <button type="button" class="cc-btn cc-btn-sm cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="set-open-studio" data-cc-action="open-studio">
+              Open Controller Studio
+            </button>
+          </div>
+          ${advancedGateHtml}
+          ${
+            this.settingsAdvancedOpen
+              ? `
+          <div class="cc-advanced-section">
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Active Profile</div>
+                <div class="cc-ps-row-sub">${escapeHtml(activeProf?.name || 'Default profile')} · ${escapeHtml(outputModeLabel)}</div>
+              </div>
+              <span class="cc-badge-pill">${escapeHtml(studioModeShort)}</span>
+            </div>
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Calibrate Gyro Zero</div>
+                <div class="cc-ps-row-sub">${escapeHtml(this.gyroStatusMsg || 'Lay the controller flat and still before calibrating gyro drift.')}</div>
+              </div>
+              <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="set-calibrate-gyro" data-cc-action="oobe-gyro-calibrate" ${this.gyroCalibrating ? 'disabled' : ''}>
+                ${this.gyroCalibrating ? 'Calibrating…' : 'Calibrate Gyro'}
+              </button>
+            </div>
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Full Setup Guide</div>
+                <div class="cc-ps-row-sub">Walk through controller, sound, TV scale and accounts again.</div>
+              </div>
+              <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="set-open-guide" data-cc-action="open-guide">
+                Open Setup Guide
+              </button>
+            </div>
+          </div>
+          `
+              : ''
+          }
+        </div>
+      `;
     } else if (this.settingsCategory === 'display') {
       detailBodyHtml = `
         <div class="cc-ps-list">
           <div class="cc-ps-row">
             <div class="cc-ps-row-copy">
-              <div class="cc-ps-row-title">Start on Windows Boot</div>
-              <div class="cc-ps-row-sub">Launch CouchCord silently at Windows sign-in</div>
+              <div class="cc-ps-row-title">Start with Windows</div>
+              <div class="cc-ps-row-sub">Open CouchCord quietly when you sign in to Windows.</div>
             </div>
             ${this.renderConsoleToggle({
               isOn: Boolean(sys?.autostartEnabled),
@@ -5789,50 +7100,15 @@ export class CouchCordHud {
 
           <div class="cc-ps-row">
             <div class="cc-ps-row-copy">
-              <div class="cc-ps-row-title">Couch Shell Mode (Fullscreen Boot)</div>
-              <div class="cc-ps-row-sub">Boot straight into the TV console overlay while keeping Desktop 1-click away</div>
-            </div>
-            ${this.renderConsoleToggle({
-              isOn: this.couchShellMode,
-              focusKey: 'set-couch-shell',
-              action: 'set-toggle-shell-mode'
-            })}
-          </div>
-
-          <div class="cc-ps-row cc-ps-row-meter"
-               data-cc-focusable="true"
-               data-cc-focus-key="set-safe-zone-slider"
-               data-cc-setting-slider="safe-zone"
-               title="D-Pad Left / Right adjusts TV overscan margin">
-            <div class="cc-meter-header">
-              <div class="cc-ps-row-copy">
-                <div class="cc-ps-row-title">TV Safe-Zone Margin</div>
-                <div class="cc-ps-row-sub">Inset the overlay inside TV overscan edges (${this.tvSafeZonePct.toFixed(1)}%)</div>
-              </div>
-              <span class="cc-ps-hint">◄ D-Pad ►</span>
-            </div>
-            <div class="cc-meter-bar-row">
-              <button type="button" class="cc-mini-btn" data-cc-action="safe-zone-down" aria-label="Decrease safe zone">−</button>
-              <div class="cc-console-meter" aria-hidden="true">
-                <div class="cc-console-meter-fill" style="width:${Math.round((this.tvSafeZonePct / 6) * 100)}%"></div>
-                <div class="cc-console-meter-ticks"></div>
-              </div>
-              <span class="cc-slider-pill">${this.tvSafeZonePct.toFixed(1)}%</span>
-              <button type="button" class="cc-mini-btn" data-cc-action="safe-zone-up" aria-label="Increase safe zone">+</button>
-            </div>
-          </div>
-
-          <div class="cc-ps-row">
-            <div class="cc-ps-row-copy">
-              <div class="cc-ps-row-title">10-Foot UI Scale</div>
-              <div class="cc-ps-row-sub">Adjust interface scale for living-room TV viewing distance</div>
+              <div class="cc-ps-row-title">Text &amp; UI Size</div>
+              <div class="cc-ps-row-sub">Make buttons and text easier to read from the couch.</div>
             </div>
             <div class="cc-sys-row-actions">
               ${([90, 100, 115, 130] as const)
                 .map(
                   (pct) => `
                 <button type="button"
-                        class="cc-btn cc-btn-sm ${this.uiScalePct === pct ? 'cc-btn-active-green' : ''}"
+                        class="cc-btn cc-btn-sm ${this.uiScalePct === pct ? 'cc-btn-primary' : ''}"
                         data-cc-focusable="true"
                         data-cc-focus-key="set-scale-${pct}"
                         data-cc-oobe-scale="${pct}">
@@ -5852,7 +7128,7 @@ export class CouchCordHud {
             <div class="cc-meter-header">
               <div class="cc-ps-row-copy">
                 <div class="cc-ps-row-title">Background Transparency</div>
-                <div class="cc-ps-row-sub">Lower percentage reveals more of your running game behind the overlay</div>
+                <div class="cc-ps-row-sub">Lower means the game behind the overlay shows through more clearly.</div>
               </div>
               <span class="cc-ps-hint">◄ D-Pad ►</span>
             </div>
@@ -5869,29 +7145,73 @@ export class CouchCordHud {
 
           <div class="cc-ps-row">
             <div class="cc-ps-row-copy">
-              <div class="cc-ps-row-title">Auto-Open Controller Keyboard</div>
-              <div class="cc-ps-row-sub">Show transparent on-screen keyboard on text inputs when navigating by controller</div>
+              <div class="cc-ps-row-title">Full-Screen Console Mode</div>
+              <div class="cc-ps-row-sub">Start CouchCord full screen like a game console. You can still switch to Desktop view anytime.</div>
             </div>
             ${this.renderConsoleToggle({
-              isOn: this.autoOsk,
-              focusKey: 'set-auto-osk',
-              action: 'set-toggle-auto-osk'
+              isOn: this.couchShellMode,
+              focusKey: 'set-couch-shell',
+              action: 'set-toggle-shell-mode'
             })}
           </div>
 
-          <div class="cc-ps-row">
-            <div class="cc-ps-row-copy">
-              <div class="cc-ps-row-title">Console Setup &amp; Calibration Wizard</div>
-              <div class="cc-ps-row-sub">Run the 5-step controller, TV safe-zone, HDMI audio &amp; gyro setup guide</div>
+          ${advancedGateHtml}
+          ${
+            this.settingsAdvancedOpen
+              ? `
+          <div class="cc-advanced-section">
+            <div class="cc-ps-row cc-ps-row-meter"
+                 data-cc-focusable="true"
+                 data-cc-focus-key="set-safe-zone-slider"
+                 data-cc-setting-slider="safe-zone"
+                 title="D-Pad Left / Right adjusts screen edge margin">
+              <div class="cc-meter-header">
+                <div class="cc-ps-row-copy">
+                  <div class="cc-ps-row-title">TV Screen Edge Margin</div>
+                  <div class="cc-ps-row-sub">Pull the overlay inward if your TV cuts off the edges (${this.tvSafeZonePct.toFixed(1)}%).</div>
+                </div>
+                <span class="cc-ps-hint">◄ D-Pad ►</span>
+              </div>
+              <div class="cc-meter-bar-row">
+                <button type="button" class="cc-mini-btn" data-cc-action="safe-zone-down" aria-label="Decrease edge margin">−</button>
+                <div class="cc-console-meter" aria-hidden="true">
+                  <div class="cc-console-meter-fill" style="width:${Math.round((this.tvSafeZonePct / 6) * 100)}%"></div>
+                  <div class="cc-console-meter-ticks"></div>
+                </div>
+                <span class="cc-slider-pill">${this.tvSafeZonePct.toFixed(1)}%</span>
+                <button type="button" class="cc-mini-btn" data-cc-action="safe-zone-up" aria-label="Increase edge margin">+</button>
+              </div>
             </div>
-            <button type="button"
-                    class="cc-btn cc-btn-primary"
-                    data-cc-focusable="true"
-                    data-cc-focus-key="set-open-guide"
-                    data-cc-action="open-guide">
-              Open Setup Guide
-            </button>
+
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">On-Screen Keyboard</div>
+                <div class="cc-ps-row-sub">Show the controller keyboard automatically when typing.</div>
+              </div>
+              ${this.renderConsoleToggle({
+                isOn: this.autoOsk,
+                focusKey: 'set-auto-osk',
+                action: 'set-toggle-auto-osk'
+              })}
+            </div>
+
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Setup Guide</div>
+                <div class="cc-ps-row-sub">Run the short controller, sound and screen guide again.</div>
+              </div>
+              <button type="button"
+                      class="cc-btn cc-btn-sm"
+                      data-cc-focusable="true"
+                      data-cc-focus-key="set-open-guide"
+                      data-cc-action="open-guide">
+                Open Setup Guide
+              </button>
+            </div>
           </div>
+          `
+              : ''
+          }
         </div>
       `;
     } else if (this.settingsCategory === 'audio') {
@@ -5899,56 +7219,8 @@ export class CouchCordHud {
         <div class="cc-ps-list">
           <div class="cc-ps-row">
             <div class="cc-ps-row-copy">
-              <div class="cc-ps-row-title">Controller Navigation SFX</div>
-              <div class="cc-ps-row-sub">Play subtle console UI tones on D-pad movement, selections, and tab changes</div>
-            </div>
-            ${this.renderConsoleToggle({
-              isOn: sfx.enabled,
-              focusKey: 'set-sfx',
-              action: 'toggle-sfx'
-            })}
-          </div>
-
-          <div class="cc-ps-row">
-            <div class="cc-ps-row-copy">
-              <div class="cc-ps-row-title">Prevent Controller Audio Hijack</div>
-              <div class="cc-ps-row-sub">Restore your pinned TV or headset audio if a DualSense jack steals Windows default output</div>
-            </div>
-            ${this.renderConsoleToggle({
-              isOn: this.audioHijackGuard,
-              focusKey: 'set-audio-hijack-guard',
-              action: 'set-audio-hijack-guard'
-            })}
-          </div>
-
-          <div class="cc-ps-row">
-            <div class="cc-ps-row-copy">
-              <div class="cc-ps-row-title">Voice PiP Perf Strip</div>
-              <div class="cc-ps-row-sub">Show compact CPU, GPU, temperature, RAM &amp; battery footer inside Voice PiP</div>
-            </div>
-            ${this.renderConsoleToggle({
-              isOn: this.pipPerfOverlay,
-              focusKey: 'set-pip-perf',
-              action: 'set-toggle-pip-perf'
-            })}
-          </div>
-
-          <div class="cc-ps-row">
-            <div class="cc-ps-row-copy">
-              <div class="cc-ps-row-title">Smart Voice Auto-Ducking (-28%)</div>
-              <div class="cc-ps-row-sub">Gently lowers other desktop audio when party members speak in voice chat</div>
-            </div>
-            ${this.renderConsoleToggle({
-              isOn: this.voiceDucking,
-              focusKey: 'set-voice-ducking',
-              action: 'set-toggle-voice-ducking'
-            })}
-          </div>
-
-          <div class="cc-ps-row">
-            <div class="cc-ps-row-copy">
-              <div class="cc-ps-row-title">Voice Mic &amp; Output Quick State</div>
-              <div class="cc-ps-row-sub">Signed in as ${escapeHtml(snap.selfName || 'Discord User')}</div>
+              <div class="cc-ps-row-title">Mic &amp; Voice Controls</div>
+              <div class="cc-ps-row-sub">Signed in as ${escapeHtml(snap.selfName || 'Discord User')}. Quick mute and audio toggles.</div>
             </div>
             <div class="cc-sys-row-actions">
               <button type="button" class="cc-btn cc-btn-sm ${snap.selfMuted ? 'cc-btn-danger' : ''}" data-cc-focusable="true" data-cc-focus-key="set-mic-mute" data-cc-action="toggle-mute">
@@ -5962,47 +7234,168 @@ export class CouchCordHud {
 
           <div class="cc-ps-row">
             <div class="cc-ps-row-copy">
-              <div class="cc-ps-row-title">Top-Right Song Change Overlay</div>
-              <div class="cc-ps-row-sub">Show album art and track title briefly when Spotify switches songs</div>
+              <div class="cc-ps-row-title">Keep TV Audio from Switching</div>
+              <div class="cc-ps-row-sub">If a controller headset jack steals Windows sound, CouchCord puts your usual TV or headset speaker back automatically.</div>
             </div>
             ${this.renderConsoleToggle({
-              isOn: this.spotifyNowPlayingToast,
-              focusKey: 'set-sp-toast',
-              action: 'set-sp-toast'
+              isOn: this.audioHijackGuard,
+              focusKey: 'set-audio-hijack-guard',
+              action: 'set-audio-hijack-guard'
             })}
           </div>
 
           <div class="cc-ps-row">
             <div class="cc-ps-row-copy">
-              <div class="cc-ps-row-title">Auto-Unload Paused Spotify</div>
-              <div class="cc-ps-row-sub">Automatically closes the Spotify WebView after idle pause to reclaim memory</div>
+              <div class="cc-ps-row-title">Quiet Game Audio While Friends Talk</div>
+              <div class="cc-ps-row-sub">Gently lowers other desktop sound when someone speaks in voice chat.</div>
+            </div>
+            ${this.renderConsoleToggle({
+              isOn: this.voiceDucking,
+              focusKey: 'set-voice-ducking',
+              action: 'set-toggle-voice-ducking'
+            })}
+          </div>
+
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Sound Presets</div>
+              <div class="cc-ps-row-sub">${escapeHtml(this.couchAudioStatus || 'One-tap switching between TV surround, quiet headset, or split audio.')}</div>
             </div>
             <div class="cc-sys-row-actions">
-              <button type="button"
-                      class="cc-btn cc-console-cycle-btn ${this.spotifyAutoUnloadMinutes > 0 ? 'is-active' : ''}"
-                      data-cc-focusable="true"
-                      data-cc-focus-key="set-sp-autounload"
-                      data-cc-action="set-sp-autounload">
-                <span class="cc-cycle-dot"></span>
-                <span>${spUnloadLabel}</span>
-              </button>
-              ${
-                this.spotifySnap?.active
-                  ? '<button type="button" class="cc-btn cc-btn-sm cc-btn-danger" data-cc-focusable="true" data-cc-focus-key="set-sp-unload" data-cc-action="sp-unload">Unload Now</button>'
-                  : ''
-              }
+              <button type="button" class="cc-btn cc-btn-sm ${this.couchAudio.activeProfile === 'avr_surround' ? 'cc-btn-primary' : ''}" data-cc-focusable="true" data-cc-focus-key="set-ca-avr" data-cc-audio-profile="avr_surround">TV Surround</button>
+              <button type="button" class="cc-btn cc-btn-sm ${this.couchAudio.activeProfile === 'late_night_headset' ? 'cc-btn-primary' : ''}" data-cc-focusable="true" data-cc-focus-key="set-ca-night" data-cc-audio-profile="late_night_headset">Quiet Headset</button>
+              <button type="button" class="cc-btn cc-btn-sm ${this.couchAudio.activeProfile === 'coop_split' ? 'cc-btn-primary' : ''}" data-cc-focusable="true" data-cc-focus-key="set-ca-coop" data-cc-audio-profile="coop_split">Split TV + Headset</button>
             </div>
           </div>
 
           <div class="cc-ps-row">
             <div class="cc-ps-row-copy">
-              <div class="cc-ps-row-title">Discord User Settings</div>
-              <div class="cc-ps-row-sub">Open native Discord settings for mic devices, keybinds, and account preferences</div>
+              <div class="cc-ps-row-title">Per-App Audio</div>
+              <div class="cc-ps-row-sub">Adjust individual apps and games without leaving voice chat.</div>
             </div>
-            <button type="button" class="cc-btn cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="set-discord-settings" data-cc-action="open-discord-settings">
-              Open Discord Settings
-            </button>
           </div>
+          ${this.renderAppAudioMixer(sys?.appAudioSessions)}
+
+          ${advancedGateHtml}
+          ${
+            this.settingsAdvancedOpen
+              ? `
+          <div class="cc-advanced-section">
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Menu Sounds</div>
+                <div class="cc-ps-row-sub">Play subtle console tones while moving around the interface.</div>
+              </div>
+              ${this.renderConsoleToggle({
+                isOn: sfx.enabled,
+                focusKey: 'set-sfx',
+                action: 'toggle-sfx'
+              })}
+            </div>
+
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Stats in Mini Voice View</div>
+                <div class="cc-ps-row-sub">Show a tiny CPU, GPU and memory footer in the mini player.</div>
+              </div>
+              ${this.renderConsoleToggle({
+                isOn: this.pipPerfOverlay,
+                focusKey: 'set-pip-perf',
+                action: 'set-toggle-pip-perf'
+              })}
+            </div>
+
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Song Change Popup</div>
+                <div class="cc-ps-row-sub">Briefly show album art and the track title when Spotify changes songs.</div>
+              </div>
+              ${this.renderConsoleToggle({
+                isOn: this.spotifyNowPlayingToast,
+                focusKey: 'set-sp-toast',
+                action: 'set-sp-toast'
+              })}
+            </div>
+
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Unload Paused Spotify</div>
+                <div class="cc-ps-row-sub">Close the Spotify player after it sits paused to free memory.</div>
+              </div>
+              <div class="cc-sys-row-actions">
+                <button type="button"
+                        class="cc-btn cc-console-cycle-btn ${this.spotifyAutoUnloadMinutes > 0 ? 'is-active' : ''}"
+                        data-cc-focusable="true"
+                        data-cc-focus-key="set-sp-autounload"
+                        data-cc-action="set-sp-autounload">
+                  <span class="cc-cycle-dot"></span>
+                  <span>${spUnloadLabel}</span>
+                </button>
+                ${
+                  this.spotifySnap?.active
+                    ? '<button type="button" class="cc-btn cc-btn-sm cc-btn-danger" data-cc-focusable="true" data-cc-focus-key="set-sp-unload" data-cc-action="sp-unload">Unload Now</button>'
+                    : ''
+                }
+              </div>
+            </div>
+
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Open Discord Voice Settings</div>
+                <div class="cc-ps-row-sub">Open Discord’s own settings for microphone device and input mode.</div>
+              </div>
+              <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="set-discord-settings" data-cc-action="open-discord-settings">
+                Open Discord Settings
+              </button>
+            </div>
+
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Mic Sidetone</div>
+                <div class="cc-ps-row-sub">Hear your own voice softly through your headset (Noise Gate: ${this.couchAudio.noiseGatePct}%).</div>
+              </div>
+              ${this.renderConsoleToggle({
+                isOn: this.couchAudio.sidetoneEnabled,
+                focusKey: 'set-ca-sidetone',
+                action: 'toggle-sidetone'
+              })}
+            </div>
+
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Music Equalizer</div>
+                <div class="cc-ps-row-sub">Tune the room sound for footsteps, movies, or clear voices.</div>
+              </div>
+              <div class="cc-sys-row-actions">
+                ${(
+                  [
+                    ['flat', 'Flat'],
+                    ['fps_footsteps', 'Footsteps'],
+                    ['cinema_night', 'Cinema'],
+                    ['voice_clarity', 'Clear Voices']
+                  ] as Array<[CouchEqPreset, string]>
+                )
+                  .map(
+                    ([key, label]) =>
+                      `<button type="button" class="cc-btn cc-btn-sm ${this.couchAudio.eqPreset === key ? 'cc-btn-primary' : ''}" data-cc-focusable="true" data-cc-focus-key="set-eq-${key}" data-cc-eq-preset="${key}">${label}</button>`
+                  )
+                  .join('')}
+              </div>
+            </div>
+
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Wake TV</div>
+                <div class="cc-ps-row-sub">Turn on the TV and switch to this PC (HDMI-CEC).</div>
+              </div>
+              <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="set-ca-cec" data-cc-action="wake-tv-cec">
+                Wake TV
+              </button>
+            </div>
+          </div>
+          `
+              : ''
+          }
         </div>
       `;
     } else if (this.settingsCategory === 'memory') {
@@ -6136,68 +7529,87 @@ export class CouchCordHud {
           </div>
         </div>
       `;
+    } else if (this.settingsCategory === 'control') {
+      detailBodyHtml = this.renderControlCenterHtml(
+        sys,
+        updateStatusText,
+        updateActionLabel,
+        updateActionDisabled
+      );
     } else if (this.settingsCategory === 'system') {
-      const activeGame = this.getActiveGame();
-      const fgApp = activeGame || sys?.apps[0] || null;
-      const detectedLaunchers = sys?.launchers || [];
-
+      if (!this.displayDevicesLoaded) {
+        this.displayDevicesLoaded = true;
+        void ipc.getDisplayDevices().then((list) => {
+          if (list) {
+            this.displayDevices = list;
+            this.render(this.lastSnapshot);
+          }
+        });
+      }
+      const monitorsHtml =
+        (this.displayDevices || []).length > 0
+          ? `
+          <div class="cc-section-title">Monitor &amp; Refresh Rate</div>
+          ${this.displayDevices
+            .map((dev, idx) => {
+              const modeRates = Array.isArray(dev.availableModes)
+                ? Array.from(
+                    new Set(
+                      dev.availableModes
+                        .filter(([w, h]) => w === dev.width && h === dev.height)
+                        .map(([, , hz]) => hz)
+                    )
+                  ).sort((a, b) => a - b)
+                : [];
+              const rawRates = Array.isArray(dev.availableRates) && dev.availableRates.length > 0
+                ? dev.availableRates
+                : modeRates;
+              const rates = rawRates.length > 0 ? rawRates : [60, 120];
+              return `
+              <div class="cc-ps-row">
+                <div class="cc-ps-row-copy">
+                  <div class="cc-ps-row-title">${escapeHtml(dev.friendlyName || dev.deviceName)}${dev.isPrimary ? ' · Primary' : ''}</div>
+                  <div class="cc-ps-row-sub">${dev.width}×${dev.height} · ${dev.refreshHz} Hz${dev.hdrSupported ? (dev.hdrEnabled ? ' · HDR On' : ' · HDR Ready') : ''}</div>
+                </div>
+                <div class="cc-sys-row-actions">
+                  ${
+                    dev.isPrimary
+                      ? `<span class="cc-btn cc-btn-sm cc-btn-active-green">Primary</span>`
+                      : `<button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="sys-mon-pri-${idx}" data-cc-set-primary="${escapeAttr(dev.deviceName)}">Set Primary</button>`
+                  }
+                  ${rates
+                    .map(
+                      (hz) => `
+                    <button type="button"
+                            class="cc-btn cc-btn-sm ${dev.refreshHz === hz ? 'cc-btn-primary' : ''}"
+                            data-cc-focusable="true"
+                            data-cc-focus-key="sys-mon-${idx}-hz-${hz}"
+                            data-cc-set-dev-hz="${escapeAttr(dev.deviceName)}|${dev.width}|${dev.height}|${hz}">
+                      ${hz}Hz
+                    </button>
+                  `
+                    )
+                    .join('')}
+                </div>
+              </div>
+            `;
+            })
+            .join('')}
+          `
+          : '';
       detailBodyHtml = `
         <div class="cc-ps-list">
-          <div class="cc-section-title">Quick Launchers &amp; Active Game</div>
-          <div class="cc-ps-row">
+          <div class="cc-ps-row cc-control-master-row">
             <div class="cc-ps-row-copy">
-              <div class="cc-ps-row-title">${fgApp ? escapeHtml(fgApp.title) : 'No Active Game Detected'}</div>
-              <div class="cc-ps-row-sub">${fgApp ? `${fgApp.exeName} • PID ${fgApp.pid}` : 'Launch a game or return to desktop'}</div>
+              <div class="cc-ps-row-title">Control Center</div>
+              <div class="cc-ps-row-sub">Extra PC tools for power users. Off keeps CouchCord simple.</div>
             </div>
-            <div class="cc-sys-row-actions">
-              <button type="button"
-                      class="cc-btn cc-btn-sm cc-btn-primary"
-                      data-cc-focusable="true"
-                      data-cc-focus-key="sys-return-game"
-                      data-cc-action="refocus-game"
-                      ${activeGame ? '' : 'disabled'}>
-                Return to Game
-              </button>
-              <button type="button"
-                      class="cc-btn cc-btn-sm cc-btn-danger"
-                      data-cc-focusable="true"
-                      data-cc-focus-key="sys-force-kill"
-                      data-cc-action="force-kill-game">
-                Force Kill
-              </button>
-            </div>
+            ${this.renderConsoleToggle({
+              isOn: this.controlCenterEnabled,
+              focusKey: 'set-control-center-toggle',
+              action: 'toggle-control-center'
+            })}
           </div>
-
-          ${
-            detectedLaunchers.length > 0
-              ? `
-            <div class="cc-ps-row">
-              <div class="cc-ps-row-copy">
-                <div class="cc-ps-row-title">Game Launchers</div>
-                <div class="cc-ps-row-sub">Quickly open or focus Steam, Epic, Xbox, or Playnite</div>
-              </div>
-              <div class="cc-sys-row-actions">
-                ${detectedLaunchers
-                  .map(
-                    (launcher, idx) => `
-                  <button type="button"
-                          class="cc-btn cc-btn-sm ${launcher.running ? 'cc-btn-active-green' : ''}"
-                          data-cc-focusable="true"
-                          data-cc-focus-key="sys-launcher-${idx}"
-                          data-cc-launcher-id="${escapeAttr(launcher.id)}"
-                          data-cc-launcher-name="${escapeAttr(launcher.name)}">
-                    ${launcher.running ? `↩ ${escapeHtml(launcher.name)}` : `🚀 ${escapeHtml(launcher.name)}`}
-                  </button>
-                `
-                  )
-                  .join('')}
-              </div>
-            </div>
-          `
-              : ''
-          }
-
-          <div class="cc-section-title" style="margin-top:20px;">CouchCord Updates &amp; System</div>
           <div class="cc-ps-row">
             <div class="cc-ps-row-copy">
               <div class="cc-ps-row-title">CouchCord Updates</div>
@@ -6215,74 +7627,186 @@ export class CouchCordHud {
 
           <div class="cc-ps-row">
             <div class="cc-ps-row-copy">
-              <div class="cc-ps-row-title">Don't Check Automatically on Open</div>
-              <div class="cc-ps-row-sub">Suppress automatic update prompts when opening Settings</div>
+              <div class="cc-ps-row-title">Desktop View</div>
+              <div class="cc-ps-row-sub">Open the standard Discord window for typing, settings or anything else.</div>
             </div>
-            ${this.renderConsoleToggle({
-              isOn: this.disableUpdatePrompts,
-              focusKey: 'set-update-opt-out',
-              action: 'toggle-update-prompts'
-            })}
-          </div>
-
-          <div class="cc-ps-row">
-            <div class="cc-ps-row-copy">
-              <div class="cc-ps-row-title">Re-sync DS4Windows Profiles</div>
-              <div class="cc-ps-row-sub">Regenerate CouchCord.xml bindings (${sys?.ds4Synced ? 'Synced' : 'Native Only'})</div>
-            </div>
-            <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="set-resync-ds4" data-cc-action="set-resync-ds4">
-              Re-sync
-            </button>
-          </div>
-
-          <div class="cc-section-title" style="margin-top:20px;">Power &amp; Couch Shell</div>
-          <div class="cc-ps-row">
-            <div class="cc-ps-row-copy">
-              <div class="cc-ps-row-title">Couch Shell Mode</div>
-              <div class="cc-ps-row-sub">Boot straight into console overlay while keeping desktop 1-click away</div>
-            </div>
-            ${this.renderConsoleToggle({
-              isOn: this.couchShellMode,
-              focusKey: 'set-pwr-shell',
-              action: 'set-toggle-shell-mode'
-            })}
-          </div>
-
-          <div class="cc-ps-row">
-            <div class="cc-ps-row-copy">
-              <div class="cc-ps-row-title">Exit to Windows Desktop</div>
-              <div class="cc-ps-row-sub">Minimize overlay and reveal standard Windows desktop</div>
-            </div>
-            <button type="button" class="cc-btn cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="set-pwr-desktop" data-cc-action="exit-to-desktop">
-              Exit to Desktop
+            <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="set-desktop-view" data-cc-action="classic-ui">
+              Switch to Desktop View
             </button>
           </div>
 
           <div class="cc-ps-row">
             <div class="cc-ps-row-copy">
-              <div class="cc-ps-row-title">PC Power Actions</div>
-              <div class="cc-ps-row-sub">Put PC to sleep, restart, or shut down</div>
+              <div class="cc-ps-row-title">Show Windows Desktop</div>
+              <div class="cc-ps-row-sub">Step out of the console overlay without closing CouchCord.</div>
             </div>
-            <div class="cc-sys-row-actions">
-              <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="set-pwr-sleep" data-cc-power="sleep">Sleep</button>
-              <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="set-pwr-restart" data-cc-power="restart">Restart</button>
-              <button type="button" class="cc-btn cc-btn-danger" data-cc-focusable="true" data-cc-focus-key="set-pwr-shutdown" data-cc-power="shutdown">Shut Down</button>
-            </div>
-          </div>
-
-          <div class="cc-ps-row is-danger" style="margin-top:20px;">
-            <div class="cc-ps-row-copy">
-              <div class="cc-ps-row-title">Uninstall CouchCord Completely</div>
-              <div class="cc-ps-row-sub">Remove app, profiles, cache, startup tasks, and drivers</div>
-            </div>
-            <button type="button"
-                    class="cc-btn cc-btn-danger"
-                    data-cc-focusable="true"
-                    data-cc-focus-key="set-uninstall-complete"
-                    data-cc-action="open-uninstall-modal">
-              Uninstall Completely...
+            <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="set-pwr-desktop" data-cc-action="exit-to-desktop">
+              Show Desktop
             </button>
           </div>
+
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Setup Guide</div>
+              <div class="cc-ps-row-sub">Walk through controller, sound, screen size and accounts again.</div>
+            </div>
+            <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="set-open-guide-system" data-cc-action="open-guide">
+              Open Setup Guide
+            </button>
+          </div>
+
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Hide or Quit CouchCord</div>
+              <div class="cc-ps-row-sub">Hide keeps CouchCord ready in the background. Quit closes it completely.</div>
+            </div>
+            <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="set-hide-quit" data-cc-action="close-app">
+              Hide / Quit…
+            </button>
+          </div>
+
+          ${advancedGateHtml}
+          ${
+            this.settingsAdvancedOpen
+              ? `
+          <div class="cc-advanced-section">
+            <div class="cc-section-title">Extras &amp; Tools</div>
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Game Library</div>
+                <div class="cc-ps-row-sub">Launch installed games and edit per-game options.</div>
+              </div>
+              <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="sys-open-games" data-cc-action="open-game-library">
+                Open Game Library
+              </button>
+            </div>
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Clips &amp; Screenshots</div>
+                <div class="cc-ps-row-sub">Replay buffer, saved clips, screenshots and trimming.</div>
+              </div>
+              <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="sys-open-capture" data-cc-action="open-capture-studio">
+                Open Capture
+              </button>
+            </div>
+
+            <div class="cc-section-title" style="margin-top:20px;">More Settings</div>
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Storage &amp; Performance</div>
+                <div class="cc-ps-row-sub">Memory saver and idle sleep options (${memText}).</div>
+              </div>
+              <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="sys-open-memory" data-cc-settings-cat="memory">
+                Memory &amp; Eco
+              </button>
+            </div>
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Wi-Fi &amp; Bluetooth</div>
+                <div class="cc-ps-row-sub">Connect wireless networks, controllers and accessories.</div>
+              </div>
+              <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="sys-open-wireless" data-cc-settings-cat="wireless">
+                Open Wi-Fi &amp; Bluetooth
+              </button>
+            </div>
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Account &amp; Devices</div>
+                <div class="cc-ps-row-sub">Discord account, controller battery and display summary.</div>
+              </div>
+              <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="sys-open-profile" data-cc-settings-cat="profile">
+                Open Account &amp; Devices
+              </button>
+            </div>
+
+            ${monitorsHtml}
+
+            <div class="cc-section-title" style="margin-top:20px;">Power &amp; Maintenance</div>
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">PC Power</div>
+                <div class="cc-ps-row-sub">Sleep, restart or shut down this PC.</div>
+              </div>
+              <div class="cc-sys-row-actions">
+                <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="set-pwr-sleep" data-cc-power="sleep">Sleep</button>
+                <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="set-pwr-restart" data-cc-power="restart">Restart</button>
+                <button type="button" class="cc-btn cc-btn-sm cc-btn-danger" data-cc-focusable="true" data-cc-focus-key="set-pwr-shutdown" data-cc-power="shutdown">Shut Down</button>
+              </div>
+            </div>
+
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Don't Check Automatically on Open</div>
+                <div class="cc-ps-row-sub">Stop checking for updates automatically when opening Settings.</div>
+              </div>
+              ${this.renderConsoleToggle({
+                isOn: this.disableUpdatePrompts,
+                focusKey: 'set-update-opt-out',
+                action: 'toggle-update-prompts'
+              })}
+            </div>
+
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Legacy DS4Windows Sync</div>
+                <div class="cc-ps-row-sub">Regenerate CouchCord.xml bindings (${sys?.ds4Synced ? 'Synced' : 'Native only'}).</div>
+              </div>
+              <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="set-resync-ds4" data-cc-action="set-resync-ds4">
+                Re-sync
+              </button>
+            </div>
+
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Bridge Health &amp; Bug Report</div>
+                <div class="cc-ps-row-sub">${escapeHtml(this.diagStatus || this.bridge.getBridgeHealth().detail)}</div>
+              </div>
+              <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="set-export-bug" data-cc-action="export-bug-report">
+                Export Bug Report
+              </button>
+            </div>
+
+            <div class="cc-ps-row">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Encrypted Backup</div>
+                <div class="cc-ps-row-sub">Save or restore profiles and settings with a passphrase. Select the field and press Cross to type.</div>
+              </div>
+              <div class="cc-sys-row-actions">
+                <input type="password"
+                       class="cc-input"
+                       style="width:160px;padding:6px 10px;"
+                       placeholder="Passphrase"
+                       aria-label="Backup passphrase"
+                       data-cc-focusable="true"
+                       data-cc-focus-key="set-backup-passphrase-system"
+                       value="${escapeAttr(this.backupPassphrase)}"
+                       data-cc-backup-passphrase="true" />
+                <button type="button" class="cc-btn cc-btn-sm cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="set-export-backup" data-cc-action="export-backup">
+                  Export
+                </button>
+                <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="set-import-backup" data-cc-action="import-backup">
+                  Import
+                </button>
+              </div>
+            </div>
+
+            <div class="cc-ps-row is-danger" style="margin-top:16px;">
+              <div class="cc-ps-row-copy">
+                <div class="cc-ps-row-title">Uninstall CouchCord</div>
+                <div class="cc-ps-row-sub">Remove the app, profiles, cache, startup tasks and optional controller drivers.</div>
+              </div>
+              <button type="button"
+                      class="cc-btn cc-btn-sm cc-btn-danger"
+                      data-cc-focusable="true"
+                      data-cc-focus-key="set-uninstall-complete"
+                      data-cc-action="open-uninstall-modal">
+                Uninstall…
+              </button>
+            </div>
+          </div>
+          `
+              : ''
+          }
         </div>
       `;
     } else if (this.settingsCategory === 'profile') {
@@ -6330,16 +7854,16 @@ export class CouchCordHud {
 
           <div class="cc-ps-row">
             <div class="cc-ps-row-copy">
-              <div class="cc-ps-row-title">Gyro Air Mouse Calibration</div>
-              <div class="cc-ps-row-sub">${this.gyroSensitivity.toFixed(1)}x Sensitivity · ${this.gyroInvertY ? 'Y Inverted' : 'Standard Y'}</div>
+              <div class="cc-ps-row-title">Controller Extras</div>
+              <div class="cc-ps-row-sub">Tune Air Mouse, gyro sensitivity and advanced controller controls in Controller Studio.</div>
             </div>
             <div class="cc-sys-row-actions">
               <button type="button"
                       class="cc-btn cc-btn-sm cc-btn-primary"
                       data-cc-focusable="true"
                       data-cc-focus-key="set-open-gyro"
-                      data-cc-action="open-gyro-calibration">
-                Calibrate Gyro
+                      data-cc-action="open-studio">
+                Open Controller Studio
               </button>
               <button type="button"
                       class="cc-btn cc-btn-sm"
@@ -6354,7 +7878,7 @@ export class CouchCordHud {
       `;
     } else {
       const activeGame = this.getActiveGame();
-      const fgApp = activeGame || sys?.apps[0] || null;
+      const fgApp = activeGame || sys?.apps?.[0] || null;
       const detectedLaunchers = sys?.launchers || [];
 
       detailBodyHtml = `
@@ -6371,7 +7895,7 @@ export class CouchCordHud {
                       data-cc-focusable="true"
                       data-cc-focus-key="sys-return-game"
                       data-cc-action="refocus-game"
-                      ${activeGame ? '' : 'disabled'}>
+                      ${fgApp ? '' : 'disabled'}>
                 Return to Game
               </button>
               <button type="button"
@@ -6486,6 +8010,41 @@ export class CouchCordHud {
             </div>
           </div>
 
+          <div class="cc-section-title" style="margin-top:20px;">Backup, Sync &amp; Diagnostics</div>
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Bridge Health &amp; Bug Report</div>
+              <div class="cc-ps-row-sub">${escapeHtml(this.diagStatus || this.bridge.getBridgeHealth().detail)}</div>
+            </div>
+            <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="set-export-bug" data-cc-action="export-bug-report">
+              Export Bug Report
+            </button>
+          </div>
+
+          <div class="cc-ps-row">
+            <div class="cc-ps-row-copy">
+              <div class="cc-ps-row-title">Encrypted Backup Bundle</div>
+              <div class="cc-ps-row-sub">Passphrase-protected export/import of profiles and settings. Select the field and press Cross to type.</div>
+            </div>
+            <div class="cc-sys-row-actions">
+              <input type="password"
+                     class="cc-input"
+                     style="width:160px;padding:6px 10px;"
+                     placeholder="Passphrase"
+                     aria-label="Backup passphrase"
+                     data-cc-focusable="true"
+                     data-cc-focus-key="set-backup-passphrase"
+                     value="${escapeAttr(this.backupPassphrase)}"
+                     data-cc-backup-passphrase="true" />
+              <button type="button" class="cc-btn cc-btn-sm cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="set-export-backup" data-cc-action="export-backup">
+                Export Backup
+              </button>
+              <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="set-import-backup" data-cc-action="import-backup">
+                Import Backup
+              </button>
+            </div>
+          </div>
+
           <div class="cc-ps-row is-danger" style="margin-top:20px;">
             <div class="cc-ps-row-copy">
               <div class="cc-ps-row-title">Uninstall CouchCord Completely</div>
@@ -6509,6 +8068,7 @@ export class CouchCordHud {
           <div class="cc-settings-sidebar-title">Settings</div>
           <nav class="cc-settings-cat-list">
             ${categories
+              .filter((cat) => !cat.hidden)
               .map(
                 (cat) => `
               <button type="button"
@@ -6526,6 +8086,10 @@ export class CouchCordHud {
               )
               .join('')}
           </nav>
+          <div class="cc-settings-sidebar-note">
+            <strong>Need help?</strong>
+            <span>Most people only need Display &amp; TV, Sound &amp; Mic and Controller.</span>
+          </div>
         </aside>
 
         <section class="cc-settings-detail" data-cc-scroll-key="settings-detail">
@@ -6534,6 +8098,7 @@ export class CouchCordHud {
             <p class="cc-settings-detail-sub">${escapeHtml(currentCat.subtitle)}</p>
           </header>
           <div class="cc-settings-detail-body">
+            ${settingsBackHtml}
             ${detailBodyHtml}
           </div>
         </section>
@@ -6573,7 +8138,7 @@ export class CouchCordHud {
              data-cc-own-vol-val="${snap.selfInputVolume}"
              title="D-Pad Left/Right adjusts Discord mic volume • ✕ Mutes Mic">
           <div class="cc-own-audio-top">
-            <span class="cc-own-audio-label">🎙️ Mic Vol</span>
+            <span class="cc-own-audio-label">🎙️ Mic volume</span>
             <div class="cc-slider-controls">
               <button type="button" class="cc-mini-btn" data-cc-own-vol-step="input:-10" aria-label="Decrease Discord mic volume">−</button>
               <span class="cc-vol-val">${snap.selfInputVolume}%</span>
@@ -6592,7 +8157,7 @@ export class CouchCordHud {
              data-cc-own-vol-val="${snap.selfOutputVolume}"
              title="D-Pad Left/Right adjusts Discord output volume • ✕ Deafens">
           <div class="cc-own-audio-top">
-            <span class="cc-own-audio-label">🔊 Discord Out</span>
+            <span class="cc-own-audio-label">🔊 Discord volume</span>
             <div class="cc-slider-controls">
               <button type="button" class="cc-mini-btn" data-cc-own-vol-step="output:-10" aria-label="Decrease Discord output volume">−</button>
               <span class="cc-vol-val">${snap.selfOutputVolume}%</span>
@@ -6608,8 +8173,9 @@ export class CouchCordHud {
                 class="cc-btn cc-btn-sm ${krispActive ? 'cc-btn-active-green' : ''}"
                 data-cc-focusable="true"
                 data-cc-focus-key="dock-krisp"
-                data-cc-action="toggle-krisp">
-          Krisp: ${snap.noiseSuppression === null ? 'Auto' : krispActive ? 'On' : 'Off'}
+                data-cc-action="toggle-krisp"
+                title="Toggle Discord noise filter">
+          Noise filter: ${snap.noiseSuppression === null ? 'Auto' : krispActive ? 'On' : 'Off'}
         </button>
         <button type="button"
                 class="cc-btn cc-btn-sm"
@@ -6747,7 +8313,9 @@ export class CouchCordHud {
     const primaryClass =
       modal.kind === 'confirm-display' ||
       modal.kind === 'update-available' ||
-      modal.kind === 'update-voice-confirm'
+      modal.kind === 'update-voice-confirm' ||
+      modal.kind === 'studio-new-profile-port' ||
+      modal.kind === 'quit-couchcord'
         ? 'cc-btn-primary'
         : 'cc-btn-danger';
     return `
@@ -6809,85 +8377,60 @@ export class CouchCordHud {
       this.gamepadStatus.connected ||
       this.getControllers().length > 0 ||
       Boolean(this.nativePad?.connected);
-    const ds4Ready = Boolean(sys?.ds4Synced);
-    const tvAudioReady = Boolean(sys?.preferredAudioOutputId ?? this.preferredAudioOutputId);
-    const autoBootReady = Boolean(sys?.autostartEnabled);
-    const disp = sys?.display ?? null;
     const outputs = (sys?.audioOutputs || []).slice(0, 4);
     const prefOutId = sys?.preferredAudioOutputId ?? this.preferredAudioOutputId;
+    const spAuthed = Boolean(this.spotifySnap?.authenticated);
+    const autoBootReady = Boolean(sys?.autostartEnabled);
+    const readyToFinish = Boolean(this.lastSnapshot.authenticated) && ctrlReady;
 
-    const steps = ['1 Controller', '2 TV & Scale', '3 Audio', '4 Gyro', '5 Accounts'] as const;
+    const steps = ['1 Controller', '2 TV & Sound', '3 Ready'] as const;
     const stepTitles = [
-      'Controller & Global Chords',
-      'TV Safe-Zone & 10-Foot Scale',
-      'HDMI / Headset Audio Pinning',
-      'Gyro Air Mouse Calibration',
-      'Accounts & Couch Shell'
+      'Connect your controller',
+      'Choose sound and screen size',
+      'Almost done'
     ] as const;
-
-    const padButtons: Array<[number, string]> = [
-      [0, '✕ / A'],
-      [1, '○ / B'],
-      [2, '□ / X'],
-      [3, '△ / Y'],
-      [4, 'L1 / LB'],
-      [5, 'R1 / RB'],
-      [6, 'L2 / LT'],
-      [7, 'R2 / RT'],
-      [12, '▲'],
-      [13, '▼'],
-      [14, '◀'],
-      [15, '▶'],
-      [10, 'L3'],
-      [11, 'R3'],
-      [16, 'PS / Guide']
-    ];
 
     let stepBody = '';
     if (this.oobeStep === 0) {
       const pad = this.nativePad;
-      const metaText = pad?.connected
-        ? `${pad.name || pad.kind} • ${pad.transport}${typeof pad.batteryPercent === 'number' ? ` • ${pad.charging ? '⚡ ' : '🔋 '}${pad.batteryPercent}%` : ''}`
-        : ctrlReady
-        ? `${this.gamepadStatus.name || this.getControllers()[0]?.name || 'Controller Connected'}`
-        : 'Press any button on DualSense, DualShock 4, or Xbox pad';
+      const ctrlName =
+        pad?.connected
+          ? pad.name || pad.kind
+          : this.gamepadStatus.name || this.getControllers()[0]?.name || 'Controller';
+      const battery =
+        pad?.connected && typeof pad.batteryPercent === 'number'
+          ? ` · ${pad.charging ? 'charging' : 'battery'} ${pad.batteryPercent}%`
+          : '';
+      const metaText = ctrlReady
+        ? `${ctrlName} connected${battery}`
+        : 'Turn on your controller and press any button';
       stepBody = `
         <div class="cc-oobe-panel">
-          <div class="cc-oobe-pad-head">
-            <span class="cc-badge-pill ${ctrlReady ? 'is-good' : 'is-warn'}" data-cc-pad-meta="true">${escapeHtml(metaText)}</span>
-            <span class="cc-badge-pill ${ds4Ready ? 'is-good' : ''}">${ds4Ready ? '✓ DS4Windows Synced' : '✓ Native HID/XInput Active'}</span>
+          <div class="cc-oobe-status ${ctrlReady ? 'is-good' : ''}">
+            <div class="cc-oobe-status-icon">${ICONS.gamepad}</div>
+            <div class="cc-oobe-status-copy">
+              <strong>${ctrlReady ? 'Controller connected' : 'Waiting for a controller'}</strong>
+              <span data-cc-pad-meta="true">${escapeHtml(metaText)}</span>
+            </div>
+            <span class="cc-badge-pill ${ctrlReady ? 'is-good' : 'is-warn'}">${ctrlReady ? 'Ready' : 'Waiting'}</span>
           </div>
-          <div class="cc-oobe-pad-grid">
-            ${padButtons
-              .map(
-                ([bit, label]) => `
-              <span class="cc-oobe-btn-chip" data-cc-pad-btn="${bit}">${label}</span>
-            `
-              )
-              .join('')}
-          </div>
-          <div class="cc-oobe-sticks-row">
-            <span class="cc-oobe-btn-chip" data-cc-pad-stick="left">L (0.00, 0.00)</span>
-            <span class="cc-oobe-btn-chip" data-cc-pad-stick="right">R (0.00, 0.00)</span>
-            <span class="cc-oobe-btn-chip" data-cc-pad-triggers="true">L2 0% • R2 0%</span>
-          </div>
-        </div>
-        <div class="cc-guide-grid" style="margin-top:12px;">
-          <div class="cc-guide-tile">
-            <div class="cc-guide-tile-head"><span class="cc-bumper">PS + △</span> or Hold PS</div>
-            <div class="cc-guide-tile-sub">Toggle Console HUD anytime over fullscreen games and launchers.</div>
-          </div>
-          <div class="cc-guide-tile">
-            <div class="cc-guide-tile-head"><span class="cc-bumper">PS + □</span> System OSK</div>
-            <div class="cc-guide-tile-sub">Open the controller keyboard inside Discord or any Windows app.</div>
-          </div>
-          <div class="cc-guide-tile">
-            <div class="cc-guide-tile-head"><span class="cc-bumper">PS + L1 + R1</span> Air Mouse</div>
-            <div class="cc-guide-tile-sub">Control Windows cursor with DualSense Gyro or Right Stick (○ exits).</div>
-          </div>
-          <div class="cc-guide-tile">
-            <div class="cc-guide-tile-head"><span class="cc-bumper">L3 + R3</span> Voice PiP • <span class="cc-bumper">L1 / R1</span> Tabs</div>
-            <div class="cc-guide-tile-sub">Collapse into compact Voice PiP during games or switch HUD tabs.</div>
+          <div class="cc-guide-grid" style="margin-top:14px;">
+            <div class="cc-guide-tile">
+              <div class="cc-guide-tile-head"><span class="cc-bumper">PS / Guide</span> Open CouchCord</div>
+              <div class="cc-guide-tile-sub">Press anytime over a game to bring the overlay back.</div>
+            </div>
+            <div class="cc-guide-tile">
+              <div class="cc-guide-tile-head"><span class="cc-bumper">Options</span> Desktop view</div>
+              <div class="cc-guide-tile-sub">Switch to the normal Discord window when you need it.</div>
+            </div>
+            <div class="cc-guide-tile">
+              <div class="cc-guide-tile-head"><span class="cc-bumper">Share</span> Quick clip</div>
+              <div class="cc-guide-tile-sub">Save the last 30 seconds when the replay buffer is on.</div>
+            </div>
+            <div class="cc-guide-tile">
+              <div class="cc-guide-tile-head"><span class="cc-bumper">L1 / R1</span> Change tab</div>
+              <div class="cc-guide-tile-sub">Move between Home, Friends, Rooms, Music and Settings.</div>
+            </div>
           </div>
         </div>
       `;
@@ -6895,54 +8438,13 @@ export class CouchCordHud {
       stepBody = `
         <div class="cc-oobe-panel">
           <div class="cc-oobe-pad-head">
-            <span class="cc-badge-pill is-good">${disp ? `${disp.width}×${disp.height} @ ${disp.refreshHz} Hz` : '1080p / 4K Auto Display'}</span>
-            <span class="cc-badge-pill">Safe Zone: ${this.tvSafeZonePct.toFixed(1)}% • Scale: ${this.uiScalePct}%</span>
-          </div>
-          <div class="cc-setting-row">
-            <div>
-              <div class="cc-sys-title">TV Overscan Safe-Zone Margin</div>
-              <div class="cc-sys-sub">Match the glowing corner brackets cleanly inside your TV borders</div>
-            </div>
-            <div class="cc-meter-bar-row">
-              <button type="button" class="cc-mini-btn" data-cc-focusable="true" data-cc-focus-key="oobe-safe-down" data-cc-action="safe-zone-down">−</button>
-              <span class="cc-slider-pill">${this.tvSafeZonePct.toFixed(1)}%</span>
-              <button type="button" class="cc-mini-btn" data-cc-focusable="true" data-cc-focus-key="oobe-safe-up" data-cc-action="safe-zone-up">+</button>
-            </div>
-          </div>
-          <div class="cc-setting-row">
-            <div>
-              <div class="cc-sys-title">10-Foot UI Text &amp; Card Scale</div>
-              <div class="cc-sys-sub">Enlarge text and touch targets for couch distance on 4K TVs</div>
-            </div>
-            <div class="cc-sys-row-actions">
-              ${([90, 100, 115, 130] as const)
-                .map(
-                  (pct) => `
-                <button type="button"
-                        class="cc-btn cc-btn-sm ${this.uiScalePct === pct ? 'cc-btn-active-green' : ''}"
-                        data-cc-focusable="true"
-                        data-cc-focus-key="oobe-scale-${pct}"
-                        data-cc-oobe-scale="${pct}">
-                  ${pct}%
-                </button>
-              `
-                )
-                .join('')}
-            </div>
-          </div>
-        </div>
-      `;
-    } else if (this.oobeStep === 2) {
-      stepBody = `
-        <div class="cc-oobe-panel">
-          <div class="cc-oobe-pad-head">
-            <span class="cc-badge-pill ${tvAudioReady ? 'is-good' : 'is-warn'}">${tvAudioReady ? '✓ Preferred TV Audio Pinned' : 'Select your TV / Headset Speaker'}</span>
+            <span class="cc-badge-pill ${prefOutId ? 'is-good' : 'is-warn'}">${prefOutId ? '✓ Main speaker saved' : 'Pick where sound should play'}</span>
             <button type="button"
                     class="cc-btn cc-btn-sm cc-btn-primary"
                     data-cc-focusable="true"
                     data-cc-focus-key="oobe-audio-chime"
                     data-cc-action="oobe-audio-chime">
-              🔊 Test Chime
+              🔊 Test Sound
             </button>
           </div>
           <div class="cc-oobe-audio-list">
@@ -6961,7 +8463,7 @@ export class CouchCordHud {
                             data-cc-audio-name="${escapeAttr(dev.name)}">
                       <div class="cc-sys-meta cc-text-left">
                         <div class="cc-sys-title">🔊 ${escapeHtml(dev.name)}</div>
-                        <div class="cc-sys-sub">${dev.isDefault ? 'Active Windows Default' : 'Click to set active output'}</div>
+                        <div class="cc-sys-sub">${dev.isDefault ? 'Currently playing' : 'Select to play here'}</div>
                       </div>
                       <span class="cc-badge-pill ${dev.isDefault ? 'is-good' : ''}">${dev.isDefault ? 'Active' : 'Use'}</span>
                     </button>
@@ -6973,118 +8475,86 @@ export class CouchCordHud {
                             data-cc-pin-audio-id="${escapeAttr(dev.id)}"
                             data-cc-pin-audio-name="${escapeAttr(dev.name)}"
                             data-cc-pin-active="${isPinned ? 'true' : 'false'}">
-                      ${isPinned ? '★ Pinned' : '★ Pin TV'}
+                      ${isPinned ? '★ Main speaker' : '☆ Make main'}
                     </button>
                   </div>
                 `;
                     })
                     .join('')
-                : '<div class="cc-empty-inline">Scanning audio playback outputs...</div>'
+                : '<div class="cc-empty-inline">Looking for speakers…</div>'
             }
           </div>
-          <div class="cc-setting-row" style="margin-top:10px;">
+
+          <div class="cc-setting-row cc-oobe-fit-row"
+               data-cc-focusable="true"
+               data-cc-focus-key="oobe-safe-zone"
+               data-cc-setting-slider="safe-zone"
+               title="D-Pad Left / Right adjusts screen edge margin">
             <div>
-              <div class="cc-sys-title">Controller Audio Hijack Guard</div>
-              <div class="cc-sys-sub">Automatically restores TV audio if DualSense speaker/jack steals default output</div>
-            </div>
-            ${this.renderConsoleToggle({
-              isOn: this.audioHijackGuard,
-              focusKey: 'oobe-hijack-guard',
-              action: 'set-audio-hijack-guard'
-            })}
-          </div>
-        </div>
-      `;
-    } else if (this.oobeStep === 3) {
-      const pad = this.nativePad;
-      const gyroLine = pad?.hasGyro
-        ? `Gyro IMU: X ${pad.gyroX} • Y ${pad.gyroY} • Z ${pad.gyroZ}`
-        : pad?.connected
-        ? 'XInput Pad: Right-Stick Precision Air Mouse Active'
-        : 'Waiting for controller IMU telemetry...';
-      stepBody = `
-        <div class="cc-oobe-panel">
-          <div class="cc-oobe-pad-head">
-            <span class="cc-badge-pill is-good" data-cc-pad-gyro="true">${escapeHtml(gyroLine)}</span>
-            <span class="cc-badge-pill">Zero Bias: (${this.gyroBias.x}, ${this.gyroBias.y}, ${this.gyroBias.z})</span>
-          </div>
-          <div class="cc-setting-row">
-            <div>
-              <div class="cc-sys-title">Rest-State Drift Calibration</div>
-              <div class="cc-sys-sub">${escapeHtml(this.gyroStatusMsg || 'Set controller flat on a table or lap and hold still before calibrating.')}</div>
+              <div class="cc-sys-title">TV screen fit</div>
+              <div class="cc-sys-sub">If your TV cuts off the edges, press Left / Right until the blue corners are visible (${this.tvSafeZonePct.toFixed(1)}%).</div>
             </div>
             <div class="cc-sys-row-actions">
-              <button type="button"
-                      class="cc-btn cc-btn-primary"
-                      data-cc-focusable="true"
-                      data-cc-focus-key="oobe-gyro-calibrate"
-                      data-cc-action="oobe-gyro-calibrate"
-                      ${this.gyroCalibrating ? 'disabled' : ''}>
-                ${this.gyroCalibrating ? 'Calibrating...' : 'Calibrate Zero'}
-              </button>
-              <button type="button"
-                      class="cc-btn"
-                      data-cc-focusable="true"
-                      data-cc-focus-key="oobe-gyro-test"
-                      data-cc-action="toggle-air-mouse">
-                🖱️ Test Air Mouse
-              </button>
+              <button type="button" class="cc-mini-btn" data-cc-action="safe-zone-down" aria-label="Decrease edge margin">−</button>
+              <span class="cc-badge-pill">${this.tvSafeZonePct.toFixed(1)}%</span>
+              <button type="button" class="cc-mini-btn" data-cc-action="safe-zone-up" aria-label="Increase edge margin">+</button>
             </div>
           </div>
-          <div class="cc-setting-row">
+
+          <div class="cc-setting-row" style="margin-top:12px;">
             <div>
-              <div class="cc-sys-title">Gyro Sensitivity</div>
-              <div class="cc-sys-sub">Controls pointer travel speed during Air Mouse</div>
+              <div class="cc-sys-title">Text &amp; button size</div>
+              <div class="cc-sys-sub">Make everything easier to read from the couch.</div>
             </div>
-            <div class="cc-meter-bar-row">
-              <button type="button" class="cc-mini-btn" data-cc-focusable="true" data-cc-focus-key="oobe-gyro-sens-down" data-cc-action="oobe-gyro-sens-down">−</button>
-              <span class="cc-slider-pill">${this.gyroSensitivity.toFixed(1)}x</span>
-              <button type="button" class="cc-mini-btn" data-cc-focusable="true" data-cc-focus-key="oobe-gyro-sens-up" data-cc-action="oobe-gyro-sens-up">+</button>
+            <div class="cc-sys-row-actions">
+              ${([90, 100, 115, 130] as const)
+                .map(
+                  (pct) => `
+                <button type="button"
+                        class="cc-btn cc-btn-sm ${this.uiScalePct === pct ? 'cc-btn-primary' : ''}"
+                        data-cc-focusable="true"
+                        data-cc-focus-key="oobe-scale-${pct}"
+                        data-cc-oobe-scale="${pct}">
+                  ${pct}%
+                </button>
+              `
+                )
+                .join('')}
             </div>
-          </div>
-          <div class="cc-setting-row">
-            <div>
-              <div class="cc-sys-title">Invert Vertical Gyro Axis (Y)</div>
-              <div class="cc-sys-sub">Flip up/down pitch direction for Air Mouse movement</div>
-            </div>
-            ${this.renderConsoleToggle({
-              isOn: this.gyroInvertY,
-              focusKey: 'oobe-gyro-invert',
-              action: 'oobe-gyro-invert'
-            })}
           </div>
         </div>
       `;
     } else {
-      const spAuthed = Boolean(this.spotifySnap?.authenticated);
       stepBody = `
         <div class="cc-oobe-panel">
           <div class="cc-setting-row">
             <div>
-              <div class="cc-sys-title">Discord Account</div>
-              <div class="cc-sys-sub">${this.lastSnapshot.authenticated ? `Signed in as ${escapeHtml(this.lastSnapshot.selfName || 'Discord Player')}` : 'Discord sign-in opens automatically behind the console HUD'}</div>
+              <div class="cc-sys-title">Discord account</div>
+              <div class="cc-sys-sub">${this.lastSnapshot.authenticated ? `Signed in as ${escapeHtml(this.lastSnapshot.selfName || 'you')}.` : 'Sign in to Discord to see friends and join voice.'}</div>
             </div>
-            <span class="cc-badge-pill ${this.lastSnapshot.authenticated ? 'is-good' : 'is-warn'}">
-              ${this.lastSnapshot.authenticated ? '✓ Signed In' : 'Sign-In Ready'}
-            </span>
+            ${
+              this.lastSnapshot.authenticated
+                ? '<span class="cc-badge-pill is-good">✓ Signed in</span>'
+                : '<button type="button" class="cc-btn cc-btn-sm cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="oobe-signin" data-cc-action="open-discord-signin">Sign In to Discord</button>'
+            }
           </div>
           <div class="cc-setting-row">
             <div>
-              <div class="cc-sys-title">Spotify Web Player</div>
-              <div class="cc-sys-sub">${spAuthed ? 'Authenticated & synced for Voice Hub playback' : 'Optional sign-in directly to accounts.spotify.com'}</div>
+              <div class="cc-sys-title">Spotify (optional)</div>
+              <div class="cc-sys-sub">${spAuthed ? 'Connected. Music controls are ready on the Music tab.' : 'Connect only if you want music controls inside CouchCord.'}</div>
             </div>
             <button type="button"
                     class="cc-btn cc-btn-sm ${spAuthed ? 'cc-btn-active-green' : 'cc-btn-primary'}"
                     data-cc-focusable="true"
                     data-cc-focus-key="oobe-sp-login"
                     data-cc-action="sp-open-login">
-              ${spAuthed ? '✓ Re-Open Spotify' : 'Sign In to Spotify'}
+              ${spAuthed ? '✓ Connected' : 'Connect Spotify'}
             </button>
           </div>
           <div class="cc-setting-row">
             <div>
-              <div class="cc-sys-title">Start on Windows Boot</div>
-              <div class="cc-sys-sub">Launch CouchCord silently or in Console Shell when signing into Windows</div>
+              <div class="cc-sys-title">Start with Windows</div>
+              <div class="cc-sys-sub">Open CouchCord quietly when you sign in to Windows.</div>
             </div>
             ${this.renderConsoleToggle({
               isOn: autoBootReady,
@@ -7095,8 +8565,8 @@ export class CouchCordHud {
           </div>
           <div class="cc-setting-row">
             <div>
-              <div class="cc-sys-title">Couch Shell Mode (Fullscreen Console Boot)</div>
-              <div class="cc-sys-sub">Boot straight into TV fullscreen HUD with 1-click Exit to Desktop anytime</div>
+              <div class="cc-sys-title">Full-screen console mode</div>
+              <div class="cc-sys-sub">Start on the couch welcome screen. Desktop view stays one button away.</div>
             </div>
             ${this.renderConsoleToggle({
               isOn: this.couchShellMode,
@@ -7108,28 +8578,20 @@ export class CouchCordHud {
       `;
     }
 
-    const overscanBrackets =
-      this.oobeStep === 1
-        ? `
-      <div class="cc-overscan-frame" aria-hidden="true">
-        <span class="cc-corner tl"></span>
-        <span class="cc-corner tr"></span>
-        <span class="cc-corner bl"></span>
-        <span class="cc-corner br"></span>
-      </div>
-    `
-        : '';
-
     return `
-      <div id="couchcord-guide-modal" class="cc-modal-backdrop" role="dialog" aria-label="CouchCord Console Setup Wizard">
-        ${overscanBrackets}
+      ${
+        this.oobeStep === 1
+          ? `<div class="cc-overscan-frame" aria-hidden="true"><span class="cc-corner tl"></span><span class="cc-corner tr"></span><span class="cc-corner bl"></span><span class="cc-corner br"></span></div>`
+          : ''
+      }
+      <div id="couchcord-guide-modal" class="cc-modal-backdrop" role="dialog" aria-label="Set up CouchCord">
         <div class="cc-modal cc-guide-modal cc-oobe-modal">
           <div class="cc-oobe-head">
             <div>
-              <div class="cc-modal-title">Console Setup &amp; Calibration</div>
+              <div class="cc-modal-title">Set up CouchCord</div>
               <div class="cc-modal-sub">${escapeHtml(stepTitles[this.oobeStep])}</div>
             </div>
-            <span class="cc-badge-pill">Step ${this.oobeStep + 1} / 5</span>
+            <span class="cc-badge-pill">Step ${this.oobeStep + 1} of 3</span>
           </div>
 
           <div class="cc-oobe-stepper">
@@ -7157,12 +8619,12 @@ export class CouchCordHud {
                 : ''
             }
             ${
-              this.oobeStep < 4
-                ? `<button type="button" class="cc-btn cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="guide-next" data-cc-oobe-next="true">Next Step →</button>`
-                : `<button type="button" class="cc-btn cc-btn-active-green" data-cc-focusable="true" data-cc-focus-key="guide-close" data-cc-guide-close="true">Finish Setup (✕)</button>`
+              this.oobeStep < 2
+                ? `<button type="button" class="cc-btn cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="guide-next" data-cc-oobe-next="true">Next →</button>`
+                : `<button type="button" class="cc-btn cc-btn-active-green" data-cc-focusable="true" data-cc-focus-key="guide-close" data-cc-guide-finish="true">${readyToFinish ? 'Finish Setup' : 'Finish for now'}</button>`
             }
             <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="guide-skip" data-cc-guide-close="true">
-              Close (○)
+              Close for now (○)
             </button>
           </div>
         </div>
@@ -7227,7 +8689,9 @@ export class CouchCordHud {
             ${
               friend.isGroup
                 ? `<button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="dm-sync-btn" data-cc-group-sync="${escapeAttr(friend.id)}">Sync Members</button>`
-                : `<button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="dm-ping-btn" data-cc-dm-ping="${escapeAttr(friend.id)}">Quick Ping</button>`
+                : `<button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="dm-ping-btn" data-cc-dm-ping="${escapeAttr(friend.id)}">Quick Ping</button>
+                  <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="dm-remove-btn" data-cc-dm-remove="${escapeAttr(friend.id)}">Remove Friend</button>
+                  <button type="button" class="cc-btn cc-btn-danger" data-cc-focusable="true" data-cc-focus-key="dm-block-btn" data-cc-dm-block="${escapeAttr(friend.id)}">Block</button>`
             }
             <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="dm-close-btn" data-cc-dm-close="true">
               Close (○)
@@ -7642,12 +9106,107 @@ export class CouchCordHud {
       this.closeUninstallModal();
       return;
     }
+    if (target.id === 'couchcord-capture-modal') {
+      this.closeCaptureStudio();
+      return;
+    }
+    if (target.id === 'couchcord-drawer-backdrop') {
+      this.closeDrawer();
+      return;
+    }
+
+    const radialBtn = target.closest<HTMLElement>('[data-cc-radial-action]');
+    if (radialBtn) {
+      const rAction = normalizeRadialAction(radialBtn.getAttribute('data-cc-radial-action') || '');
+      sfx.select();
+      this.radialOpen = false;
+      this.render(this.lastSnapshot);
+      switch (rAction) {
+        case 'toggle-mute':
+          this.bridge.toggleSelfMute();
+          return;
+        case 'toggle-deafen':
+          this.bridge.toggleSelfDeafen();
+          return;
+        case 'alt-enter':
+          void ipc.dispatchCouchAction?.('alt_enter');
+          this.pushToast('Alt+Enter', 'Fullscreen toggle sent', 'blurple');
+          return;
+        case 'toggle-hud':
+          this.onRequestDismiss?.();
+          return;
+        case 'cap-screenshot':
+          void ipc.takeScreenshot().then((res) => {
+            if (res) {
+              const name = typeof res === 'string' ? res.split(/[/\\]/).pop() || res : res.fileName;
+              this.pushToast('Screenshot Saved', name, 'green');
+            } else {
+              this.pushToast('Screenshot Failed', ipc.getLastError() || 'Unavailable', 'rose');
+            }
+          });
+          return;
+        case 'cap-save-replay': {
+          const clipSec = Math.max(30, Math.min(60, this.replayStatus.bufferSeconds || 60));
+          void ipc.saveReplayNow(clipSec).then((res) => {
+            if (res) {
+              const name = typeof res === 'string' ? res.split(/[/\\]/).pop() || res : res.fileName;
+              this.pushToast(`Clipped Last ${clipSec}s`, name, 'green');
+            } else {
+              this.pushToast('Replay Save Failed', ipc.getLastError() || 'Start buffer first', 'rose');
+            }
+          });
+          return;
+        }
+        case 'drawer-toggle':
+          this.captureStudioOpen = false;
+          this.drawerOpen = !this.drawerOpen;
+          this.render(this.lastSnapshot);
+          return;
+        case 'open-capture-studio':
+          this.openCaptureStudio();
+          return;
+        case 'audio-profile-night':
+          void ipc.applyCouchAudioProfile('late_night_headset').then((saved) => {
+            if (saved) this.couchAudio = saved;
+            this.pushToast('Audio Profile', 'Late Night Headset active', 'green');
+            this.render(this.lastSnapshot);
+          });
+          return;
+        case 'wake-tv-cec':
+          void ipc.wakeTvCec().then((res) => {
+            this.pushToast('HDMI-CEC', res?.message || 'Wake signal sent', res?.ok === false ? 'rose' : 'green');
+          });
+          return;
+        case 'refocus-game':
+          void ipc.refocusActiveGame();
+          return;
+        case 'toggle-air-mouse':
+          this.standaloneOverlay = false;
+          void ipc.setAirMouseEnabled(true);
+          return;
+        case 'cycle-audio-output': {
+          const outs = this.systemSnap?.audioOutputs || [];
+          if (outs.length > 0) {
+            const idx = outs.findIndex((o) => o.isDefault);
+            const nextOut = outs[(idx + 1) % outs.length];
+            if (nextOut) {
+              void ipc.setDefaultAudioDevice(nextOut.id);
+              this.pushToast('Audio Output', nextOut.name, 'blurple');
+            }
+          }
+          return;
+        }
+        default:
+          return;
+      }
+    }
 
     // 1a. Settings category sidebar & header pad shortcut
     const settingsJump = target.closest<HTMLElement>('[data-cc-settings-jump]');
     if (settingsJump) {
       const cat = (settingsJump.getAttribute('data-cc-settings-jump') || 'controller') as SettingsCategoryId;
       this.settingsCategory = cat;
+      this.settingsAdvancedOpen = false;
       this.activeTab = 'settings';
       this.onTabActivated();
       return;
@@ -7656,20 +9215,23 @@ export class CouchCordHud {
     const settingsCatBtn = target.closest<HTMLElement>('[data-cc-settings-cat]');
     if (settingsCatBtn) {
       const cat = (settingsCatBtn.getAttribute('data-cc-settings-cat') || 'controller') as SettingsCategoryId;
-      if (this.settingsCategory !== cat) {
-        this.settingsCategory = cat;
-        this.studioCaptureSource = null;
-        sfx.tab();
-        this.lastFocusedKey = `set-cat-${cat}`;
-        if (cat === 'controller') {
-          this.loadControllerStudioData();
-          if (this.gameLibrary.length === 0) {
-            this.loadGameLibrary(false);
-          }
+      const hiddenCat = cat === 'memory' || cat === 'wireless' || cat === 'profile';
+      this.settingsCategory = cat;
+      this.settingsAdvancedOpen = false;
+      this.studioCaptureSource = null;
+      sfx.tab();
+      this.lastFocusedKey = hiddenCat ? 'settings-back-system' : `set-cat-${cat}`;
+      if (cat === 'controller') {
+        this.loadControllerStudioData();
+        if (this.gameLibrary.length === 0) {
+          this.loadGameLibrary(false);
         }
-        this.syncControllerStream();
-        this.render(this.lastSnapshot);
+      } else if (cat === 'system') {
+        this.displayDevicesLoaded = false;
       }
+      this.syncControllerStream();
+      this.lastRenderSig = '';
+      this.render(this.lastSnapshot);
       return;
     }
 
@@ -7700,6 +9262,35 @@ export class CouchCordHud {
       const preset = stPresetBtn.getAttribute('data-cc-studio-preset') || 'balanced';
       sfx.select();
       this.applyStudioPreset(preset);
+      return;
+    }
+    const stRadialCycle = target.closest<HTMLElement>('[data-cc-studio-radial-cycle]');
+    if (stRadialCycle) {
+      const idx = Number(stRadialCycle.getAttribute('data-cc-studio-radial-cycle') || -1);
+      if (idx < 0) return;
+      sfx.select();
+      this.mutateActiveProfile((p) => {
+        if (!p.radialMenus || p.radialMenus.length === 0) {
+          p.radialMenus = [
+            {
+              id: 'quick-actions',
+              name: 'Quick Actions',
+              trigger: 'hold_share',
+              slices: DEFAULT_RADIAL_SLICES.map((s) => ({ ...s }))
+            }
+          ];
+        }
+        const slices = p.radialMenus[0].slices;
+        const targetSlice = slices[idx];
+        if (!targetSlice) return;
+        const currentAction = normalizeRadialAction(targetSlice.action);
+        const currentIdx = RADIAL_EDITOR_ACTIONS.findIndex((a) => a.action === currentAction);
+        const next = RADIAL_EDITOR_ACTIONS[(currentIdx + 1) % RADIAL_EDITOR_ACTIONS.length];
+        if (!next) return;
+        targetSlice.action = next.action;
+        targetSlice.label = next.label;
+        targetSlice.icon = next.icon;
+      });
       return;
     }
     const stFixDriftBtn = target.closest<HTMLElement>('[data-cc-studio-fix-drift]');
@@ -7750,13 +9341,60 @@ export class CouchCordHud {
       }, `Output mode: ${mode === 'passthrough' ? 'Native Passthrough' : mode === 'virtual_x360' ? 'Virtual Xbox 360' : 'Virtual DS4'}`);
       return;
     }
+    const stPadBtn = target.closest<HTMLElement>('[data-cc-studio-select-pad]');
+    if (stPadBtn) {
+      const key = (stPadBtn.getAttribute('data-cc-studio-select-pad') || '').trim().toLowerCase();
+      if (key) {
+        sfx.select();
+        this.studioSelectedPadKey = key;
+        this.studioCaptureSource = null;
+        this.render(this.lastSnapshot);
+      }
+      return;
+    }
+    const stUnbindBtn = target.closest<HTMLElement>('[data-cc-studio-unbind-pad]');
+    if (stUnbindBtn && this.controllerStore) {
+      const key = (stUnbindBtn.getAttribute('data-cc-studio-unbind-pad') || '').trim().toLowerCase();
+      if (key) {
+        sfx.select();
+        const nextStore = structuredClone(this.controllerStore);
+        nextStore.controllerBindings = (nextStore.controllerBindings || []).filter(
+          (b) => b.controllerId.trim().toLowerCase() !== key
+        );
+        this.commitControllerStore(nextStore, 'Controller unpinned — using global profile fallback');
+      }
+      return;
+    }
     const stProfBtn = target.closest<HTMLElement>('[data-cc-studio-select-profile]');
     if (stProfBtn && this.controllerStore) {
       const id = stProfBtn.getAttribute('data-cc-studio-select-profile') || '';
-      if (id && id !== this.controllerStore.activeProfileId) {
+      const profile = this.controllerStore.profiles.find((p) => p.id === id);
+      if (!id || !profile) return;
+      const selectedPad = this.getSelectedStudioPad();
+      const selectedKey = selectedPad ? this.padKeyOf(selectedPad) : '';
+      const nextStore = structuredClone(this.controllerStore);
+      const bindings = nextStore.controllerBindings || [];
+      if (selectedPad && selectedKey) {
+        const alreadyBound = bindings.some(
+          (b) => b.controllerId.trim().toLowerCase() === selectedKey && b.profileId === id
+        );
+        if (!alreadyBound) {
+          sfx.select();
+          this.studioCaptureSource = null;
+          nextStore.controllerBindings = bindings.filter(
+            (b) => b.controllerId.trim().toLowerCase() !== selectedKey
+          );
+          nextStore.controllerBindings.push({ controllerId: selectedKey, profileId: id });
+          this.commitControllerStore(
+            nextStore,
+            `${profile.name} assigned to ${selectedPad.name || 'controller'}`
+          );
+        }
+      } else if (nextStore.activeProfileId !== id) {
         sfx.select();
         this.studioCaptureSource = null;
-        this.commitControllerStore({ ...this.controllerStore, activeProfileId: id });
+        nextStore.activeProfileId = id;
+        this.commitControllerStore(nextStore, `Active profile: ${profile.name}`);
       }
       return;
     }
@@ -7768,6 +9406,22 @@ export class CouchCordHud {
         this.studioCaptureSource = this.studioCaptureSource === src ? null : src;
         this.render(this.lastSnapshot);
       }
+      return;
+    }
+    const stCaptureOsk = target.closest<HTMLElement>('[data-cc-studio-capture-osk]');
+    if (stCaptureOsk) {
+      if (!this.studioCaptureSource) return;
+      sfx.select();
+      this.osk.open(null, {
+        targetLabel: 'Key to bind (e.g. F10, Space, Enter, E)',
+        onFocusReset: (key) => this.onFocusRestore?.(key ?? 'osk-start'),
+        onClose: () => this.onFocusRestore?.('studio-chip-type-key'),
+        onSubmitText: (txt) => {
+          const label = this.normalizeStudioKey(txt);
+          if (!label) return;
+          this.applyStudioBinding('keyboard_key', label);
+        }
+      });
       return;
     }
     const stBindChip = target.closest<HTMLElement>('[data-cc-studio-bind-kind]');
@@ -7808,6 +9462,38 @@ export class CouchCordHud {
           p.macros = p.macros.filter((m) => m.id !== id);
           p.mappings = p.mappings.filter((m) => m.macroId !== id);
         }, 'Macro deleted');
+      }
+      return;
+    }
+    const stMacroBind = target.closest<HTMLElement>('[data-cc-studio-macro-bind]');
+    if (stMacroBind) {
+      const [macroId, source] = (stMacroBind.getAttribute('data-cc-studio-macro-bind') || '').split(':');
+      if (macroId && source) {
+        sfx.select();
+        this.mutateActiveProfile((p) => {
+          const already = p.mappings.some(
+            (m) =>
+              m.source === source &&
+              m.targetKind === 'macro' &&
+              (m.macroId === macroId || m.targetValue === macroId)
+          );
+          p.mappings = p.mappings.filter((m) => m.source !== source);
+          if (!already) {
+            p.mappings.push({
+              source,
+              targetKind: 'macro',
+              targetValue: macroId,
+              macroId
+            });
+          } else {
+            p.mappings.push({
+              source,
+              targetKind: 'unbound',
+              targetValue: '',
+              macroId: null
+            });
+          }
+        }, 'Updated macro trigger');
       }
       return;
     }
@@ -7854,6 +9540,21 @@ export class CouchCordHud {
             });
           }
         });
+      } else if (kind === 'launch_application') {
+        sfx.select();
+        this.osk.open(null, {
+          targetLabel: 'App executable (e.g. notepad.exe or C:\\Apps\\Game\\Game.exe)',
+          onFocusReset: (key) => this.onFocusRestore?.(key ?? 'osk-start'),
+          onClose: () => this.onFocusRestore?.('studio-mstep-app'),
+          onSubmitText: (txt) => {
+            const clean = txt.trim();
+            if (!clean) return;
+            this.mutateActiveProfile((p) => {
+              const m = p.macros.find((item) => item.id === id);
+              if (m) m.steps.push({ action: 'launch_application', value: clean, delayMs: 0 });
+            });
+          }
+        });
       } else if (kind === 'mouse_click') {
         sfx.select();
         this.mutateActiveProfile((p) => {
@@ -7866,7 +9567,31 @@ export class CouchCordHud {
           const m = p.macros.find((item) => item.id === id);
           if (m) m.steps.push({ action: 'wait_ms', value: '50', delayMs: 50 });
         });
+      } else if (kind === 'couch_action') {
+        sfx.select();
+        this.mutateActiveProfile((p) => {
+          const m = p.macros.find((item) => item.id === id);
+          if (m) m.steps.push({ action: 'couch_action', value: 'discord_mute_toggle', delayMs: 0 });
+        });
       }
+      return;
+    }
+    const stMacroLib = target.closest<HTMLElement>('[data-cc-studio-mlib]');
+    if (stMacroLib) {
+      const action = stMacroLib.getAttribute('data-cc-studio-mlib') || '';
+      const name = stMacroLib.getAttribute('data-cc-studio-mlib-name') || action;
+      if (!action) return;
+      sfx.select();
+      const id = `macro-cc-${action}-${Date.now()}`;
+      this.studioMacroEditId = id;
+      this.mutateActiveProfile((p) => {
+        p.macros.push({
+          id,
+          name,
+          mode: 'on_press',
+          steps: [{ action: 'couch_action', value: action, delayMs: 0 }]
+        });
+      }, `Added "${name}" macro`);
       return;
     }
     const stRgbBtn = target.closest<HTMLElement>('[data-cc-studio-rgb]');
@@ -7948,7 +9673,7 @@ export class CouchCordHud {
     // 2. Guide / OOBE modal buttons
     const oobeStepBtn = target.closest<HTMLElement>('[data-cc-oobe-step]');
     if (oobeStepBtn) {
-      const nextStep = Math.max(0, Math.min(4, Number(oobeStepBtn.getAttribute('data-cc-oobe-step') || '0'))) as 0 | 1 | 2 | 3 | 4;
+      const nextStep = Math.max(0, Math.min(2, Number(oobeStepBtn.getAttribute('data-cc-oobe-step') || '0'))) as 0 | 1 | 2;
       sfx.tab();
       this.oobeStep = nextStep;
       this.lastFocusedKey = `guide-step-${nextStep}`;
@@ -7957,15 +9682,15 @@ export class CouchCordHud {
     }
     if (target.closest('[data-cc-oobe-prev]')) {
       sfx.nav();
-      this.oobeStep = Math.max(0, this.oobeStep - 1) as 0 | 1 | 2 | 3 | 4;
+      this.oobeStep = Math.max(0, this.oobeStep - 1) as 0 | 1 | 2;
       this.lastFocusedKey = this.oobeStep === 0 ? 'guide-next' : 'guide-prev';
       this.render(this.lastSnapshot);
       return;
     }
     if (target.closest('[data-cc-oobe-next]')) {
       sfx.select();
-      this.oobeStep = Math.min(4, this.oobeStep + 1) as 0 | 1 | 2 | 3 | 4;
-      this.lastFocusedKey = this.oobeStep === 4 ? 'guide-close' : 'guide-next';
+      this.oobeStep = Math.min(2, this.oobeStep + 1) as 0 | 1 | 2;
+      this.lastFocusedKey = this.oobeStep === 2 ? 'guide-close' : 'guide-next';
       this.render(this.lastSnapshot);
       return;
     }
@@ -7977,8 +9702,13 @@ export class CouchCordHud {
       this.pushToast('10-Foot UI Scale', `${scalePct}% applied`, 'green');
       return;
     }
-    if (target.closest('[data-cc-guide-close]')) {
+    if (target.closest('[data-cc-guide-finish]')) {
       sfx.select();
+      this.closeGuideModal(true);
+      return;
+    }
+    if (target.closest('[data-cc-guide-close]')) {
+      sfx.nav();
       this.closeGuideModal();
       return;
     }
@@ -8043,22 +9773,163 @@ export class CouchCordHud {
         });
       } else if (modal.kind === 'quit-couchcord') {
         if (mode === 'alt') {
+          void ipc.quitApp();
+        } else {
           if (this.onRequestDismiss) {
             this.onRequestDismiss();
           } else {
             void ipc.setHudMode('HIDDEN');
           }
-        } else {
-          void ipc.quitApp();
         }
+      } else if (modal.kind === 'delete-capture' && modal.targetPath) {
+        const path = modal.targetPath;
+        this.captureBusyAction = 'delete';
+        this.render(this.lastSnapshot);
+        void ipc.deleteCapture(path).then((ok) => {
+          this.captureBusyAction = null;
+          if (ok) {
+            this.captures = this.captures.filter((c) => c.path !== path);
+            if (this.captureTrimTargetPath === path) this.captureTrimTargetPath = null;
+            if (this.capturePreviewPath === path) this.capturePreviewPath = null;
+            if (this.mediaPlayerItem?.path === path) this.closeMediaPlayer();
+            this.pushToast('Capture Deleted', path.split(/[/\\]/).pop() || path, 'blurple');
+          } else {
+            this.pushToast('Delete Failed', ipc.getLastError() || 'Could not delete file', 'rose');
+          }
+          this.render(this.lastSnapshot);
+        });
+      } else if (modal.kind === 'delete-profile' && modal.targetId) {
+        if (!this.controllerStore || this.controllerStore.profiles.length <= 1) return;
+        const delId = modal.targetId;
+        const nextStore = structuredClone(this.controllerStore);
+        nextStore.profiles = nextStore.profiles.filter((p) => p.id !== delId);
+        nextStore.controllerBindings = (nextStore.controllerBindings || []).filter(
+          (b) => b.profileId !== delId
+        );
+        nextStore.activeProfileId = nextStore.profiles[0].id;
+        if (nextStore.desktopProfileId === delId) {
+          nextStore.desktopProfileId = nextStore.profiles[0].id;
+        }
+        this.commitControllerStore(nextStore, 'Profile deleted');
+      } else if (modal.kind === 'remove-custom-game' && modal.targetId) {
+        const id = modal.targetId;
+        const title = modal.targetLabel || 'Game';
+        if (this.gameManageTargetId === id) {
+          this.gameManageTargetId = null;
+          this.lastFocusedKey = this.preModalFocusKey ?? 'games-add-custom';
+          this.preModalFocusKey = null;
+        }
+        void ipc.removeCustomGame(id).then(() => {
+          this.gameLibrary = this.gameLibrary.filter((g) => g.id !== id);
+          this.gameCovers.delete(id);
+          this.pushToast('Removed Custom Game', title, 'rose');
+          this.render(this.lastSnapshot);
+        });
+      } else if ((modal.kind === 'friend-remove' || modal.kind === 'friend-block') && modal.targetId) {
+        const id = modal.targetId;
+        const name = modal.targetLabel || id;
+        const isBlock = modal.kind === 'friend-block';
+        const ok = isBlock ? this.bridge.blockFriend(id) : this.bridge.removeFriend(id);
+        if (this.dmChatTargetId === id) {
+          this.dmChatTargetId = null;
+          this.messageSearchQuery = '';
+        }
+        if (this.dmActionTargetId === id) this.dmActionTargetId = null;
+        this.pushToast(
+          isBlock ? 'Friend Blocked' : 'Friend Removed',
+          ok
+            ? isBlock
+              ? `${name} blocked`
+              : `${name} removed`
+            : `Could not ${isBlock ? 'block' : 'remove'} ${name} in Discord`,
+          ok ? (isBlock ? 'rose' : 'green') : 'rose'
+        );
+        this.lastFocusedKey = isBlock ? 'fr-tab-blocked' : 'fr-tab-recent';
+        this.render(this.lastSnapshot);
+        this.onFocusRestore?.(this.lastFocusedKey);
       } else if (modal.kind === 'confirm-display') {
         void sysIpc.confirmDisplayMode?.().then(() => {
           this.pushToast('Display Mode Confirmed', modal.title.replace('Keep ', '').replace('?', ''), 'green');
           this.refreshSystemSnapshot();
         });
+      } else if (modal.kind === 'studio-new-profile-port') {
+        const clean = (modal.newProfileName || '').trim();
+        if (!clean || !this.controllerStore) return;
+        const base = this.getActiveStudioProfile();
+        if (!base) return;
+        const nextStore = structuredClone(this.controllerStore);
+        const copy = structuredClone(base);
+        copy.id = `prof-${Date.now()}`;
+        copy.name = clean;
+        const selectedGuardPad = this.getSelectedStudioPad();
+        const inputKind = (selectedGuardPad?.kind || '').toLowerCase();
+        if (inputKind === 'xinput') {
+          copy.outputMode = 'virtual_x360';
+          copy.hidePhysicalPad = true;
+        } else if (inputKind === 'ds4' || inputKind === 'dualsense') {
+          copy.outputMode = 'virtual_ds4';
+          copy.hidePhysicalPad = true;
+        }
+        if (mode === 'alt') {
+          copy.macros = [];
+          copy.mappings = copy.mappings.filter(
+            (m) => m.targetKind !== 'macro' && m.source !== 'mute' && !m.source.startsWith('ps_')
+          );
+        } else {
+          if (copy.macros.length === 0) {
+            const sysDefs: Array<[string, string, string, string]> = [
+              ['cc-sys-ps-mute', 'DualSense Mic -> Discord Mute', 'discord_mute_toggle', 'mute'],
+              ['cc-sys-ps-north', 'PS + Triangle -> Toggle HUD', 'toggle_hud', 'ps_north'],
+              ['cc-sys-ps-west', 'PS + Square -> On-Screen Keyboard', 'toggle_osk', 'ps_west'],
+              ['cc-sys-ps-south', 'PS + Cross -> Radial Action Wheel', 'open_radial', 'ps_south'],
+              ['cc-sys-ps-east', 'PS + Circle -> Toggle Air Mouse', 'toggle_air_mouse', 'ps_east'],
+              ['cc-sys-ps-share', 'PS + Share -> Create Studio', 'open_capture_studio', 'ps_share'],
+              ['cc-sys-share-clip', 'Share -> Save Quick Clip', 'quick_clip', 'share'],
+              ['cc-sys-ps-options', 'PS + Options -> Quick HUD Drawer', 'open_quick_drawer', 'ps_options']
+            ];
+            for (const [id, mName, act, src] of sysDefs) {
+              copy.macros.push({
+                id,
+                name: mName,
+                mode: 'on_press',
+                steps: [{ action: 'couch_action', value: act, delayMs: 0 }]
+              });
+              if (!copy.mappings.some((m) => m.source === src)) {
+                copy.mappings.push({
+                  source: src,
+                  targetKind: 'macro',
+                  targetValue: id,
+                  macroId: id
+                });
+              }
+            }
+          }
+        }
+        nextStore.profiles.push(copy);
+        if (selectedGuardPad) {
+          const key = this.padKeyOf(selectedGuardPad);
+          nextStore.controllerBindings = (nextStore.controllerBindings || []).filter(
+            (b) => b.controllerId.trim().toLowerCase() !== key
+          );
+          nextStore.controllerBindings.push({ controllerId: key, profileId: copy.id });
+        } else {
+          nextStore.activeProfileId = copy.id;
+        }
+        this.commitControllerStore(
+          nextStore,
+          mode === 'primary' ? `Created "${clean}" with ported macros` : `Created empty profile "${clean}"`
+        );
       } else if (modal.kind === 'force-kill-game') {
         void ipc.forceKillActiveGame().then((msg) => {
-          this.pushToast('Force Kill', msg || 'Terminated active game', 'rose');
+          if (msg !== null) {
+            this.pushToast('Force Kill', msg || 'Terminated active game', 'rose');
+          } else {
+            this.pushToast(
+              'Force Kill Failed',
+              ipc.getLastError() || 'No active game process could be terminated',
+              'rose'
+            );
+          }
           window.setTimeout(() => {
             this.refreshSystemSnapshot();
             this.loadGameLibrary(true);
@@ -8223,6 +10094,50 @@ export class CouchCordHud {
       if (fr) {
         this.closeDmModal();
         this.openQuickModal(fr);
+      }
+      return;
+    }
+    const dmRemove = target.closest<HTMLElement>('[data-cc-dm-remove]');
+    if (dmRemove) {
+      const id = dmRemove.getAttribute('data-cc-dm-remove') || '';
+      const fr = snap.friends.find((f) => f.id === id);
+      if (fr) {
+        const returnKey = this.preModalFocusKey || 'fr-tab-recent';
+        this.closeDmModal();
+        this.preModalFocusKey = returnKey;
+        this.confirmModal = {
+          title: 'Remove Friend?',
+          subtitle: `Remove ${fr.name} from your friends list? You can send a new request later.`,
+          confirmLabel: 'Remove Friend',
+          kind: 'friend-remove',
+          targetId: fr.id,
+          targetLabel: fr.name
+        };
+        this.lastFocusedKey = 'confirm-primary';
+        sfx.select();
+        this.render(this.lastSnapshot);
+      }
+      return;
+    }
+    const dmBlock = target.closest<HTMLElement>('[data-cc-dm-block]');
+    if (dmBlock) {
+      const id = dmBlock.getAttribute('data-cc-dm-block') || '';
+      const fr = snap.friends.find((f) => f.id === id);
+      if (fr) {
+        const returnKey = this.preModalFocusKey || 'fr-tab-recent';
+        this.closeDmModal();
+        this.preModalFocusKey = returnKey;
+        this.confirmModal = {
+          title: 'Block Friend?',
+          subtitle: `Block ${fr.name}? They won't be able to message or call you. You can unblock them later.`,
+          confirmLabel: 'Block',
+          kind: 'friend-block',
+          targetId: fr.id,
+          targetLabel: fr.name
+        };
+        this.lastFocusedKey = 'confirm-primary';
+        sfx.select();
+        this.render(this.lastSnapshot);
       }
       return;
     }
@@ -8558,6 +10473,24 @@ export class CouchCordHud {
       if (ok) this.bridge.syncFriendsDirectory('pending');
       return;
     }
+    const dirUnblock = target.closest<HTMLElement>('[data-cc-dir-unblock]');
+    if (dirUnblock) {
+      const idOrName = dirUnblock.getAttribute('data-cc-dir-unblock') || '';
+      const name = dirUnblock.getAttribute('data-cc-dir-name') || idOrName;
+      sfx.select();
+      const ok = this.bridge.unblockFriend(idOrName);
+      this.pushToast(
+        ok ? 'User Unblocked' : 'Unblock User',
+        ok ? `${name} unblocked` : `Unblock ${name} from Desktop View (Options)`,
+        ok ? 'green' : 'rose'
+      );
+      if (ok) {
+        this.lastFocusedKey = 'fr-tab-blocked';
+        this.render(this.lastSnapshot);
+        this.onFocusRestore?.(this.lastFocusedKey);
+      }
+      return;
+    }
 
     const membersBtn = target.closest<HTMLElement>('[data-cc-members-btn]');
     if (membersBtn) {
@@ -8580,6 +10513,7 @@ export class CouchCordHud {
       const chId = chanBtn.getAttribute('data-cc-select-channel') || '';
       const guildId = chanBtn.getAttribute('data-cc-channel-guild') || undefined;
       sfx.select();
+      this.messageSearchQuery = '';
       this.bridge.selectTextChannel(chId, guildId);
       return;
     }
@@ -8690,7 +10624,15 @@ export class CouchCordHud {
       if (id) {
         sfx.select();
         void sysIpc.launchOrFocusLauncher?.(id)?.then((msg) => {
-          this.pushToast(name, msg || 'Launched', msg ? 'green' : 'blurple');
+          if (msg !== null) {
+            this.pushToast(name, msg || 'Launched', 'green');
+          } else {
+            this.pushToast(
+              `${name} Failed`,
+              ipc.getLastError() || `Could not launch or focus ${name}`,
+              'rose'
+            );
+          }
           window.setTimeout(() => this.refreshSystemSnapshot(), 600);
         });
       }
@@ -8767,13 +10709,54 @@ export class CouchCordHud {
       return;
     }
 
+    const setPrimaryBtn = target.closest<HTMLElement>('[data-cc-set-primary]');
+    if (setPrimaryBtn) {
+      const deviceName = setPrimaryBtn.getAttribute('data-cc-set-primary') || '';
+      if (deviceName) {
+        sfx.select();
+        void ipc.setPrimaryDisplay(deviceName).then((res) => {
+          if (res) {
+            this.pushToast('Primary Monitor Updated', res.name || deviceName, 'green');
+            this.displayDevicesLoaded = false;
+            this.refreshSystemSnapshot();
+          } else {
+            this.pushToast('Monitor Switch Failed', ipc.getLastError() || 'Unable to set primary display', 'rose');
+          }
+        });
+      }
+      return;
+    }
+
+    const setDevHzBtn = target.closest<HTMLElement>('[data-cc-set-dev-hz]');
+    if (setDevHzBtn) {
+      const raw = setDevHzBtn.getAttribute('data-cc-set-dev-hz') || '';
+      const [deviceName, wStr, hStr, hzStr] = raw.split('|');
+      const w = Number(wStr);
+      const h = Number(hStr);
+      const hz = Number(hzStr);
+      if (deviceName && hz > 0) {
+        sfx.select();
+        void ipc.setDisplayModeFor(deviceName, w, h, hz).then((res) => {
+          if (res) {
+            this.pushToast('Refresh Rate Applied', `${w}×${h} @ ${hz}Hz`, 'green');
+            this.displayDevicesLoaded = false;
+            this.refreshSystemSnapshot();
+          } else {
+            this.pushToast('Refresh Rate Failed', ipc.getLastError() || 'Mode rejected by display', 'rose');
+          }
+        });
+      }
+      return;
+    }
+
     const launchGameBtn = target.closest<HTMLElement>('[data-cc-launch-game]');
     if (launchGameBtn) {
       const launchUri = launchGameBtn.getAttribute('data-cc-launch-game') || '';
+      const gameId = launchGameBtn.getAttribute('data-cc-game-id') || null;
       const title = launchGameBtn.getAttribute('data-cc-game-title') || 'Game';
       if (launchUri) {
         sfx.select();
-        void ipc.launchGame(launchUri).then((msg) => {
+        void ipc.launchGame(launchUri, gameId).then((msg) => {
           if (msg !== null) {
             this.pushToast('Launching Game', msg || title, 'green');
           } else {
@@ -8815,18 +10798,18 @@ export class CouchCordHud {
       const id = removeGameBtn.getAttribute('data-cc-remove-game') || '';
       const title = removeGameBtn.getAttribute('data-cc-game-title') || 'Game';
       if (id) {
-        sfx.nav();
-        if (this.gameManageTargetId === id) {
-          this.gameManageTargetId = null;
-          this.lastFocusedKey = this.preModalFocusKey ?? 'games-add-custom';
-          this.preModalFocusKey = null;
-        }
-        void ipc.removeCustomGame(id).then(() => {
-          this.gameLibrary = this.gameLibrary.filter((g) => g.id !== id);
-          this.gameCovers.delete(id);
-          this.pushToast('Removed Custom Game', title, 'rose');
-          this.render(this.lastSnapshot);
-        });
+        sfx.select();
+        this.preModalFocusKey = this.lastFocusedKey;
+        this.confirmModal = {
+          title: `Remove "${title}"?`,
+          subtitle: 'This removes the custom game shortcut from your library. The game files stay on your PC.',
+          confirmLabel: 'Remove Game',
+          kind: 'remove-custom-game',
+          targetId: id,
+          targetLabel: title
+        };
+        this.lastFocusedKey = 'confirm-cancel';
+        this.render(this.lastSnapshot);
       }
       return;
     }
@@ -8928,6 +10911,36 @@ export class CouchCordHud {
       return;
     }
 
+    const spDeviceBtn = target.closest<HTMLElement>('[data-cc-sp-device]');
+    if (spDeviceBtn) {
+      const name = spDeviceBtn.getAttribute('data-cc-sp-device') || '';
+      if (name) {
+        sfx.select();
+        if (this.spotifySnap) {
+          this.spotifySnap = {
+            ...this.spotifySnap,
+            activeDeviceName: name,
+            devices: (this.spotifySnap.devices || []).map((d) => ({
+              ...d,
+              active: d.name === name
+            }))
+          };
+          this.lastFocusedKey =
+            spDeviceBtn.getAttribute('data-cc-focus-key') || 'sp-devices-refresh';
+          this.render(this.lastSnapshot);
+        }
+        void ipc.spotifyControl('select-device', name);
+        this.pushToast('Playback Device', name, 'green');
+      }
+      return;
+    }
+    const spDeviceRefresh = target.closest<HTMLElement>('[data-cc-sp-device-refresh]');
+    if (spDeviceRefresh) {
+      sfx.select();
+      void ipc.spotifyControl('fetch-devices');
+      this.pushToast('Playback Devices', 'Checking Spotify devices...', 'blurple');
+      return;
+    }
     const spCmdBtn = target.closest<HTMLElement>('[data-cc-sp-cmd]');
     if (spCmdBtn) {
       const cmd = spCmdBtn.getAttribute('data-cc-sp-cmd') || '';
@@ -9026,6 +11039,130 @@ export class CouchCordHud {
         case 'tab-next':
           this.switchTab(1);
           return;
+        case 'toggle-settings-advanced':
+          this.settingsAdvancedOpen = !this.settingsAdvancedOpen;
+          sfx.select();
+          this.lastFocusedKey = 'settings-advanced-toggle';
+          this.render(this.lastSnapshot);
+          return;
+        case 'toggle-control-center': {
+          const next = !this.controlCenterEnabled;
+          sfx.select();
+          this.setControlCenterEnabled(next);
+          if (next) {
+            this.settingsCategory = 'control';
+            this.settingsAdvancedOpen = false;
+            this.lastFocusedKey = 'set-cat-control';
+          } else {
+            this.lastFocusedKey = 'set-control-center-toggle';
+          }
+          this.pushToast(
+            'Control Center',
+            next ? 'Enabled — extra PC controls are now under Settings' : 'Disabled — CouchCord stays simple',
+            next ? 'green' : 'blurple'
+          );
+          this.render(this.lastSnapshot);
+          this.onFocusRestore?.(this.lastFocusedKey);
+          return;
+        }
+        case 'open-control-center': {
+          sfx.select();
+          const leavingOverlay = this.standaloneOverlay;
+          this.standaloneOverlay = false;
+          this.drawerOpen = false;
+          this.radialOpen = false;
+          this.captureStudioOpen = false;
+          this.activeTab = 'settings';
+          this.settingsCategory = 'control';
+          this.settingsAdvancedOpen = false;
+          this.hasOpenedSettingsBefore = true;
+          this.lastFocusedKey = 'set-cat-control';
+          this.onTabActivated();
+          if (leavingOverlay) {
+            document.documentElement.classList.remove('cc-overlay-only');
+            this.render(this.lastSnapshot);
+            void ipc.setHudMode('HUD_ACTIVE').then((snap) => {
+              if (snap) window.__COUCHCORD_SYNC__?.(snap);
+              this.lastFocusedKey = 'set-cat-control';
+              this.render(this.lastSnapshot);
+              window.setTimeout(() => this.onFocusRestore?.('set-cat-control'), 0);
+            });
+            return;
+          }
+          this.render(this.lastSnapshot);
+          this.onFocusRestore?.('set-cat-control');
+          return;
+        }
+        case 'cap-toggle-advanced':
+          this.captureAdvancedOpen = !this.captureAdvancedOpen;
+          sfx.select();
+          this.lastFocusedKey = 'cap-toggle-advanced';
+          this.render(this.lastSnapshot);
+          return;
+        case 'open-studio':
+          sfx.select();
+          this.toolsReturnCategory = this.settingsCategory;
+          this.toolsReturnAdvancedOpen = this.settingsAdvancedOpen;
+          this.toolsReturnFocusKey =
+            this.settingsCategory === 'controller' ? 'set-open-studio' : 'settings-advanced-toggle';
+          this.settingsAdvancedOpen = false;
+          this.studioAdvancedOpen = false;
+          this.setTab('studio');
+          return;
+        case 'studio-open-advanced':
+          this.studioAdvancedOpen = true;
+          sfx.select();
+          this.lastFocusedKey = 'studio-simple-back';
+          this.render(this.lastSnapshot);
+          this.onFocusRestore?.(this.lastFocusedKey);
+          return;
+        case 'studio-simple-back':
+          this.studioAdvancedOpen = false;
+          sfx.nav();
+          this.lastFocusedKey = 'studio-open-advanced';
+          this.render(this.lastSnapshot);
+          this.onFocusRestore?.(this.lastFocusedKey);
+          return;
+        case 'open-game-library':
+          sfx.select();
+          this.toolsReturnCategory = this.activeTab === 'settings' ? this.settingsCategory : 'system';
+          this.toolsReturnAdvancedOpen = this.activeTab === 'settings' ? this.settingsAdvancedOpen : true;
+          this.toolsReturnFocusKey =
+            this.activeTab === 'settings' && this.settingsCategory === 'system'
+              ? 'sys-open-games'
+              : 'settings-advanced-toggle';
+          this.settingsAdvancedOpen = false;
+          this.setTab('games');
+          return;
+        case 'back-to-settings': {
+          sfx.nav();
+          if (
+            this.activeTab === 'settings' &&
+            (this.settingsCategory === 'memory' ||
+              this.settingsCategory === 'wireless' ||
+              this.settingsCategory === 'profile')
+          ) {
+            const returnKey =
+              this.settingsCategory === 'memory'
+                ? 'sys-open-memory'
+                : this.settingsCategory === 'wireless'
+                ? 'sys-open-wireless'
+                : 'sys-open-profile';
+            this.settingsCategory = 'system';
+            this.settingsAdvancedOpen = true;
+            this.lastFocusedKey = returnKey;
+            this.render(this.lastSnapshot);
+            this.onFocusRestore?.(returnKey);
+            return;
+          }
+          this.settingsCategory = this.toolsReturnCategory;
+          this.settingsAdvancedOpen = this.toolsReturnAdvancedOpen;
+          this.activeTab = 'settings';
+          this.onTabActivated();
+          this.lastFocusedKey = this.toolsReturnFocusKey;
+          this.onFocusRestore?.(this.toolsReturnFocusKey);
+          return;
+        }
         case 'toggle-sfx':
           sfx.enabled = !sfx.enabled;
           if (sfx.enabled) sfx.select();
@@ -9038,6 +11175,27 @@ export class CouchCordHud {
           } else {
             void ipc.toggleClassicUi(true);
           }
+          return;
+        case 'open-discord-signin':
+          sfx.select();
+          if (this.onRequestClassicUi) {
+            this.onRequestClassicUi(true);
+          } else {
+            void ipc.toggleClassicUi(true);
+          }
+          return;
+        case 'retry-connection':
+          sfx.select();
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            this.offline = true;
+            this.pushToast('Still Offline', 'Connect to Wi-Fi or Ethernet, then press Retry again.', 'rose');
+            this.render(this.lastSnapshot);
+            return;
+          }
+          this.offline = false;
+          this.bridge.refreshNow();
+          this.pushToast('Connection Restored', 'Refreshing Discord data...', 'green');
+          this.render(this.lastSnapshot);
           return;
         case 'hide-overlay':
           sfx.select();
@@ -9110,12 +11268,36 @@ export class CouchCordHud {
           return;
         case 'toggle-screen-share': {
           sfx.select();
-          const ok = (this.bridge as Wave2Bridge).toggleScreenShare?.() !== false;
-          this.pushToast(
-            'Screen Share',
-            snap.isScreenSharing ? 'Stopping screen share...' : ok ? 'Opening screen share...' : 'Join voice first',
-            ok ? 'blurple' : 'rose'
-          );
+          if (snap.isScreenSharing) {
+            const ok = (this.bridge as Wave2Bridge).toggleScreenShare?.() !== false;
+            this.pushToast(
+              'Screen Share',
+              ok ? 'Stopping screen share...' : 'Could not stop screen share. Open Desktop view.',
+              ok ? 'blurple' : 'rose'
+            );
+            return;
+          }
+          if (!snap.inVoice) {
+            this.pushToast('Screen Share', 'Join a voice call first, then choose Share screen.', 'rose');
+            return;
+          }
+          if (this.onRequestClassicUi) this.onRequestClassicUi(true);
+          const showHint = (text: string) => this.onClassicHint?.(text);
+          showHint('Sharing: choose a screen or window, then press Options to return to Console.');
+          window.setTimeout(() => {
+            const ok = (this.bridge as Wave2Bridge).toggleScreenShare?.() !== false;
+            if (!ok) {
+              showHint('Screen picker did not open. Press Options to return to Console.');
+              return;
+            }
+            window.setTimeout(() => {
+              if (this.bridge.snapshot.isScreenSharing) {
+                showHint('Screen sharing is on. Press Options to return to Console.');
+              } else {
+                showHint('Choose a screen or window. If no picker appears, press Options to return.');
+              }
+            }, 1200);
+          }, 260);
           return;
         }
         case 'open-soundboard':
@@ -9161,6 +11343,44 @@ export class CouchCordHud {
           sfx.nav();
           this.closeMessageModal();
           return;
+        case 'dm-search-messages':
+          this.openMessageSearchOsk('dm');
+          return;
+        case 'srv-search-messages':
+          this.openMessageSearchOsk('srv');
+          return;
+        case 'clear-message-search':
+          sfx.nav();
+          this.messageSearchQuery = '';
+          this.lastFocusedKey =
+            this.activeTab === 'friends' && this.dmChatTargetId
+              ? 'dm-search-messages'
+              : 'srv-search-messages';
+          this.render(this.lastSnapshot);
+          this.onFocusRestore?.(this.lastFocusedKey);
+          return;
+        case 'page-messages-older':
+        case 'page-messages-latest': {
+          sfx.select();
+          const dir: 'older' | 'latest' = action === 'page-messages-older' ? 'older' : 'latest';
+          const scope = this.activeTab === 'friends' && this.dmChatTargetId ? 'dm' : 'srv';
+          this.lastFocusedKey = `${scope}-${dir}-messages`;
+          const ok = this.bridge.pageMessages(dir) !== false;
+          this.pushToast(
+            dir === 'older' ? 'Older Messages' : 'Latest Messages',
+            ok
+              ? dir === 'older'
+                ? 'Scrolled Discord history up.'
+                : 'Back to the newest messages.'
+              : dir === 'older'
+                ? 'No older messages available.'
+                : 'Already at the newest messages.',
+            ok ? 'blurple' : 'rose'
+          );
+          this.render(this.lastSnapshot);
+          this.onFocusRestore?.(this.lastFocusedKey);
+          return;
+        }
         case 'mark-read':
           sfx.select();
           (this.bridge as Wave2Bridge).markChannelRead?.();
@@ -9195,7 +11415,13 @@ export class CouchCordHud {
           } else {
             this.bridge.syncFriendsDirectory(this.friendsFilter);
           }
-          this.pushToast('Syncing Friends', 'Refreshing Discord friends directory...', 'blurple');
+          this.pushToast(
+            this.friendsFilter === 'blocked' ? 'Refreshing Blocked' : 'Syncing Friends',
+            this.friendsFilter === 'blocked'
+              ? 'Checking blocked users...'
+              : 'Refreshing Discord friends directory...',
+            'blurple'
+          );
           return;
         case 'enter-pip':
           sfx.select();
@@ -9256,8 +11482,14 @@ export class CouchCordHud {
         case 'refocus-game':
           sfx.select();
           void sysIpc.refocusActiveGame?.()?.then((msg) => {
-            if (msg) {
-              this.pushToast('Returning to Game', msg, 'green');
+            if (msg !== null) {
+              this.pushToast('Returning to Game', msg || 'Switched focus', 'green');
+            } else {
+              this.pushToast(
+                'Return to Game Failed',
+                ipc.getLastError() || 'No running game or app window found',
+                'rose'
+              );
             }
             this.refreshSystemSnapshot();
           });
@@ -9348,7 +11580,7 @@ export class CouchCordHud {
                 if (msg) this.pushToast('Returning to Game', msg, 'green');
               });
             } else if (game.launchUri) {
-              void ipc.launchGame(game.launchUri).then((msg) => {
+              void ipc.launchGame(game.launchUri, game.id).then((msg) => {
                 if (msg !== null) {
                   this.pushToast('Launching Game', msg || game.title, 'green');
                 } else {
@@ -9414,11 +11646,16 @@ export class CouchCordHud {
         case 'sys-playnite':
           sfx.select();
           void ipc.launchOrFocusPlaynite().then((msg) => {
-            if (msg) {
-              this.pushToast('Playnite', msg, 'green');
+            if (msg !== null) {
+              this.pushToast('Playnite', msg || 'Launched', 'green');
             } else {
-              this.pushToast('Playnite', 'Check %LOCALAPPDATA%\\Playnite installation', 'rose');
+              this.pushToast(
+                'Playnite Failed',
+                ipc.getLastError() || 'Check %LOCALAPPDATA%\\Playnite installation',
+                'rose'
+              );
             }
+            window.setTimeout(() => this.refreshSystemSnapshot(), 600);
           });
           return;
         case 'sys-bt-radio': {
@@ -9590,7 +11827,10 @@ export class CouchCordHud {
           this.openGuideModal(0);
           return;
         case 'open-gyro-calibration':
-          this.openGuideModal(3);
+          this.settingsCategory = 'controller';
+          this.settingsAdvancedOpen = false;
+          this.activeTab = 'settings';
+          this.onTabActivated();
           return;
         case 'set-toggle-shell-mode': {
           const nextShell = !this.couchShellMode;
@@ -9673,11 +11913,13 @@ export class CouchCordHud {
           return;
         case 'sp-launch':
           sfx.select();
+          this.spotifyAutoOpenLoginOnNeedsLogin = true;
           this.pushToast('Spotify Player', 'Starting lazy Spotify player...', 'green');
           void ipc.spotifyLaunch().then((sp) => {
             if (sp) {
               this.setSpotifySnapshot(sp);
             } else {
+              this.spotifyAutoOpenLoginOnNeedsLogin = false;
               const err = ipc.getLastError();
               this.pushToast('Spotify Launch Failed', err || 'Could not start Spotify WebView', 'rose');
             }
@@ -9686,6 +11928,8 @@ export class CouchCordHud {
           return;
         case 'sp-unload':
           sfx.nav();
+          this.spotifyAutoOpenLoginOnNeedsLogin = false;
+          this.spotifyLoginWindowRequested = false;
           void ipc.spotifyUnload().then(() => {
             this.setSpotifySnapshot({
               active: false,
@@ -9706,7 +11950,9 @@ export class CouchCordHud {
               collections: [],
               tracks: [],
               activeView: 'playlists',
-              searchQuery: ''
+              searchQuery: '',
+              devices: [],
+              activeDeviceName: ''
             });
             this.pushToast('Spotify Unloaded', 'Reclaimed Spotify WebView RAM', 'blurple');
             this.refreshSystemSnapshot();
@@ -9714,6 +11960,8 @@ export class CouchCordHud {
           return;
         case 'sp-open-login':
           sfx.tab();
+          this.spotifyAutoOpenLoginOnNeedsLogin = false;
+          this.spotifyLoginWindowRequested = true;
           void ipc.spotifyOpenLogin().then((sp) => {
             if (sp) {
               this.setSpotifySnapshot(sp);
@@ -9781,6 +12029,36 @@ export class CouchCordHud {
           this.render(this.lastSnapshot);
           return;
         }
+        case 'sp-hide-login':
+          sfx.nav();
+          this.spotifyAutoOpenLoginOnNeedsLogin = false;
+          this.spotifyLoginWindowRequested = false;
+          if (this.spotifySnap) {
+            this.spotifySnap = {
+              ...this.spotifySnap,
+              active: false,
+              needsLogin: false
+            };
+          }
+          this.render(this.lastSnapshot);
+          void ipc.spotifyUnload().then(() => {
+            this.pushToast('Spotify Sign-In Cancelled', 'Returned to CouchCord', 'blurple');
+            this.render(this.lastSnapshot);
+          });
+          return;
+        case 'studio-test-vigem': {
+          const prof = this.getActiveStudioProfile();
+          const mode = prof?.outputMode && prof.outputMode !== 'passthrough' ? prof.outputMode : 'virtual_x360';
+          sfx.select();
+          void ipc.testVirtualDriver(mode).then((msg) => {
+            if (msg) {
+              this.pushToast('Virtual Pad Test', msg, 'green');
+            } else {
+              this.pushToast('Virtual Pad Test Failed', ipc.getLastError() || 'Check ViGEmBus driver', 'rose');
+            }
+          });
+          return;
+        }
         case 'studio-install-drivers': {
           if (this.driverInstallBusy) return;
           this.driverInstallBusy = true;
@@ -9788,10 +12066,25 @@ export class CouchCordHud {
           this.render(this.lastSnapshot);
           void ipc.installVirtualDrivers('both').then((msg) => {
             this.driverInstallBusy = false;
-            if (msg) {
-              this.pushToast('Virtual Drivers Installed', msg, 'green');
+            if (msg !== null) {
+              const lower = msg.toLowerCase();
+              const needsReboot = lower.includes('reboot') || lower.includes('restart');
+              const isPartialErr = lower.includes('error') || lower.includes('failed');
+              this.pushToast(
+                needsReboot
+                  ? 'Virtual Drivers — Reboot Required'
+                  : isPartialErr
+                  ? 'Virtual Drivers — Partial Result'
+                  : 'Virtual Drivers Installed',
+                msg,
+                isPartialErr ? 'rose' : 'green'
+              );
             } else {
-              this.pushToast('Driver Install Failed', ipc.getLastError() || 'winget install failed', 'rose');
+              this.pushToast(
+                'Driver Install Failed',
+                ipc.getLastError() || 'winget install failed',
+                'rose'
+              );
             }
             this.loadControllerStudioData();
           });
@@ -9822,15 +12115,24 @@ export class CouchCordHud {
             onSubmitText: (name) => {
               const clean = name.trim();
               if (!clean || !this.controllerStore) return;
-              const base = this.getActiveStudioProfile();
-              if (!base) return;
-              const nextStore = structuredClone(this.controllerStore);
-              const copy = structuredClone(base);
-              copy.id = `prof-${Date.now()}`;
-              copy.name = clean;
-              nextStore.profiles.push(copy);
-              nextStore.activeProfileId = copy.id;
-              this.commitControllerStore(nextStore, `Created profile "${clean}"`);
+              this.preModalFocusKey = 'studio-prof-new';
+              const inputKind = (this.getSelectedStudioPad()?.kind || '').toLowerCase();
+              const outputLabel =
+                inputKind === 'xinput'
+                  ? 'Xbox 360 emulation for this Xbox controller'
+                  : inputKind === 'ds4' || inputKind === 'dualsense'
+                    ? 'DualShock 4 emulation for this Sony controller'
+                    : 'the current profile output';
+              this.confirmModal = {
+                title: `Automatically Port Macros to "${clean}"?`,
+                subtitle: `Port all existing & system macros into this new profile? It will start with ${outputLabel}.`,
+                confirmLabel: 'Yes, Port Macros',
+                altLabel: 'No, Start Empty',
+                kind: 'studio-new-profile-port',
+                newProfileName: clean
+              };
+              this.lastFocusedKey = 'confirm-primary';
+              this.render(this.lastSnapshot);
             }
           });
           return;
@@ -9843,7 +12145,16 @@ export class CouchCordHud {
           copy.id = `prof-${Date.now()}`;
           copy.name = `${base.name} Copy`;
           nextStore.profiles.push(copy);
-          nextStore.activeProfileId = copy.id;
+          const selectedPad = this.getSelectedStudioPad();
+          if (selectedPad) {
+            const key = this.padKeyOf(selectedPad);
+            nextStore.controllerBindings = (nextStore.controllerBindings || []).filter(
+              (b) => b.controllerId.trim().toLowerCase() !== key
+            );
+            nextStore.controllerBindings.push({ controllerId: key, profileId: copy.id });
+          } else {
+            nextStore.activeProfileId = copy.id;
+          }
           sfx.select();
           this.commitControllerStore(nextStore, `Duplicated "${base.name}"`);
           return;
@@ -9851,22 +12162,27 @@ export class CouchCordHud {
         case 'studio-prof-set-desktop': {
           if (!this.controllerStore) return;
           const nextStore = structuredClone(this.controllerStore);
-          nextStore.desktopProfileId = nextStore.activeProfileId;
+          nextStore.desktopProfileId = this.getActiveStudioProfile()?.id ?? nextStore.activeProfileId;
           sfx.select();
           this.commitControllerStore(nextStore, 'Updated Desktop Default profile');
           return;
         }
         case 'studio-prof-del': {
           if (!this.controllerStore || this.controllerStore.profiles.length <= 1) return;
-          const nextStore = structuredClone(this.controllerStore);
-          const delId = nextStore.activeProfileId;
-          nextStore.profiles = nextStore.profiles.filter((p) => p.id !== delId);
-          nextStore.activeProfileId = nextStore.profiles[0].id;
-          if (nextStore.desktopProfileId === delId) {
-            nextStore.desktopProfileId = nextStore.profiles[0].id;
-          }
+          const activeProfile = this.getActiveStudioProfile();
+          if (!activeProfile) return;
           sfx.select();
-          this.commitControllerStore(nextStore, 'Profile deleted');
+          this.preModalFocusKey = this.lastFocusedKey;
+          this.confirmModal = {
+            title: `Delete "${activeProfile.name}"?`,
+            subtitle: 'This controller profile and its custom mappings will be removed. This cannot be undone.',
+            confirmLabel: 'Delete Profile',
+            kind: 'delete-profile',
+            targetId: activeProfile.id,
+            targetLabel: activeProfile.name
+          };
+          this.lastFocusedKey = 'confirm-cancel';
+          this.render(this.lastSnapshot);
           return;
         }
         case 'studio-macro-add':
@@ -9892,7 +12208,7 @@ export class CouchCordHud {
           });
           return;
         case 'studio-cycle-tp-mode': {
-          const order: TouchpadMode[] = ['touch_mouse', 'zone_buttons', 'passthrough'];
+          const order: TouchpadMode[] = ['passthrough', 'zone_buttons', 'touch_mouse'];
           sfx.select();
           this.mutateActiveProfile((p) => {
             p.touchpad.mode = order[(order.indexOf(p.touchpad.mode) + 1) % order.length];
@@ -10012,6 +12328,627 @@ export class CouchCordHud {
             }
             this.render(this.lastSnapshot);
           });
+          return;
+        }
+        case 'open-capture-studio': {
+          sfx.select();
+          const returnKey = actionEl.getAttribute('data-cc-capture-return') || undefined;
+          this.openCaptureStudio(returnKey);
+          return;
+        }
+        case 'close-capture-studio': {
+          sfx.select();
+          this.closeCaptureStudio();
+          return;
+        }
+        case 'cap-refresh': {
+          sfx.select();
+          this.capturesLoading = true;
+          this.render(this.lastSnapshot);
+          void Promise.all([ipc.listCaptures(), ipc.getReplayStatus()]).then(([caps, replay]) => {
+            if (caps) this.captures = caps;
+            if (replay) this.replayStatus = replay;
+            this.capturesLoading = false;
+            this.render(this.lastSnapshot);
+          });
+          return;
+        }
+        case 'cap-screenshot': {
+          sfx.select();
+          this.captureBusyAction = 'screenshot';
+          this.render(this.lastSnapshot);
+          void ipc.takeScreenshot().then((res) => {
+            this.captureBusyAction = null;
+            if (res) {
+              const name = typeof res === 'string' ? res.split(/[/\\]/).pop() || res : res.fileName;
+              this.captureStatusMessage = `Saved screenshot: ${name}`;
+              this.pushToast('Screenshot Saved', name, 'green');
+              void ipc.listCaptures().then((caps) => {
+                if (caps) this.captures = caps;
+                this.render(this.lastSnapshot);
+              });
+            } else {
+              this.pushToast('Screenshot Failed', ipc.getLastError() || 'Unavailable', 'rose');
+            }
+            this.render(this.lastSnapshot);
+          });
+          return;
+        }
+        case 'cap-buffer-toggle': {
+          sfx.select();
+          this.captureBusyAction = 'buffer';
+          this.render(this.lastSnapshot);
+          const nextPromise = this.replayStatus.running
+            ? ipc.stopReplayBuffer()
+            : ipc.startReplayBuffer(this.captureSettings.bufferSeconds || 120);
+          void nextPromise.then((status) => {
+            this.captureBusyAction = null;
+            if (status) {
+              this.replayStatus = status;
+              if (status.running) this.startCaptureStatusPolling();
+              const awaitingCapture = status.message?.includes('waiting for native capture frames');
+              this.pushToast(
+                awaitingCapture ? 'Native Capture Not Ready' : 'Replay Buffer',
+                awaitingCapture ? status.message || 'Native capture did not start' : status.running ? `Started (${status.bufferSeconds}s)` : 'Stopped',
+                awaitingCapture ? 'rose' : status.running ? 'green' : 'blurple'
+              );
+            } else {
+              this.pushToast('Replay Buffer', ipc.getLastError() || 'Unavailable', 'rose');
+            }
+            this.render(this.lastSnapshot);
+          });
+          return;
+        }
+        case 'cap-save-replay': {
+          const sec = Number(actionEl.getAttribute('data-cc-seconds') || 60);
+          sfx.select();
+          this.captureBusyAction = 'replay';
+          this.render(this.lastSnapshot);
+          void ipc.saveReplayNow(sec).then((res) => {
+            this.captureBusyAction = null;
+            if (res) {
+              const name = typeof res === 'string' ? res.split(/[/\\]/).pop() || res : res.fileName;
+              this.captureStatusMessage = `Saved ${sec}s replay: ${name}`;
+              this.pushToast('Replay Saved', name, 'green');
+              void ipc.listCaptures().then((caps) => {
+                if (caps) this.captures = caps;
+                this.render(this.lastSnapshot);
+              });
+            } else {
+              this.pushToast('Replay Save Failed', ipc.getLastError() || 'Start buffer first', 'rose');
+            }
+            this.render(this.lastSnapshot);
+          });
+          return;
+        }
+        case 'cap-delete': {
+          const path = actionEl.getAttribute('data-cc-path') || '';
+          if (!path) return;
+          sfx.select();
+          this.preModalFocusKey = this.lastFocusedKey;
+          this.confirmModal = {
+            title: 'Delete this capture?',
+            subtitle: `${path.split(/[/\\]/).pop() || path} will be removed permanently from this PC.`,
+            confirmLabel: 'Delete Capture',
+            kind: 'delete-capture',
+            targetPath: path
+          };
+          this.lastFocusedKey = 'confirm-cancel';
+          this.render(this.lastSnapshot);
+          return;
+        }
+        case 'cap-trim-toggle': {
+          const path = actionEl.getAttribute('data-cc-path') || '';
+          sfx.select();
+          if (this.captureTrimTargetPath === path) {
+            this.captureTrimTargetPath = null;
+          } else {
+            this.captureTrimTargetPath = path;
+            const found = this.captures.find((c) => c.path === path);
+            this.captureTrimStartSec = 0;
+            this.captureTrimEndSec = Math.max(5, Math.round(found?.durationSec || 30));
+          }
+          this.render(this.lastSnapshot);
+          return;
+        }
+        case 'cap-preview-toggle': {
+          const path = actionEl.getAttribute('data-cc-path') || '';
+          if (!path) return;
+          sfx.select();
+          if (this.capturePreviewPath === path) {
+            this.capturePreviewPath = null;
+          } else if (!ipc.convertCaptureFileSrc(path)) {
+            this.captureStatusMessage = 'Clip preview is available only in the CouchCord desktop app.';
+            this.pushToast('Preview Unavailable', this.captureStatusMessage, 'rose');
+          } else {
+            this.capturePreviewPath = path;
+            this.captureStatusMessage = '';
+          }
+          this.render(this.lastSnapshot);
+          return;
+        }
+        case 'cap-trim-adjust': {
+          const field = actionEl.getAttribute('data-cc-trim-field') || '';
+          const delta = Number(actionEl.getAttribute('data-cc-delta') || 0);
+          if (!delta || !field) return;
+          sfx.nav();
+          const trimTarget = this.captures.find((c) => c.path === this.captureTrimTargetPath);
+          const maxDur = Math.max(1, Math.round(trimTarget?.durationSec || 0));
+          if (field === 'start') {
+            const upper = Math.max(0, Math.max(1, this.captureTrimEndSec) - 1);
+            const limit = maxDur > 0 ? Math.min(upper, maxDur - 1) : upper;
+            this.captureTrimStartSec = Math.max(
+              0,
+              Math.min(limit, this.captureTrimStartSec + delta)
+            );
+          } else {
+            const lower = this.captureTrimStartSec + 1;
+            const upper = maxDur > 0 ? maxDur : this.captureTrimEndSec + delta;
+            this.captureTrimEndSec = Math.max(lower, Math.min(upper, this.captureTrimEndSec + delta));
+          }
+          this.render(this.lastSnapshot);
+          return;
+        }
+        case 'cap-trim-cancel': {
+          sfx.select();
+          this.captureTrimTargetPath = null;
+          this.render(this.lastSnapshot);
+          return;
+        }
+        case 'cap-trim-apply': {
+          const path = actionEl.getAttribute('data-cc-path') || '';
+          const startInput = this.modalSlotEl.querySelector<HTMLInputElement>('[data-cc-cap-trim-start]');
+          const endInput = this.modalSlotEl.querySelector<HTMLInputElement>('[data-cc-cap-trim-end]');
+          const startSec = Math.max(0, Number(startInput?.value ?? this.captureTrimStartSec));
+          const endSec = Math.max(startSec + 1, Number(endInput?.value ?? this.captureTrimEndSec));
+          sfx.select();
+          this.captureBusyAction = 'trim';
+          this.render(this.lastSnapshot);
+          void ipc.trimCapture(path, startSec, endSec).then((res) => {
+            this.captureBusyAction = null;
+            this.captureTrimTargetPath = null;
+            if (res) {
+              const name = typeof res === 'string' ? res.split(/[/\\]/).pop() || res : res.fileName;
+              this.captureStatusMessage = `Trimmed clip saved: ${name}`;
+              this.pushToast('Clip Trimmed', name, 'green');
+              void ipc.listCaptures().then((caps) => {
+                if (caps) this.captures = caps;
+                this.render(this.lastSnapshot);
+              });
+            } else {
+              this.pushToast('Trim Failed', ipc.getLastError() || 'Unavailable', 'rose');
+            }
+            this.render(this.lastSnapshot);
+          });
+          return;
+        }
+        case 'set-power-plan': {
+          const plan = (actionEl.getAttribute('data-cc-plan') || 'balanced') as PowerPlan;
+          sfx.select();
+          this.powerPlan = plan;
+          this.render(this.lastSnapshot);
+          void ipc.setPowerPlan(plan).then((next) => {
+            if (next) this.powerPlan = next;
+            this.pushToast('Power Plan', this.powerPlan.toUpperCase(), 'green');
+            this.render(this.lastSnapshot);
+          });
+          return;
+        }
+        case 'drawer-toggle': {
+          sfx.select();
+          this.captureStudioOpen = false;
+          this.radialOpen = false;
+          this.drawerOpen = !this.drawerOpen;
+          this.drawerAdvancedOpen = false;
+          this.lastFocusedKey = 'drawer-buffer-toggle';
+          if (!this.drawerOpen) this.stopCaptureStatusPolling();
+          this.render(this.lastSnapshot);
+          if (this.drawerOpen) {
+            void Promise.all([
+              ipc.getPowerPlan(),
+              ipc.getSuspendedPids(),
+              ipc.getReplayStatus()
+            ]).then(([plan, pids, replay]) => {
+              if (plan) this.powerPlan = plan;
+              if (pids) this.suspendedPids = pids;
+              if (replay) {
+                this.replayStatus = replay;
+                if (replay.running) this.startCaptureStatusPolling();
+              }
+              if (this.drawerOpen) this.render(this.lastSnapshot);
+            });
+          }
+          return;
+        }
+        case 'drawer-toggle-advanced': {
+          this.drawerAdvancedOpen = !this.drawerAdvancedOpen;
+          sfx.select();
+          this.lastFocusedKey = 'drawer-toggle-advanced';
+          this.render(this.lastSnapshot);
+          return;
+        }
+        case 'drawer-close': {
+          sfx.nav();
+          this.closeDrawer();
+          return;
+        }
+        case 'radial-open': {
+          sfx.select();
+          this.openRadial();
+          return;
+        }
+        case 'cap-set-buffer': {
+          const sec = Number(actionEl.getAttribute('data-cc-value') || 60);
+          const next = { ...this.captureSettings, bufferSeconds: sec };
+          sfx.select();
+          this.updateCaptureSettings(next, true);
+          return;
+        }
+        case 'cap-set-autodelete': {
+          const h = Number(actionEl.getAttribute('data-cc-value') || 168);
+          const next = { ...this.captureSettings, autoDeleteHours: h };
+          this.captureSettings = next;
+          sfx.select();
+          this.render(this.lastSnapshot);
+          void ipc.saveCaptureSettings(next).then((saved) => {
+            if (saved) this.captureSettings = saved;
+            this.render(this.lastSnapshot);
+          });
+          return;
+        }
+        case 'cap-set-maxstorage': {
+          const mb = Number(actionEl.getAttribute('data-cc-value') || 2048);
+          const next = { ...this.captureSettings, maxStorageMb: mb };
+          this.captureSettings = next;
+          sfx.select();
+          this.render(this.lastSnapshot);
+          void ipc.saveCaptureSettings(next).then((saved) => {
+            if (saved) this.captureSettings = saved;
+            this.render(this.lastSnapshot);
+          });
+          return;
+        }
+        case 'cap-set-fps': {
+          const fps = Number(actionEl.getAttribute('data-cc-value') || 30);
+          const next = { ...this.captureSettings, fps };
+          sfx.select();
+          this.updateCaptureSettings(next, true);
+          return;
+        }
+        case 'cap-set-quality': {
+          const q = (actionEl.getAttribute('data-cc-value') || 'balanced') as CaptureSettings['quality'];
+          const next = { ...this.captureSettings, quality: q };
+          sfx.select();
+          this.updateCaptureSettings(next, true);
+          return;
+        }
+        case 'cap-set-codec': {
+          const codec = (actionEl.getAttribute('data-cc-value') || 'h264') as NonNullable<CaptureSettings['codec']>;
+          const next = { ...this.captureSettings, codec };
+          sfx.select();
+          this.updateCaptureSettings(next, true);
+          return;
+        }
+        case 'cap-toggle-software-fallback': {
+          const next = {
+            ...this.captureSettings,
+            softwareFallback: !this.captureSettings.softwareFallback
+          };
+          sfx.select();
+          this.updateCaptureSettings(next, true);
+          return;
+        }
+        case 'cap-toggle-game-audio': {
+          const next = {
+            ...this.captureSettings,
+            gameAudio: !this.captureSettings.gameAudio
+          };
+          sfx.select();
+          this.updateCaptureSettings(next, true);
+          return;
+        }
+        case 'cap-toggle-mic': {
+          const next = {
+            ...this.captureSettings,
+            microphone: !this.captureSettings.microphone
+          };
+          sfx.select();
+          this.updateCaptureSettings(next, true);
+          return;
+        }
+        case 'cap-attach': {
+          const path = actionEl.getAttribute('data-cc-path') || '';
+          const item = this.captures.find((c) => c.path === path);
+          if (!item || this.captureBusyAction) return;
+          sfx.select();
+          this.captureBusyAction = 'attach';
+          this.captureStatusMessage = `Attaching ${item.fileName}...`;
+          this.render(this.lastSnapshot);
+          void ipc.readCaptureBytes(item.path).then((buf) => {
+            this.captureBusyAction = null;
+            if (!buf) {
+              this.captureStatusMessage = `Could not read ${item.fileName}.`;
+              this.pushToast('Attach Failed', ipc.getLastError() || 'Could not read capture file', 'rose');
+              this.render(this.lastSnapshot);
+              return;
+            }
+            const ext = item.fileName.split('.').pop()?.toLowerCase() || '';
+            const mime =
+              item.kind === 'clip'
+                ? ext === 'webm'
+                  ? 'video/webm'
+                  : 'video/mp4'
+                : ext === 'jpg' || ext === 'jpeg'
+                ? 'image/jpeg'
+                : ext === 'webp'
+                ? 'image/webp'
+                : 'image/png';
+            const ok = this.bridge.attachFile(item.fileName, mime, buf);
+            if (ok) {
+              this.captureStatusMessage = `Attached ${item.fileName} to the active Discord chat.`;
+              this.pushToast('Attachment Added', `${item.fileName} attached — type a message or send`, 'green');
+              if (this.captureReturnFocusKey) {
+                this.closeCaptureStudio();
+              } else {
+                this.render(this.lastSnapshot);
+              }
+            } else {
+              this.captureStatusMessage = `Could not attach ${item.fileName}. Open a DM or channel first.`;
+              this.pushToast('Attach Failed', 'Open a DM or server chat first, then try again', 'rose');
+              this.render(this.lastSnapshot);
+            }
+          });
+          return;
+        }
+        case 'cap-open-player': {
+          const path = actionEl.getAttribute('data-cc-path') || '';
+          const item = this.captures.find((c) => c.path === path);
+          if (item) {
+            sfx.select();
+            this.openMediaPlayer(item);
+          }
+          return;
+        }
+        case 'mp-close': {
+          sfx.nav();
+          this.closeMediaPlayer();
+          return;
+        }
+        case 'mp-play-toggle': {
+          sfx.select();
+          this.mediaPlayerCommand('play-toggle');
+          return;
+        }
+        case 'mp-seek-back': {
+          sfx.nav();
+          this.mediaPlayerCommand('seek-back');
+          return;
+        }
+        case 'mp-seek-fwd': {
+          sfx.nav();
+          this.mediaPlayerCommand('seek-fwd');
+          return;
+        }
+        case 'mp-mute-toggle': {
+          sfx.select();
+          this.mediaPlayerCommand('mute-toggle');
+          return;
+        }
+        case 'mp-set-in': {
+          sfx.select();
+          this.mediaPlayerCommand('set-in');
+          return;
+        }
+        case 'mp-set-out': {
+          sfx.select();
+          this.mediaPlayerCommand('set-out');
+          return;
+        }
+        case 'mp-in-delta': {
+          const delta = Number(actionEl.getAttribute('data-cc-delta') || 0);
+          sfx.nav();
+          this.captureTrimStartSec = Math.max(0, Math.min(this.captureTrimEndSec - 1, this.captureTrimStartSec + delta));
+          this.render(this.lastSnapshot);
+          return;
+        }
+        case 'mp-out-delta': {
+          const delta = Number(actionEl.getAttribute('data-cc-delta') || 0);
+          sfx.nav();
+          this.captureTrimEndSec = Math.max(this.captureTrimStartSec + 1, Math.min(Math.round(this.mediaPlayerDurationSec), this.captureTrimEndSec + delta));
+          this.render(this.lastSnapshot);
+          return;
+        }
+        case 'mp-save-trim': {
+          if (!this.mediaPlayerItem) return;
+          const srcPath = this.mediaPlayerItem.path;
+          const start = this.captureTrimStartSec;
+          const end = this.captureTrimEndSec;
+          sfx.select();
+          this.captureBusyAction = 'trim';
+          this.render(this.lastSnapshot);
+          void ipc.trimCapture(srcPath, start, end).then((trimmed) => {
+            this.captureBusyAction = null;
+            if (trimmed && typeof trimmed !== 'string') {
+              this.pushToast('Trimmed Clip Saved', trimmed.fileName, 'green');
+              this.captures = [trimmed, ...this.captures];
+              this.openMediaPlayer(trimmed);
+            } else if (trimmed) {
+              this.pushToast('Trimmed Clip Saved', trimmed, 'green');
+              this.render(this.lastSnapshot);
+            } else {
+              this.pushToast('Trim Failed', ipc.getLastError() || 'Could not trim clip', 'rose');
+              this.render(this.lastSnapshot);
+            }
+          });
+          return;
+        }
+        case 'mp-delete': {
+          if (!this.mediaPlayerItem) return;
+          const path = this.mediaPlayerItem.path;
+          sfx.select();
+          this.preModalFocusKey = this.lastFocusedKey;
+          this.confirmModal = {
+            title: 'Delete this capture?',
+            subtitle: `${this.mediaPlayerItem.fileName || path.split(/[/\\]/).pop() || path} will be removed permanently from this PC.`,
+            confirmLabel: 'Delete Capture',
+            kind: 'delete-capture',
+            targetPath: path
+          };
+          this.lastFocusedKey = 'confirm-cancel';
+          this.render(this.lastSnapshot);
+          return;
+        }
+        case 'cap-toggle-autostart': {
+          const next = {
+            ...this.captureSettings,
+            autoStart: !this.captureSettings.autoStart
+          };
+          sfx.select();
+          this.updateCaptureSettings(next, false);
+          this.pushToast(
+            'Auto-Start Buffer',
+            next.autoStart ? 'Buffer will start automatically on launch/boot' : 'Manual buffer start',
+            'blurple'
+          );
+          return;
+        }
+        case 'drawer-night-audio': {
+          sfx.select();
+          void ipc.applyCouchAudioProfile('late_night_headset').then((saved) => {
+            if (saved) this.couchAudio = saved;
+            this.pushToast('Audio Profile', 'Late Night Headset active', 'green');
+            this.render(this.lastSnapshot);
+          });
+          return;
+        }
+        case 'drawer-open-radial': {
+          sfx.select();
+          this.openRadial();
+          return;
+        }
+        case 'radial-close': {
+          sfx.select();
+          this.closeRadial();
+          return;
+        }
+        case 'toggle-sidetone': {
+          sfx.select();
+          const next: CouchAudioSettings = {
+            ...this.couchAudio,
+            sidetoneEnabled: !this.couchAudio.sidetoneEnabled
+          };
+          this.couchAudio = next;
+          this.render(this.lastSnapshot);
+          void ipc.saveCouchAudioSettings(next).then((saved) => {
+            if (saved) this.couchAudio = saved;
+            this.couchAudioStatus = `Sidetone ${this.couchAudio.sidetoneEnabled ? 'enabled' : 'disabled'}`;
+            this.render(this.lastSnapshot);
+          });
+          return;
+        }
+        case 'wake-tv-cec': {
+          sfx.select();
+          void ipc.wakeTvCec().then((res) => {
+            const msg = res?.message || 'HDMI-CEC wake signal sent';
+            this.couchAudioStatus = msg;
+            this.pushToast('HDMI-CEC', msg, res?.ok === false ? 'rose' : 'green');
+            this.render(this.lastSnapshot);
+          });
+          return;
+        }
+        case 'export-bug-report': {
+          sfx.select();
+          void ipc.exportBugReport().then((res) => {
+            if (res?.path) {
+              this.diagStatus = `Bug report saved: ${res.path}`;
+              this.pushToast('Bug Report Exported', res.path, 'green');
+            } else {
+              this.diagStatus = ipc.getLastError() || 'Failed to export bug report';
+              this.pushToast('Export Failed', this.diagStatus, 'rose');
+            }
+            this.render(this.lastSnapshot);
+          });
+          return;
+        }
+        case 'export-backup': {
+          sfx.select();
+          const passEl = this.root.querySelector<HTMLInputElement>('[data-cc-backup-passphrase="true"]');
+          const pass = passEl?.value ?? this.backupPassphrase;
+          this.backupPassphrase = pass;
+          void ipc.exportBackupBundle(pass).then((res) => {
+            if (res?.path) {
+              this.diagStatus = `Backup saved: ${res.path}`;
+              this.pushToast('Backup Exported', res.path, 'green');
+            } else {
+              this.diagStatus = ipc.getLastError() || 'Failed to export backup';
+              this.pushToast('Backup Failed', this.diagStatus, 'rose');
+            }
+            this.render(this.lastSnapshot);
+          });
+          return;
+        }
+        case 'import-backup': {
+          sfx.select();
+          const passEl = this.root.querySelector<HTMLInputElement>('[data-cc-backup-passphrase="true"]');
+          const pass = passEl?.value ?? this.backupPassphrase;
+          this.backupPassphrase = pass;
+          void ipc.importBackupBundle(pass).then((res) => {
+            this.diagStatus = res?.message || (res?.ok ? 'Backup imported' : 'Import failed');
+            this.pushToast('Backup Import', this.diagStatus, res?.ok ? 'green' : 'rose');
+            this.render(this.lastSnapshot);
+          });
+          return;
+        }
+        case 'drawer-freeze-pid': {
+          const pid = Number(actionEl.getAttribute('data-cc-pid') || 0);
+          if (!pid) return;
+          sfx.select();
+          this.drawerBusyPid = pid;
+          this.render(this.lastSnapshot);
+          void ipc.suspendGameProcess(pid).then((ok) => {
+            this.drawerBusyPid = null;
+            if (ok) {
+              if (!this.suspendedPids.includes(pid)) this.suspendedPids = [...this.suspendedPids, pid];
+              this.pushToast('Quick Resume', `Froze PID ${pid}`, 'blurple');
+            } else {
+              this.pushToast('Freeze Failed', ipc.getLastError() || `Could not freeze PID ${pid}`, 'rose');
+            }
+            this.render(this.lastSnapshot);
+          });
+          return;
+        }
+        case 'drawer-resume-pid': {
+          const pid = Number(actionEl.getAttribute('data-cc-pid') || 0);
+          if (!pid) return;
+          sfx.select();
+          this.drawerBusyPid = pid;
+          this.render(this.lastSnapshot);
+          void ipc.resumeGameProcess(pid).then((ok) => {
+            this.drawerBusyPid = null;
+            if (ok) {
+              this.suspendedPids = this.suspendedPids.filter((p) => p !== pid);
+              this.pushToast('Quick Resume', `Resumed PID ${pid}`, 'green');
+            } else {
+              this.pushToast('Resume Failed', ipc.getLastError() || `Could not resume PID ${pid}`, 'rose');
+            }
+            this.render(this.lastSnapshot);
+          });
+          return;
+        }
+        case 'drawer-launch-media': {
+          const url = actionEl.getAttribute('data-cc-media-url') || '';
+          const label = actionEl.getAttribute('data-cc-media-label') || 'Media';
+          sfx.select();
+          if (url) {
+            void ipc.openExternalUrl(url);
+            this.pushToast('Media Hub', `Opening ${label}`, 'green');
+          }
+          return;
+        }
+        case 'drawer-clear-notifs': {
+          sfx.select();
+          this.notificationHistory = [];
+          this.render(this.lastSnapshot);
           return;
         }
         default:
