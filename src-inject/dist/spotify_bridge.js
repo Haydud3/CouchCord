@@ -1,5 +1,53 @@
 "use strict";
 (() => {
+  // src-inject/src/spotify_artwork.ts
+  function upgradeSpotifyArtworkUrl(raw) {
+    const url = raw.trim().startsWith("//") ? `https:${raw.trim()}` : raw.trim();
+    if (!url || url.startsWith("data:") || !url.includes("i.scdn.co/image/")) return url;
+    const match = url.match(/^((?:https?:)?\/\/i\.scdn\.co\/image\/[0-9a-f]{8})([0-9a-f]{8})([0-9a-f]{20,})(\?.*)?$/i);
+    if (!match) return url;
+    return `${match[1]}0000b273${match[3]}${match[4] || ""}`;
+  }
+  function spotifyArtworkScore(url) {
+    const match = url.match(/i\.scdn\.co\/image\/[0-9a-f]{8}([0-9a-f]{8})/i);
+    if (!match) return 300;
+    const size = match[1].toLowerCase();
+    if (size === "0000b273" || size === "000082c1" || size === "0000e5eb") return 640;
+    if (size === "00001e02") return 300;
+    if (size === "00004851") return 64;
+    return 300;
+  }
+  function bestSrcsetCandidate(srcset) {
+    let best = null;
+    for (const part of srcset.split(",")) {
+      const chunks = part.trim().split(/\s+/);
+      const candidate = chunks[0] || "";
+      if (!candidate || candidate.startsWith("data:")) continue;
+      const descriptor = (chunks[1] || "").toLowerCase();
+      const numeric = parseFloat(descriptor) || 0;
+      const score = descriptor.endsWith("x") ? numeric * 300 : descriptor.endsWith("w") ? numeric : 0;
+      if (!best || score > best.score) best = { url: candidate, score };
+    }
+    return best;
+  }
+  function chooseSpotifyArtworkUrl(directRaw, srcset) {
+    const direct = directRaw.trim();
+    const candidates = [];
+    if (direct && !direct.startsWith("data:image/gif")) {
+      candidates.push({ url: direct, score: spotifyArtworkScore(direct) });
+    }
+    const bestSrcset = bestSrcsetCandidate(srcset);
+    if (bestSrcset) {
+      candidates.push({
+        url: bestSrcset.url,
+        score: Math.max(bestSrcset.score, spotifyArtworkScore(bestSrcset.url))
+      });
+    }
+    if (candidates.length === 0) return null;
+    candidates.sort((a, b) => b.score - a.score);
+    return candidates[0].url;
+  }
+
   // src-inject/src/spotify_bridge.ts
   function dedupeArtistText(raw) {
     const cleaned = raw.replace(/\s+/g, " ").trim();
@@ -99,15 +147,21 @@
             if (!resp.ok) return;
             const blob = await resp.blob();
             const bmp = await createImageBitmap(blob);
+            const size = 512;
             const canvas = document.createElement("canvas");
-            canvas.width = 128;
-            canvas.height = 128;
+            canvas.width = size;
+            canvas.height = size;
             const ctx = canvas.getContext("2d");
             if (ctx) {
-              ctx.drawImage(bmp, 0, 0, 128, 128);
-              const dataUrl = canvas.toDataURL("image/jpeg", 0.8);
+              ctx.imageSmoothingEnabled = true;
+              ctx.imageSmoothingQuality = "high";
+              const crop = Math.min(bmp.width, bmp.height) || 1;
+              const sx = Math.max(0, (bmp.width - crop) / 2);
+              const sy = Math.max(0, (bmp.height - crop) / 2);
+              ctx.drawImage(bmp, sx, sy, crop, crop, 0, 0, size, size);
+              const dataUrl = canvas.toDataURL("image/jpeg", 0.9);
               bmp.close();
-              if (coverDataCache.size >= 140) {
+              if (coverDataCache.size >= 96) {
                 const oldest = coverDataCache.keys().next().value;
                 if (oldest) coverDataCache.delete(oldest);
               }
@@ -127,12 +181,13 @@
     };
     const resolveCoverUrl = (url) => {
       if (!url) return null;
-      if (url.startsWith("data:") || url.includes("://i.scdn.co/")) return url;
-      const cached = coverDataCache.get(url);
+      const upgraded = upgradeSpotifyArtworkUrl(url);
+      if (upgraded.startsWith("data:") || upgraded.includes("://i.scdn.co/")) return upgraded;
+      const cached = coverDataCache.get(upgraded);
       if (cached) return cached;
-      if (!coverFetchPending.has(url)) {
-        coverFetchPending.add(url);
-        coverQueue.push(url);
+      if (!coverFetchPending.has(upgraded)) {
+        coverFetchPending.add(upgraded);
+        coverQueue.push(upgraded);
         pumpCoverQueue();
       }
       return null;
@@ -140,10 +195,7 @@
     const extractImgUrl = (img) => {
       if (!img) return null;
       const direct = (img.currentSrc || img.getAttribute("src") || img.src || "").trim();
-      if (direct && !direct.startsWith("data:image/gif")) return direct;
-      const srcset = img.getAttribute("srcset") || "";
-      const first = srcset.split(",")[0]?.trim().split(/\s+/)[0] || "";
-      return first || null;
+      return chooseSpotifyArtworkUrl(direct, img.getAttribute("srcset") || "");
     };
     const normalizeHref = (raw) => {
       const val = (raw || "").trim();

@@ -6884,12 +6884,377 @@
   `;
   }
 
-  // src-inject/src/player.ts
+  // src-inject/src/music_ui.ts
   function escapeHtml3(value) {
     return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   }
   function escapeAttr3(value) {
     return escapeHtml3(value).replace(/'/g, "&#39;");
+  }
+  function artImage(url, alt, eager = false) {
+    if (!url) return "";
+    return `<img src="${escapeAttr3(url)}" alt="${escapeAttr3(alt)}" decoding="async" draggable="false"${eager ? ' fetchpriority="high"' : ' loading="lazy"'} />`;
+  }
+  function renderCollectionCard(col, idx) {
+    return `
+    <button type="button"
+            class="cc-sp-card-tile ${col.isActive ? "is-active" : ""}"
+            data-cc-focusable="true"
+            data-cc-focus-key="sp-col-${idx}"
+            data-cc-sp-collection="${escapeAttr3(col.href)}">
+      <div class="cc-sp-tile-art">
+        <span class="cc-sp-tile-fallback">\u266A</span>
+        ${artImage(col.coverUrl, col.title)}
+        <span class="cc-sp-tile-play" aria-hidden="true">\u25B6</span>
+      </div>
+      <div class="cc-sp-tile-title">${escapeHtml3(col.title)}</div>
+      <div class="cc-sp-tile-sub">${escapeHtml3(col.subtitle)}</div>
+    </button>
+  `;
+  }
+  function renderTrackRow(tr, idx) {
+    return `
+    <button type="button"
+            class="cc-sp-track-row ${tr.isPlaying ? "is-active" : ""}"
+            data-cc-focusable="true"
+            data-cc-focus-key="sp-tr-${idx}"
+            data-cc-sp-track="${idx}">
+      <span class="cc-sp-tr-num">${tr.isPlaying ? '<span class="cc-sp-eq" aria-hidden="true"><i></i><i></i><i></i></span>' : idx + 1}</span>
+      <div class="cc-sp-row-thumb">
+        <span class="cc-sp-tile-fallback">\u266A</span>
+        ${artImage(tr.coverUrl, tr.album || tr.title)}
+      </div>
+      <div class="cc-sys-meta cc-text-left">
+        <div class="cc-sys-title">${escapeHtml3(tr.title)}</div>
+        <div class="cc-sys-sub">${escapeHtml3(tr.artist || tr.album || "Spotify")}</div>
+      </div>
+      <span class="cc-sp-tr-dur">${escapeHtml3(tr.duration || (tr.isPlaying ? "Now" : ""))}</span>
+    </button>
+  `;
+  }
+  function renderSearchBox(state) {
+    const sp = state.spotify;
+    return `
+    <div class="cc-sp-search-box">
+      <button type="button"
+              class="cc-chat-composer cc-sp-search-trigger"
+              data-cc-focusable="true"
+              data-cc-focus-key="sp-search-bar"
+              data-cc-action="sp-search-osk">
+        <span class="cc-sp-search-icon" aria-hidden="true">\u2315</span>
+        <span class="cc-chat-composer-placeholder">${sp.searchQuery ? escapeHtml3(sp.searchQuery) : "Search songs, albums, artists or playlists"}</span>
+        <span class="cc-join-pill cc-sp-kbd-pill">\u2715 Type</span>
+      </button>
+      ${state.recentSearches.length > 0 ? `<div class="cc-sp-filter-row cc-sp-recent-row">
+              ${state.recentSearches.map(
+      (q, idx) => `
+                <button type="button"
+                        class="cc-channel-pill cc-sp-chip"
+                        data-cc-focusable="true"
+                        data-cc-focus-key="sp-rec-${idx}"
+                        data-cc-sp-recent="${escapeAttr3(q)}">
+                  \u{1F552} ${escapeHtml3(q)}
+                </button>
+              `
+    ).join("")}
+            </div>` : ""}
+    </div>
+  `;
+  }
+  function renderNowPlaying(sp, devices, activeDeviceName) {
+    const vol = Math.max(0, Math.min(100, sp.volume ?? 100));
+    const prog = Math.max(0, Math.min(100, sp.progressPct ?? 0));
+    const repeatLabel = sp.repeatMode === "track" ? "Repeat 1" : sp.repeatMode === "context" ? "Repeat All" : "Repeat Off";
+    const albumLine = sp.albumName && sp.albumName.trim().toLowerCase() !== (sp.artistName || "").trim().toLowerCase() && sp.albumName.trim().toLowerCase() !== (sp.trackTitle || "").trim().toLowerCase() ? `<div class="cc-sp-track-album">${escapeHtml3(sp.albumName)}</div>` : "";
+    return `
+    <section class="cc-card cc-sp-deck cc-sp-now-card" data-cc-scroll-key="sp-deck">
+      <div class="cc-sp-now-head">
+        <div class="cc-sp-status-pill">
+          <span class="cc-sp-brand-dot" aria-hidden="true">\u25CF</span>
+          ${sp.isPlaying ? '<span class="cc-sp-eq" aria-hidden="true"><i></i><i></i><i></i></span><span>Now Playing</span>' : "<span>Spotify Console</span>"}
+        </div>
+        <div class="cc-sp-now-head-actions">
+          <button type="button"
+                  class="cc-btn cc-btn-sm ${sp.activeView === "lyrics" ? "cc-btn-active-green" : ""}"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="sp-view-lyrics"
+                  data-cc-sp-view="lyrics">
+            Lyrics
+          </button>
+          <button type="button"
+                  class="cc-btn cc-btn-sm"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="sp-open-classic"
+                  data-cc-action="sp-open-classic">
+            Classic
+          </button>
+          <button type="button"
+                  class="cc-btn cc-btn-sm cc-btn-danger"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="sp-unload"
+                  data-cc-action="sp-unload">
+            Unload
+          </button>
+        </div>
+      </div>
+
+      <div class="cc-sp-tv-stage cc-sp-now-stage">
+        <div class="cc-sp-cover cc-sp-now-art ${sp.isPlaying ? "is-playing" : ""}">
+          <span class="cc-sp-tile-fallback">\u266A</span>
+          ${artImage(sp.coverUrl, sp.albumName || sp.trackTitle || "Album art", true)}
+        </div>
+        <div class="cc-sp-tv-meta-row cc-sp-now-meta-row">
+          <div class="cc-sp-track-meta">
+            <div class="cc-sp-track-title">${escapeHtml3(sp.trackTitle || "Nothing playing")}</div>
+            <div class="cc-sp-track-artist">${escapeHtml3(sp.artistName || "Choose something from the right")}</div>
+            ${albumLine}
+          </div>
+          <button type="button"
+                  class="cc-btn cc-btn-sm cc-sp-like-btn ${sp.isLiked ? "is-liked" : ""}"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="sp-like"
+                  data-cc-sp-cmd="toggle-like"
+                  aria-label="${sp.isLiked ? "Remove from Liked Songs" : "Save to Liked Songs"}">
+            ${sp.isLiked ? "\u2665" : "\u2661"}
+          </button>
+        </div>
+      </div>
+
+      <div class="cc-sp-progress-wrap"
+           data-cc-focusable="true"
+           data-cc-focus-key="sp-seek-row"
+           data-cc-spotify-seek="true"
+           title="D-Pad Left / Right to seek">
+        <div class="cc-telemetry-bar cc-sp-seek-bar"><div class="cc-telemetry-fill cc-sp-fill" style="width:${prog}%"></div></div>
+        <div class="cc-sp-time-row">
+          <span class="cc-sp-elapsed">${escapeHtml3(sp.elapsedText || "0:00")}</span>
+          <span class="cc-sp-seek-hint">\u25C0 / \u25B6 Seek</span>
+          <span class="cc-sp-duration">${escapeHtml3(sp.durationText || "0:00")}</span>
+        </div>
+      </div>
+
+      <div class="cc-sp-transport">
+        <button type="button"
+                class="cc-btn cc-sp-icon-btn ${sp.shuffle ? "is-on" : ""}"
+                data-cc-focusable="true"
+                data-cc-focus-key="sp-shuffle"
+                data-cc-sp-cmd="shuffle"
+                title="Shuffle">
+          \u{1F500}
+        </button>
+        <button type="button"
+                class="cc-btn cc-sp-icon-btn"
+                data-cc-focusable="true"
+                data-cc-focus-key="sp-prev"
+                data-cc-sp-cmd="prev"
+                title="Previous Track">
+          \u23EE
+        </button>
+        <button type="button"
+                class="cc-btn cc-sp-play-btn"
+                data-cc-focusable="true"
+                data-cc-focus-key="sp-play"
+                data-cc-sp-cmd="toggle-play"
+                title="${sp.isPlaying ? "Pause" : "Play"}">
+          ${sp.isPlaying ? "\u23F8" : "\u25B6"}
+        </button>
+        <button type="button"
+                class="cc-btn cc-sp-icon-btn"
+                data-cc-focusable="true"
+                data-cc-focus-key="sp-next"
+                data-cc-sp-cmd="next"
+                title="Next Track">
+          \u23ED
+        </button>
+        <button type="button"
+                class="cc-btn cc-sp-icon-btn ${sp.repeatMode !== "off" ? "is-on" : ""}"
+                data-cc-focusable="true"
+                data-cc-focus-key="sp-repeat"
+                data-cc-sp-cmd="repeat"
+                title="${repeatLabel}">
+          ${sp.repeatMode === "track" ? "\u{1F502}" : "\u{1F501}"}
+        </button>
+      </div>
+
+      <div class="cc-setting-row cc-sp-vol-row"
+           data-cc-focusable="true"
+           data-cc-focus-key="sp-vol-row"
+           data-cc-spotify-vol="true">
+        <div class="cc-sp-vol-head">
+          <span class="cc-sp-vol-label">\u{1F50A} Volume</span>
+          <div class="cc-telemetry-bar cc-sp-vol-bar">
+            <div class="cc-telemetry-fill cc-sp-fill" style="width:${vol}%"></div>
+          </div>
+          <div class="cc-slider-controls">
+            <button type="button" class="cc-mini-btn" data-cc-action="sp-vol-down" aria-label="Spotify Volume Down">\u2212</button>
+            <span class="cc-slider-pill cc-sp-vol-pct">${vol}%</span>
+            <button type="button" class="cc-mini-btn" data-cc-action="sp-vol-up" aria-label="Spotify Volume Up">+</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="cc-sp-device-box">
+        <div class="cc-sp-device-head">
+          <span class="cc-sp-vol-label">\u{1F4FA} Playing On</span>
+          <span class="cc-sp-device-current">${escapeHtml3(activeDeviceName)}</span>
+          <button type="button"
+                  class="cc-btn cc-btn-sm"
+                  data-cc-focusable="true"
+                  data-cc-focus-key="sp-devices-refresh"
+                  data-cc-sp-device-refresh="true">
+            \u21BB Refresh
+          </button>
+        </div>
+        <div class="cc-sp-device-list">
+          ${devices.length > 0 ? devices.map(
+      (d, idx) => `
+                <button type="button"
+                        class="cc-btn cc-btn-sm ${d.active ? "cc-btn-primary is-active" : ""}"
+                        data-cc-focusable="true"
+                        data-cc-focus-key="sp-device-${idx}"
+                        data-cc-sp-device="${escapeAttr3(d.name)}">
+                  ${d.active ? "\u2713 " : ""}${escapeHtml3(d.name)}
+                </button>
+              `
+    ).join("") : '<div class="cc-empty-inline">No playback devices \u2014 press Refresh, then choose a device.</div>'}
+        </div>
+      </div>
+    </section>
+  `;
+  }
+  function renderMusicConsoleHtml(state) {
+    const sp = state.spotify;
+    const view = state.view || "home";
+    const devices = sp.devices || [];
+    const lyricsLines = sp.lyricsLines || [];
+    const filteredCollections = state.filter === "all" ? sp.collections : sp.collections.filter((c) => c.kind === state.filter);
+    const viewLabels = {
+      home: "Home",
+      playlists: "Your Library",
+      liked: "Liked Songs",
+      queue: "Up Next",
+      search: "Search",
+      lyrics: "Lyrics"
+    };
+    const viewLabel = viewLabels[view] || "Browse";
+    const showCollections = (view === "home" || view === "playlists" || view === "search") && sp.collections.length > 0;
+    const showSearchBox = view === "search";
+    const trackHeading = view === "queue" ? `Up Next (${sp.tracks.length})` : view === "liked" ? `Liked Songs (${sp.tracks.length})` : view === "search" ? `Songs (${sp.tracks.length})` : sp.activeCollectionTitle ? sp.activeCollectionTitle : `Tracks (${sp.tracks.length})`;
+    const searchHtml = showSearchBox ? renderSearchBox(state) : "";
+    const collectionsHtml = showCollections ? `
+      <section class="cc-sp-browse-section">
+        <div class="cc-sp-section-head">
+          <div>
+            <div class="cc-sp-section-eyebrow">${view === "home" ? "PICK UP WHERE YOU LEFT OFF" : view === "search" ? "BROWSE RESULTS" : "YOUR LIBRARY"}</div>
+            <div class="cc-sp-section-heading">${view === "home" ? "Jump Back In" : view === "search" ? "Albums & Playlists" : "Your Library"}</div>
+          </div>
+          <div class="cc-sp-filter-row">
+            ${[
+      ["all", "All"],
+      ["playlist", "Playlists"],
+      ["album", "Albums"],
+      ["station", "Stations"],
+      ["artist", "Artists"]
+    ].map(
+      ([fKey, fLabel]) => `
+              <button type="button"
+                      class="cc-channel-pill cc-sp-chip ${state.filter === fKey ? "is-active" : ""}"
+                      data-cc-focusable="true"
+                      data-cc-focus-key="sp-filt-${fKey}"
+                      data-cc-sp-filter="${fKey}">
+                ${fLabel}
+              </button>
+            `
+    ).join("")}
+          </div>
+        </div>
+        <div class="cc-sp-card-grid cc-sp-collection-grid">
+          ${filteredCollections.length > 0 ? filteredCollections.map((col, idx) => renderCollectionCard(col, idx)).join("") : '<div class="cc-empty-inline cc-sp-span-all">No items match this filter. Select All or press L2 / R2 to switch views.</div>'}
+        </div>
+      </section>
+    ` : "";
+    const tracksHtml = sp.tracks.length > 0 ? `
+      <section class="cc-sp-browse-section">
+        <div class="cc-sp-section-head">
+          <div class="cc-sp-section-heading">${escapeHtml3(trackHeading)}</div>
+          ${view !== "queue" ? `<button type="button"
+                        class="cc-btn cc-btn-sm cc-sp-green-pill"
+                        data-cc-focusable="true"
+                        data-cc-focus-key="sp-play-context"
+                        data-cc-sp-cmd="play-context">\u25B6 Play All</button>` : ""}
+        </div>
+        <div class="cc-sys-list cc-sp-track-table cc-sp-tracks">
+          ${sp.tracks.map((tr, idx) => renderTrackRow(tr, idx)).join("")}
+        </div>
+      </section>
+    ` : "";
+    const lyricsHtml = view === "lyrics" ? `
+      <section class="cc-sp-browse-section cc-sp-lyrics-section">
+        <div class="cc-sp-section-head">
+          <div>
+            <div class="cc-sp-section-eyebrow">LIVE LYRICS</div>
+            <div class="cc-sp-section-heading">${sp.trackTitle ? escapeHtml3(sp.trackTitle) : "Lyrics"}</div>
+          </div>
+        </div>
+        <div class="cc-sys-list cc-sp-lyrics">
+          ${lyricsLines.length > 0 ? lyricsLines.map((line, idx) => {
+      const activeIdx = sp.activeLyricIndex ?? null;
+      const cls = activeIdx !== null && idx === activeIdx ? "is-active" : activeIdx !== null && idx < activeIdx ? "is-passed" : "";
+      return `<div class="cc-sp-lyric-line ${cls}" data-cc-lyric-idx="${idx}">${escapeHtml3(line)}</div>`;
+    }).join("") : '<div class="cc-empty-inline">No lyrics for this track yet. Start a song or try another track.</div>'}
+        </div>
+      </section>
+    ` : "";
+    const emptyHtml = view !== "lyrics" && !showCollections && sp.tracks.length === 0 ? '<div class="cc-empty-inline cc-sp-console-empty">Use L2 / R2 to switch between Home, Library, Liked Songs, Up Next and Search \u2014 or press \u21BB Sync.</div>' : "";
+    const bodyHtml = view === "lyrics" ? lyricsHtml : `${searchHtml}${collectionsHtml}${tracksHtml}${emptyHtml}`;
+    return `
+    <div class="cc-music-grid cc-sp-tv-shell cc-sp-console">
+      <div class="cc-music-left">
+        ${renderNowPlaying(sp, devices, state.activeDeviceName)}
+      </div>
+      <div class="cc-music-right">
+        <section class="cc-card cc-sp-browser cc-sp-browse-card">
+          <div class="cc-sp-browse-head">
+            <div class="cc-sp-browse-title">
+              <span class="cc-sp-browse-kicker">SPOTIFY CONSOLE</span>
+              <strong>${escapeHtml3(viewLabel)}</strong>
+            </div>
+            <div class="cc-sp-browse-tools">
+              <span class="cc-sp-bump-hint"><kbd>L2</kbd><kbd>R2</kbd> Switch View</span>
+              <button type="button"
+                      class="cc-btn cc-btn-sm cc-sp-sync-btn"
+                      data-cc-focusable="true"
+                      data-cc-focus-key="sp-sync"
+                      data-cc-sp-cmd="sync"
+                      title="Refresh Spotify View">
+                \u21BB Sync
+              </button>
+            </div>
+          </div>
+          <div class="cc-sp-view-bar">
+            <div class="cc-sp-view-pills">
+              <button type="button" class="cc-btn cc-btn-sm ${view === "home" ? "cc-btn-active-green" : ""}" data-cc-focusable="true" data-cc-focus-key="sp-view-home" data-cc-sp-view="home">Home</button>
+              <button type="button" class="cc-btn cc-btn-sm ${view === "playlists" ? "cc-btn-active-green" : ""}" data-cc-focusable="true" data-cc-focus-key="sp-view-playlists" data-cc-sp-view="playlists">Library</button>
+              <button type="button" class="cc-btn cc-btn-sm ${view === "liked" ? "cc-btn-active-green" : ""}" data-cc-focusable="true" data-cc-focus-key="sp-view-liked" data-cc-sp-view="liked">\u2665 Liked</button>
+              <button type="button" class="cc-btn cc-btn-sm ${view === "queue" ? "cc-btn-active-green" : ""}" data-cc-focusable="true" data-cc-focus-key="sp-view-queue" data-cc-sp-view="queue">Up Next</button>
+              <button type="button" class="cc-btn cc-btn-sm ${view === "search" ? "cc-btn-active-green" : ""}" data-cc-focusable="true" data-cc-focus-key="sp-search-osk" data-cc-action="sp-search-osk">Search</button>
+            </div>
+          </div>
+          <div class="cc-sp-browser-body" data-cc-scroll-key="sp-content">
+            ${bodyHtml}
+          </div>
+        </section>
+      </div>
+    </div>
+  `;
+  }
+
+  // src-inject/src/player.ts
+  function escapeHtml4(value) {
+    return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+  function escapeAttr4(value) {
+    return escapeHtml4(value).replace(/'/g, "&#39;");
   }
   function formatSec(sec) {
     if (!Number.isFinite(sec) || sec < 0) return "0:00";
@@ -6923,21 +7288,21 @@
     const playheadPct = Math.min(100, Math.max(0, currentSec / totalDur * 100));
     const trimStartPct = Math.min(100, Math.max(0, trimStartSec / totalDur * 100));
     const trimEndPct = Math.min(100, Math.max(trimStartPct, trimEndSec / totalDur * 100));
-    const stageHtml = loading ? `<div class="cc-mp-placeholder">Loading media stream\u2026</div>` : error ? `<div class="cc-mp-placeholder is-error">${escapeHtml3(error)}</div>` : !streamUrl ? `<div class="cc-mp-placeholder">Preview stream unavailable for this file.</div>` : isClip ? `<video id="cc-player-video"
+    const stageHtml = loading ? `<div class="cc-mp-placeholder">Loading media stream\u2026</div>` : error ? `<div class="cc-mp-placeholder is-error">${escapeHtml4(error)}</div>` : !streamUrl ? `<div class="cc-mp-placeholder">Preview stream unavailable for this file.</div>` : isClip ? `<video id="cc-player-video"
               class="cc-mp-video"
               autoplay
               playsinline
               ${muted ? "muted" : ""}
-              src="${escapeAttr3(streamUrl)}">
+              src="${escapeAttr4(streamUrl)}">
          Your WebView could not play this MP4 clip.
-       </video>` : `<img class="cc-mp-image" src="${escapeAttr3(streamUrl)}" alt="${escapeAttr3(item.fileName)}" />`;
+       </video>` : `<img class="cc-mp-image" src="${escapeAttr4(streamUrl)}" alt="${escapeAttr4(item.fileName)}" />`;
     return `
     <div id="couchcord-media-player-modal" class="cc-modal-backdrop">
       <div class="cc-modal cc-mp-modal" role="dialog" aria-label="Media Player and Clip Editor">
         <div class="cc-mp-header">
           <div class="cc-mp-title-wrap">
             <span class="cc-cap-kind-badge ${isClip ? "is-clip" : "is-shot"}">${isClip ? "CLIP" : "SHOT"}</span>
-            <h2 class="cc-modal-title cc-mp-filename" title="${escapeAttr3(item.path)}">${escapeHtml3(item.fileName)}</h2>
+            <h2 class="cc-modal-title cc-mp-filename" title="${escapeAttr4(item.path)}">${escapeHtml4(item.fileName)}</h2>
             <span class="cc-cap-badge">${formatBytes2(item.sizeBytes)}</span>
           </div>
           <button type="button"
@@ -7084,11 +7449,11 @@
     { id: "audio-night", label: "Night Mode", icon: "\u{1F319}", action: "audio-profile-night", value: "" },
     { id: "wake-tv", label: "Wake TV", icon: "\u{1F4FA}", action: "wake-tv-cec", value: "" }
   ];
-  function escapeHtml4(raw) {
+  function escapeHtml5(raw) {
     return raw.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
-  function escapeAttr4(raw) {
-    return escapeHtml4(raw);
+  function escapeAttr5(raw) {
+    return escapeHtml5(raw);
   }
   var RADIAL_ACTION_ALIASES = {
     discord_mute_toggle: "toggle-mute",
@@ -7173,12 +7538,12 @@
                 style="left: ${(lx / 480 * 100).toFixed(2)}%; top: ${(ly / 480 * 100).toFixed(2)}%;"
                 data-cc-focusable="true"
                 data-cc-focus-key="radial-${i}"
-                data-cc-radial-action="${escapeAttr4(slice.action)}"
-                data-cc-radial-value="${escapeAttr4(slice.value || "")}"
+                data-cc-radial-action="${escapeAttr5(slice.action)}"
+                data-cc-radial-value="${escapeAttr5(slice.value || "")}"
                 data-cc-radial-index="${i}"
-                title="${escapeAttr4(slice.label)} (${escapeAttr4(slice.action)})">
-          <span class="cc-radial-btn-icon">${escapeHtml4(slice.icon || "\u26A1")}</span>
-          <span class="cc-radial-btn-label">${escapeHtml4(slice.label)}</span>
+                title="${escapeAttr5(slice.label)} (${escapeAttr5(slice.action)})">
+          <span class="cc-radial-btn-icon">${escapeHtml5(slice.icon || "\u26A1")}</span>
+          <span class="cc-radial-btn-label">${escapeHtml5(slice.label)}</span>
         </button>
       `;
     }).join("");
@@ -7196,8 +7561,8 @@
             ${wedges}
           </svg>
           <div class="cc-radial-hub" aria-live="polite">
-            <div class="cc-radial-hub-icon">${escapeHtml4(activeSlice?.icon || "\u26A1")}</div>
-            <div class="cc-radial-hub-title">${escapeHtml4(activeSlice?.label || "Ready")}</div>
+            <div class="cc-radial-hub-icon">${escapeHtml5(activeSlice?.icon || "\u26A1")}</div>
+            <div class="cc-radial-hub-title">${escapeHtml5(activeSlice?.label || "Ready")}</div>
             <div class="cc-radial-hub-sub" data-cc-radial-index-label>${activeIndex + 1} / ${count} \u2022 Press \u2715 to run</div>
           </div>
           ${buttons}
@@ -7207,9 +7572,9 @@
                   class="cc-btn cc-btn-sm cc-btn-primary"
                   data-cc-focusable="true"
                   data-cc-focus-key="radial-run-btn"
-                  data-cc-radial-action="${escapeAttr4(activeSlice?.action || "")}"
-                  data-cc-radial-value="${escapeAttr4(activeSlice?.value || "")}">
-            \u2715 Run: ${escapeHtml4(activeSlice?.label || "Ready")}
+                  data-cc-radial-action="${escapeAttr5(activeSlice?.action || "")}"
+                  data-cc-radial-value="${escapeAttr5(activeSlice?.value || "")}">
+            \u2715 Run: ${escapeHtml5(activeSlice?.label || "Ready")}
           </button>
           <button type="button"
                   class="cc-btn cc-btn-sm"
@@ -11394,7 +11759,7 @@
           <div class="cc-theater-bar">
             <div class="cc-theater-info">
               <span class="cc-live-dot"></span>
-              <span>Watching ${escapeHtml5(snap.activeStreamOwner || "Stream")} \u2022 \u25CB Exit Theater</span>
+              <span>Watching ${escapeHtml6(snap.activeStreamOwner || "Stream")} \u2022 \u25CB Exit Theater</span>
             </div>
             <button type="button"
                     class="cc-btn cc-btn-danger cc-btn-sm"
@@ -11759,9 +12124,9 @@
                 data-cc-focusable="true"
                 data-cc-focus-key="hdr-pad"
                 data-cc-settings-jump="controller"
-                title="${escapeAttr5(gpName)}${hasBat ? ` (${Math.round(batPct)}%)` : ""} \u2014 Controller settings">
+                title="${escapeAttr6(gpName)}${hasBat ? ` (${Math.round(batPct)}%)` : ""} \u2014 Controller settings">
           ${ICONS.gamepad}
-          <span class="cc-gp-badge-val">${escapeHtml5(compactGpLabel)}</span>
+          <span class="cc-gp-badge-val">${escapeHtml6(compactGpLabel)}</span>
         </button>
       </div>
     `;
@@ -11851,8 +12216,8 @@
           <div class="cc-toast tone-${t.tone} ${t.leaving ? "is-leaving" : ""}" data-cc-toast-id="${tid}">
             <div class="cc-toast-bar"></div>
             <div>
-              <div class="cc-toast-title">${escapeHtml5(t.title)}</div>
-              ${t.subtitle ? `<div class="cc-toast-sub">${escapeHtml5(t.subtitle)}</div>` : ""}
+              <div class="cc-toast-title">${escapeHtml6(t.title)}</div>
+              ${t.subtitle ? `<div class="cc-toast-sub">${escapeHtml6(t.subtitle)}</div>` : ""}
             </div>
           </div>
         `;
@@ -11867,12 +12232,12 @@
       return `
       <section class="cc-incoming-banner" role="alert" aria-label="Incoming Call">
         <div class="cc-incoming-caller">
-          <div class="cc-avatar is-lg is-ringing" style="background:${escapeAttr5(call.callerColor)}">
-            ${call.callerAvatarUrl ? `<img src="${escapeAttr5(call.callerAvatarUrl)}" alt="" />` : escapeHtml5(call.callerInitials)}
+          <div class="cc-avatar is-lg is-ringing" style="background:${escapeAttr6(call.callerColor)}">
+            ${call.callerAvatarUrl ? `<img src="${escapeAttr6(call.callerAvatarUrl)}" alt="" />` : escapeHtml6(call.callerInitials)}
           </div>
           <div class="cc-incoming-meta">
-            <div class="cc-live-badge"><span class="cc-live-dot"></span> ${escapeHtml5(call.subtitle)}</div>
-            <div class="cc-incoming-name">${escapeHtml5(call.callerName)}</div>
+            <div class="cc-live-badge"><span class="cc-live-dot"></span> ${escapeHtml6(call.subtitle)}</div>
+            <div class="cc-incoming-name">${escapeHtml6(call.callerName)}</div>
           </div>
         </div>
         <div class="cc-incoming-actions">
@@ -11906,10 +12271,10 @@
                 data-cc-focusable="true"
                 data-cc-focus-key="dock-return-game"
                 data-cc-action="refocus-game">
-          \u25B6 Return to ${escapeHtml5(activeGame.title.slice(0, 24))}
+          \u25B6 Return to ${escapeHtml6(activeGame.title.slice(0, 24))}
         </button>
       ` : "";
-      const selfAvatarHtml = snap.selfAvatarUrl ? `<img src="${escapeAttr5(snap.selfAvatarUrl)}" alt="" />` : escapeHtml5(snap.selfInitials || "YOU");
+      const selfAvatarHtml = snap.selfAvatarUrl ? `<img src="${escapeAttr6(snap.selfAvatarUrl)}" alt="" />` : escapeHtml6(snap.selfInitials || "YOU");
       const selfSpeakingNow = Boolean(snap.selfSpeaking && !snap.selfMuted);
       const selfStripHtml = `
       <div class="cc-self-strip">
@@ -11918,7 +12283,7 @@
             ${selfAvatarHtml}
           </div>
           <div class="cc-member-text">
-            <div class="cc-member-name">${escapeHtml5(snap.selfName || "You")}</div>
+            <div class="cc-member-name">${escapeHtml6(snap.selfName || "You")}</div>
             <div class="cc-member-state">${selfSpeakingNow ? "Speaking" : snap.selfDeafened ? "Deafened" : snap.selfMuted ? "Mic muted" : "Mic ready"}</div>
           </div>
         </div>
@@ -11943,13 +12308,13 @@
                 class="cc-home-primary"
                 data-cc-focusable="true"
                 data-cc-focus-key="dock-quick-rejoin"
-                data-cc-join-vc="${escapeAttr5(quickVc.id)}"
-                data-cc-join-guild="${escapeAttr5(quickVc.guildId)}"
+                data-cc-join-vc="${escapeAttr6(quickVc.id)}"
+                data-cc-join-guild="${escapeAttr6(quickVc.guildId)}"
                 data-cc-vc-joined="${quickVc.joined ? "true" : "false"}">
           <span class="cc-home-primary-icon">${ICONS.headphones}</span>
           <span class="cc-home-primary-copy">
-            <strong>${quickVc.joined ? "Return to" : "Join"} ${escapeHtml5(quickVc.name)}</strong>
-            <span>${escapeHtml5(quickVc.guildName)}${quickVc.members.length > 0 ? ` \xB7 ${quickVc.members.length} here now` : ""}</span>
+            <strong>${quickVc.joined ? "Return to" : "Join"} ${escapeHtml6(quickVc.name)}</strong>
+            <span>${escapeHtml6(quickVc.guildName)}${quickVc.members.length > 0 ? ` \xB7 ${quickVc.members.length} here now` : ""}</span>
           </span>
           <span class="cc-home-primary-action">${quickVc.joined ? "Open" : "Join"} \u2715</span>
         </button>
@@ -11972,10 +12337,10 @@
           <div class="cc-dock-head">
             <div>
               <div class="cc-live-badge ${isOutgoingRinging ? "is-ringing" : ""}"><span class="cc-live-dot"></span> ${isOutgoingRinging ? "Calling" : "In voice"}</div>
-              <h2 class="cc-h2">${escapeHtml5(
+              <h2 class="cc-h2">${escapeHtml6(
         snap.voiceChannelName || (isOutgoingRinging ? snap.outgoingCallName || "Outgoing Call" : "Voice Channel")
       )}</h2>
-              <div class="cc-muted-text">${escapeHtml5(
+              <div class="cc-muted-text">${escapeHtml6(
         isOutgoingRinging ? `Calling ${snap.outgoingCallName}` : snap.voiceServerName || "Active Call"
       )}</div>
             </div>
@@ -12005,39 +12370,39 @@
         return `
               <div class="cc-member-row ${isSpeakingNow ? "is-speaking" : ""}"
                    data-cc-focusable="true"
-                   data-cc-focus-key="member-${escapeAttr5(m.id)}"
-                   data-cc-volume-user="${m.isSelf ? "" : escapeAttr5(m.id)}"
+                   data-cc-focus-key="member-${escapeAttr6(m.id)}"
+                   data-cc-volume-user="${m.isSelf ? "" : escapeAttr6(m.id)}"
                    data-cc-volume-val="${m.volume}"
                    data-cc-action="${m.isSelf ? "toggle-mute" : "noop"}">
                 <div class="cc-member-info">
-                  <div class="cc-avatar ${isSpeakingNow ? "is-speaking" : ""}" style="background:${escapeAttr5(m.isSelf ? "#5865F2" : m.color)}">
-                    ${memberAvatar ? `<img src="${escapeAttr5(memberAvatar)}" alt="" />` : escapeHtml5(m.initials)}
+                  <div class="cc-avatar ${isSpeakingNow ? "is-speaking" : ""}" style="background:${escapeAttr6(m.isSelf ? "#5865F2" : m.color)}">
+                    ${memberAvatar ? `<img src="${escapeAttr6(memberAvatar)}" alt="" />` : escapeHtml6(m.initials)}
                   </div>
                   <div class="cc-member-text">
-                    <div class="cc-member-name">${escapeHtml5(m.name)} ${m.isSelf ? '<span class="cc-you">YOU</span>' : ""}${m.isStreaming ? '<span class="cc-live-stream-pill">LIVE</span>' : ""}</div>
+                    <div class="cc-member-name">${escapeHtml6(m.name)} ${m.isSelf ? '<span class="cc-you">YOU</span>' : ""}${m.isStreaming ? '<span class="cc-live-stream-pill">LIVE</span>' : ""}</div>
                     <div class="cc-member-state">${isSpeakingNow ? "Speaking" : m.localMuted ? "Muted for you" : m.deafened ? "Deafened" : m.muted ? "Muted" : m.isSelf ? "You" : "\u25C0 \u25B6 Volume \xB7 \u2715 Mute"}</div>
                   </div>
                 </div>
                 <div class="cc-member-controls">
                   ${!m.isSelf ? `
                     <div class="cc-vol-pill" title="Left / Right D-pad adjusts volume">
-                      <button type="button" class="cc-vol-step" data-cc-vol-delta="-10" data-cc-vol-id="${escapeAttr5(m.id)}" aria-label="Decrease volume">\u2212</button>
+                      <button type="button" class="cc-vol-step" data-cc-vol-delta="-10" data-cc-vol-id="${escapeAttr6(m.id)}" aria-label="Decrease volume">\u2212</button>
                       <div class="cc-vol-track"><div class="cc-vol-track-fill" style="width:${Math.min(100, Math.round(m.volume / 2))}%"></div></div>
                       <span>${m.volume}%</span>
-                      <button type="button" class="cc-vol-step" data-cc-vol-delta="10" data-cc-vol-id="${escapeAttr5(m.id)}" aria-label="Increase volume">+</button>
+                      <button type="button" class="cc-vol-step" data-cc-vol-delta="10" data-cc-vol-id="${escapeAttr6(m.id)}" aria-label="Increase volume">+</button>
                     </div>
                     <button type="button"
                             class="cc-btn cc-btn-sm cc-mute-pill-btn ${m.localMuted ? "is-active-danger" : ""}"
-                            data-cc-user-mute="${escapeAttr5(m.id)}"
-                            title="Mute or unmute ${escapeAttr5(m.name)}">
+                            data-cc-user-mute="${escapeAttr6(m.id)}"
+                            title="Mute or unmute ${escapeAttr6(m.name)}">
                       ${m.localMuted ? ICONS.micOff : ICONS.mic}
                       <span>${m.localMuted ? "Muted" : "Mute"}</span>
                     </button>
                     ${m.isStreaming ? `<button type="button"
                                    class="cc-btn cc-btn-sm cc-btn-answer"
                                    data-cc-focusable="true"
-                                   data-cc-focus-key="member-watch-${escapeAttr5(m.id)}"
-                                   data-cc-watch-stream="${escapeAttr5(m.name)}">
+                                   data-cc-focus-key="member-watch-${escapeAttr6(m.id)}"
+                                   data-cc-watch-stream="${escapeAttr6(m.name)}">
                              ${snap.isWatchingStream && snap.activeStreamOwner === m.name ? "Watching" : "Watch"}
                            </button>` : ""}
                   ` : ""}
@@ -12089,23 +12454,23 @@
           <button type="button"
                   class="cc-vc-card is-dm-call"
                   data-cc-focusable="true"
-                  data-cc-focus-key="dm-call-${escapeAttr5(dm.dmId)}"
-                  data-cc-call-btn="${escapeAttr5(dm.friendId)}">
+                  data-cc-focus-key="dm-call-${escapeAttr6(dm.dmId)}"
+                  data-cc-call-btn="${escapeAttr6(dm.friendId)}">
             <div class="cc-vc-left">
-              <div class="cc-srv-badge" style="background:${escapeAttr5(dm.color)}">
-                ${dm.avatarUrl ? `<img src="${escapeAttr5(dm.avatarUrl)}" alt="" />` : escapeHtml5(dm.initials)}
+              <div class="cc-srv-badge" style="background:${escapeAttr6(dm.color)}">
+                ${dm.avatarUrl ? `<img src="${escapeAttr6(dm.avatarUrl)}" alt="" />` : escapeHtml6(dm.initials)}
               </div>
               <div class="cc-vc-info">
                 <div class="cc-vc-meta">${dm.isGroup ? "Group call" : "Direct call"} \xB7 happening now</div>
-                <div class="cc-vc-title">${escapeHtml5(dm.name)}</div>
-                ${dm.participants.length > 0 ? `<div class="cc-vc-members">${escapeHtml5(dm.participants.map((p) => p.name).join(", "))}</div>` : ""}
+                <div class="cc-vc-title">${escapeHtml6(dm.name)}</div>
+                ${dm.participants.length > 0 ? `<div class="cc-vc-members">${escapeHtml6(dm.participants.map((p) => p.name).join(", "))}</div>` : ""}
               </div>
             </div>
             <div class="cc-vc-right">
               ${dm.participants.length > 0 ? `
                 <div class="cc-vc-avatars">
                   ${dm.participants.slice(0, 3).map(
-          (m) => `<span class="cc-vc-mini-avatar" style="background:${escapeAttr5(m.color)}">${m.avatarUrl ? `<img src="${escapeAttr5(m.avatarUrl)}" alt="" />` : escapeHtml5(m.initials)}</span>`
+          (m) => `<span class="cc-vc-mini-avatar" style="background:${escapeAttr6(m.color)}">${m.avatarUrl ? `<img src="${escapeAttr6(m.avatarUrl)}" alt="" />` : escapeHtml6(m.initials)}</span>`
         ).join("")}
                 </div>
                 <span class="cc-occ-pill is-live">${dm.participants.length} in call</span>
@@ -12131,23 +12496,23 @@
             <button type="button"
                     class="cc-vc-card ${vc.joined ? "is-joined" : ""}"
                     data-cc-focusable="true"
-                    data-cc-focus-key="vc-${escapeAttr5(vc.id)}"
-                    data-cc-join-vc="${escapeAttr5(vc.id)}"
-                    data-cc-join-guild="${escapeAttr5(vc.guildId)}"
+                    data-cc-focus-key="vc-${escapeAttr6(vc.id)}"
+                    data-cc-join-vc="${escapeAttr6(vc.id)}"
+                    data-cc-join-guild="${escapeAttr6(vc.guildId)}"
                     data-cc-vc-joined="${vc.joined ? "true" : "false"}">
               <div class="cc-vc-left">
-                <div class="cc-srv-badge" style="background:${escapeAttr5(vc.guildColor)}">${escapeHtml5(vc.guildShort)}</div>
+                <div class="cc-srv-badge" style="background:${escapeAttr6(vc.guildColor)}">${escapeHtml6(vc.guildShort)}</div>
                 <div class="cc-vc-info">
-                  <div class="cc-vc-meta">${escapeHtml5(vc.guildName)}${vc.pinned ? " \xB7 Pinned" : ""}</div>
-                  <div class="cc-vc-title">${escapeHtml5(vc.name)}</div>
-                  ${vc.members.length > 0 ? `<div class="cc-vc-members">${escapeHtml5(vc.members.map((m) => m.name).join(", "))}</div>` : ""}
+                  <div class="cc-vc-meta">${escapeHtml6(vc.guildName)}${vc.pinned ? " \xB7 Pinned" : ""}</div>
+                  <div class="cc-vc-title">${escapeHtml6(vc.name)}</div>
+                  ${vc.members.length > 0 ? `<div class="cc-vc-members">${escapeHtml6(vc.members.map((m) => m.name).join(", "))}</div>` : ""}
                 </div>
               </div>
               <div class="cc-vc-right">
                 ${vc.members.length > 0 ? `
                   <div class="cc-vc-avatars">
                     ${vc.members.slice(0, 3).map(
-          (m) => `<span class="cc-vc-mini-avatar" style="background:${escapeAttr5(m.color)}">${m.avatarUrl ? `<img src="${escapeAttr5(m.avatarUrl)}" alt="" />` : escapeHtml5(m.initials)}</span>`
+          (m) => `<span class="cc-vc-mini-avatar" style="background:${escapeAttr6(m.color)}">${m.avatarUrl ? `<img src="${escapeAttr6(m.avatarUrl)}" alt="" />` : escapeHtml6(m.initials)}</span>`
         ).join("")}
                   </div>
                   <span class="cc-occ-pill is-live">${vc.members.length} here</span>
@@ -12158,8 +12523,8 @@
             <button type="button"
                     class="cc-btn cc-btn-sm cc-vc-pin-btn ${vc.pinned ? "is-pinned" : ""}"
                     data-cc-focusable="true"
-                    data-cc-focus-key="vc-pin-${escapeAttr5(vc.id)}"
-                    data-cc-pin-vc="${escapeAttr5(vc.id)}"
+                    data-cc-focus-key="vc-pin-${escapeAttr6(vc.id)}"
+                    data-cc-pin-vc="${escapeAttr6(vc.id)}"
                     title="${vc.pinned ? "Unpin room" : "Pin room"}"
                     aria-label="${vc.pinned ? "Unpin room" : "Pin room"}">
               ${vc.pinned ? "\u2605 Unpin" : "\u2606 Pin"}
@@ -12173,8 +12538,8 @@
             <div class="cc-server-chips">
               ${snap.servers.slice(0, 4).map(
         (s) => `
-                <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="quick-srv-${escapeAttr5(s.id)}" data-cc-select-srv="${escapeAttr5(s.id)}">
-                  ${escapeHtml5(s.name)}
+                <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="quick-srv-${escapeAttr6(s.id)}" data-cc-select-srv="${escapeAttr6(s.id)}">
+                  ${escapeHtml6(s.name)}
                 </button>
               `
       ).join("")}
@@ -12194,23 +12559,23 @@
           <button type="button"
                   class="cc-home-friend-row ${fr.activeCall ? "is-in-call" : ""}"
                   data-cc-focusable="true"
-                  data-cc-focus-key="hub-fr-${escapeAttr5(fr.id)}"
-                  data-cc-call-friend="${escapeAttr5(fr.id)}"
-                  data-cc-friend-json="${escapeAttr5(fr.id)}">
+                  data-cc-focus-key="hub-fr-${escapeAttr6(fr.id)}"
+                  data-cc-call-friend="${escapeAttr6(fr.id)}"
+                  data-cc-friend-json="${escapeAttr6(fr.id)}">
             <div class="cc-avatar-wrap">
-              <div class="cc-avatar" style="background:${escapeAttr5(fr.color)}">
-                ${fr.avatarUrl ? `<img src="${escapeAttr5(fr.avatarUrl)}" alt="" />` : escapeHtml5(fr.initials)}
+              <div class="cc-avatar" style="background:${escapeAttr6(fr.color)}">
+                ${fr.avatarUrl ? `<img src="${escapeAttr6(fr.avatarUrl)}" alt="" />` : escapeHtml6(fr.initials)}
               </div>
               <span class="cc-status-dot status-${fr.status}"></span>
             </div>
             <div class="cc-home-friend-copy">
-              <div class="cc-home-friend-name">${escapeHtml5(fr.name)}${fr.isGroup ? ' <span class="cc-group-badge">GROUP</span>' : ""}</div>
-              <div class="cc-home-friend-sub">${escapeHtml5(
+              <div class="cc-home-friend-name">${escapeHtml6(fr.name)}${fr.isGroup ? ' <span class="cc-group-badge">GROUP</span>' : ""}</div>
+              <div class="cc-home-friend-sub">${escapeHtml6(
           fr.isGroup && fr.groupMembers.length > 0 && !isJoinableCall ? fr.groupMembers.slice(0, 2).join(", ") : fr.statusText
-        )}${fr.activityGame ? ` \xB7 ${escapeHtml5(fr.activityGame)}` : ""}</div>
+        )}${fr.activityGame ? ` \xB7 ${escapeHtml6(fr.activityGame)}` : ""}</div>
             </div>
             <span class="cc-call-tag ${isJoinableCall ? "is-join" : isConnected ? "is-joined" : ""}">${isConnected ? "In call" : isJoinableCall ? "Join" : "Call"}</span>
-            ${fr.isGroup ? `<span class="cc-ping-tag cc-mini-btn" data-cc-members-btn="${escapeAttr5(fr.id)}">Members</span>` : ""}
+            ${fr.isGroup ? `<span class="cc-ping-tag cc-mini-btn" data-cc-members-btn="${escapeAttr6(fr.id)}">Members</span>` : ""}
           </button>
         `;
       }).join("") : `<div class="cc-empty-inline">
@@ -12251,15 +12616,15 @@
           <div class="cc-hub-music-left">
             <div class="cc-hub-music-art">
               <span class="cc-sp-tile-fallback">\u266A</span>
-              ${sp.coverUrl ? `<img src="${escapeAttr5(sp.coverUrl)}" alt="" />` : ""}
+              ${sp.coverUrl ? `<img src="${escapeAttr6(sp.coverUrl)}" alt="" />` : ""}
             </div>
             <div class="cc-hub-music-meta">
               <div class="cc-hub-music-kicker">
                 ${sp.isPlaying ? '<span class="cc-sp-eq" aria-hidden="true"><i></i><i></i><i></i></span>' : ""}
                 <span>Spotify \u2022 ${sp.isPlaying ? "Playing" : "Paused"}</span>
               </div>
-              <div class="cc-hub-music-title">${escapeHtml5(sp.trackTitle || "Spotify Ready")}</div>
-              <div class="cc-hub-music-sub">${escapeHtml5(sp.artistName || "Tap Music to browse")}</div>
+              <div class="cc-hub-music-title">${escapeHtml6(sp.trackTitle || "Spotify Ready")}</div>
+              <div class="cc-hub-music-sub">${escapeHtml6(sp.artistName || "Tap Music to browse")}</div>
             </div>
           </div>
           <button type="button"
@@ -12351,17 +12716,17 @@
     }
     renderGameCard(g, keyPrefix, compact = false) {
       const rawStore = (g.store || "PC").trim().toUpperCase();
-      const storeLabel = escapeHtml5(
+      const storeLabel = escapeHtml6(
         rawStore.includes("STEAM") ? "STEAM" : rawStore.includes("EPIC") ? "EPIC" : rawStore.includes("CUSTOM") ? "CUSTOM" : rawStore || "PC"
       );
       const storeTone = rawStore.includes("STEAM") ? "is-steam" : rawStore.includes("EPIC") ? "is-epic" : rawStore.includes("CUSTOM") ? "is-custom" : "is-pc";
-      const safeId = escapeAttr5(g.id);
+      const safeId = escapeAttr6(g.id);
       const isRunning = Boolean(g.isRunning && g.hwnd);
       const coverUrl = this.gameCovers.get(g.id) || null;
       const poster = this.getGamePosterPalette(g.title || "Game");
-      const subtitle = escapeHtml5(this.formatGameSubtitle(g, isRunning));
+      const subtitle = escapeHtml6(this.formatGameSubtitle(g, isRunning));
       const canManage = !compact && !isRunning && g.store !== "Running";
-      const actionAttrs = isRunning ? `data-cc-focus-hwnd="${g.hwnd}" data-cc-square-close-hwnd="${g.hwnd}" data-cc-square-close-title="${escapeAttr5(g.title)}"` : `data-cc-launch-game="${escapeAttr5(g.launchUri)}" data-cc-game-title="${escapeAttr5(g.title)}"${canManage ? ` data-cc-square-manage-id="${safeId}"` : ""}`;
+      const actionAttrs = isRunning ? `data-cc-focus-hwnd="${g.hwnd}" data-cc-square-close-hwnd="${g.hwnd}" data-cc-square-close-title="${escapeAttr6(g.title)}"` : `data-cc-launch-game="${escapeAttr6(g.launchUri)}" data-cc-game-title="${escapeAttr6(g.title)}"${canManage ? ` data-cc-square-manage-id="${safeId}"` : ""}`;
       return `
       <div class="cc-game-card ${compact ? "is-compact" : ""} ${g.isRunning ? "is-running" : ""} ${coverUrl ? "has-cover" : "is-poster"}"
            role="button"
@@ -12369,11 +12734,11 @@
            data-cc-focusable="true"
            data-cc-focus-key="${keyPrefix}-go-${safeId}"
            ${actionAttrs}
-           title="${escapeAttr5(g.title)}">
+           title="${escapeAttr6(g.title)}">
         <div class="cc-game-art" ${coverUrl ? "" : `style="background:${poster.glow}, ${poster.gradient};"`}>
-          ${coverUrl ? `<img class="cc-game-cover-img" src="${escapeAttr5(coverUrl)}" alt="${escapeAttr5(g.title)}" referrerpolicy="no-referrer" loading="lazy" decoding="async" />` : `<div class="cc-game-poster-crest" aria-hidden="true">
+          ${coverUrl ? `<img class="cc-game-cover-img" src="${escapeAttr6(coverUrl)}" alt="${escapeAttr6(g.title)}" referrerpolicy="no-referrer" loading="lazy" decoding="async" />` : `<div class="cc-game-poster-crest" aria-hidden="true">
                    <span class="cc-game-poster-glyph">${ICONS.gamepad}</span>
-                   <span class="cc-game-poster-mono">${escapeHtml5(poster.monogram)}</span>
+                   <span class="cc-game-poster-mono">${escapeHtml6(poster.monogram)}</span>
                  </div>`}
           <div class="cc-game-art-scrim"></div>
           <div class="cc-game-badges">
@@ -12381,7 +12746,7 @@
             <span class="cc-game-badge ${storeTone}">${storeLabel}</span>
           </div>
           <div class="cc-game-overlay-info">
-            <div class="cc-game-title">${escapeHtml5(g.title)}</div>
+            <div class="cc-game-title">${escapeHtml6(g.title)}</div>
             <div class="cc-game-footer">
               <span class="cc-game-sub">${subtitle}</span>
               <div class="cc-game-prompts">
@@ -12389,8 +12754,8 @@
                        <button type="button"
                                class="cc-game-close-chip"
                                data-cc-close-hwnd="${g.hwnd}"
-                               data-cc-close-title="${escapeAttr5(g.title)}"
-                               title="Close ${escapeAttr5(g.title)}">
+                               data-cc-close-title="${escapeAttr6(g.title)}"
+                               title="Close ${escapeAttr6(g.title)}">
                          <b class="cc-game-key is-square">${SVG_SQUARE}</b> CLOSE
                        </button>` : `<span class="cc-game-prompt is-play"><b class="cc-game-key is-cross">\u2715</b> PLAY</span>${canManage ? `<button type="button"
                                      class="cc-game-manage-chip"
@@ -12471,18 +12836,18 @@
 
           <div class="cc-games-actions-strip">
             ${activeGame ? `
-              <div class="cc-active-game-pill" title="Active Game Running: ${escapeAttr5(activeGame.title)}">
+              <div class="cc-active-game-pill" title="Active Game Running: ${escapeAttr6(activeGame.title)}">
                 <span class="cc-live-pulse-dot" aria-hidden="true"></span>
                 <div class="cc-active-game-meta">
                   <span class="cc-active-game-kicker">NOW PLAYING</span>
-                  <span class="cc-active-game-title">${escapeHtml5(activeGame.title)}</span>
+                  <span class="cc-active-game-title">${escapeHtml6(activeGame.title)}</span>
                 </div>
                 <button type="button"
                         class="cc-resume-game-btn"
                         data-cc-focusable="true"
                         data-cc-focus-key="games-return-active"
                         data-cc-action="refocus-game"
-                        title="Resume ${escapeAttr5(activeGame.title)}">
+                        title="Resume ${escapeAttr6(activeGame.title)}">
                   <span class="cc-resume-play-icon" aria-hidden="true">\u25B6</span>
                   <span class="cc-resume-label">Resume Game</span>
                 </button>
@@ -12496,12 +12861,12 @@
                   <button type="button"
                           class="cc-launcher-client-btn ${launcher.running ? "is-running" : ""}"
                           data-cc-focusable="true"
-                          data-cc-focus-key="games-launcher-${escapeAttr5(launcher.id)}"
-                          data-cc-launcher-id="${escapeAttr5(launcher.id)}"
-                          data-cc-launcher-name="${escapeAttr5(launcher.name)}"
-                          title="${launcher.running ? `Running in background \u2014 Click to switch to ${escapeAttr5(launcher.name)}` : `Launch external desktop application: ${escapeAttr5(launcher.name)}`}">
+                          data-cc-focus-key="games-launcher-${escapeAttr6(launcher.id)}"
+                          data-cc-launcher-id="${escapeAttr6(launcher.id)}"
+                          data-cc-launcher-name="${escapeAttr6(launcher.name)}"
+                          title="${launcher.running ? `Running in background \u2014 Click to switch to ${escapeAttr6(launcher.name)}` : `Launch external desktop application: ${escapeAttr6(launcher.name)}`}">
                     <span class="cc-launcher-status-icon">${launcher.running ? "\u{1F7E2}" : "\u{1F680}"}</span>
-                    <span class="cc-launcher-client-name">${escapeHtml5(launcher.name)}</span>
+                    <span class="cc-launcher-client-name">${escapeHtml6(launcher.name)}</span>
                     <span class="cc-launcher-client-tag">${launcher.running ? "Active" : "App"}</span>
                   </button>
                 `
@@ -12566,7 +12931,7 @@
     `;
     }
     renderGameManageModal(game) {
-      const safeId = escapeAttr5(game.id);
+      const safeId = escapeAttr6(game.id);
       const hasCover = this.gameCovers.has(game.id);
       const isRefreshing = this.gameCoverRefreshingId === game.id;
       const prof = this.currentGameProfile || {
@@ -12581,8 +12946,8 @@
       return `
       <div id="couchcord-game-manage-modal" class="cc-modal-backdrop" role="dialog" aria-label="Game Options & Launch Profile">
         <div class="cc-modal cc-game-manage-modal cc-game-profile-modal" style="max-width:560px;">
-          <div class="cc-modal-title">${escapeHtml5(game.title)}</div>
-          <div class="cc-modal-sub">${escapeHtml5(game.store)} \xB7 ${escapeHtml5(game.launchUri || "Direct Launch")}</div>
+          <div class="cc-modal-title">${escapeHtml6(game.title)}</div>
+          <div class="cc-modal-sub">${escapeHtml6(game.store)} \xB7 ${escapeHtml6(game.launchUri || "Direct Launch")}</div>
           
           <div class="cc-profile-form" style="margin-top:16px;">
             <div class="cc-section-title">Per-Game Launch Profile</div>
@@ -12598,7 +12963,7 @@
                      data-cc-focus-key="prof-args"
                      data-cc-profile-field="args"
                      aria-label="Custom CLI Arguments"
-                     value="${escapeAttr5(prof.args)}"
+                     value="${escapeAttr6(prof.args)}"
                      placeholder="-dx12" />
             </div>
 
@@ -12655,7 +13020,7 @@
                      data-cc-focus-key="prof-prescript"
                      data-cc-profile-field="preScript"
                      aria-label="Pre-Launch Script or Tool"
-                     value="${escapeAttr5(prof.preScript)}"
+                     value="${escapeAttr6(prof.preScript)}"
                      placeholder="C:\\Path\\To\\Tool.exe" />
             </div>
 
@@ -12670,7 +13035,7 @@
                      data-cc-focus-key="prof-postscript"
                      data-cc-profile-field="postScript"
                      aria-label="Post-Exit Script or Cleanup"
-                     value="${escapeAttr5(prof.postScript || "")}"
+                     value="${escapeAttr6(prof.postScript || "")}"
                      placeholder="C:\\Path\\To\\Cleanup.exe" />
             </div>
           </div>
@@ -12695,7 +13060,7 @@
                     data-cc-focusable="true"
                     data-cc-focus-key="gm-cover"
                     data-cc-refresh-cover="${safeId}"
-                    data-cc-game-title="${escapeAttr5(game.title)}"
+                    data-cc-game-title="${escapeAttr6(game.title)}"
                     ${isRefreshing ? "disabled" : ""}>
               ${isRefreshing ? "Searching Online..." : hasCover ? "Refresh Cover Art" : "Fetch Cover Art"}
             </button>
@@ -12704,7 +13069,7 @@
                            data-cc-focusable="true"
                            data-cc-focus-key="gm-remove"
                            data-cc-remove-game="${safeId}"
-                           data-cc-game-title="${escapeAttr5(game.title)}">
+                           data-cc-game-title="${escapeAttr6(game.title)}">
                      Remove Custom Game
                    </button>` : ""}
             <button type="button"
@@ -12754,8 +13119,8 @@
                       class="cc-channel-pill cc-cg-root-pill ${listing?.currentPath === r.path ? "is-active" : ""}"
                       data-cc-focusable="true"
                       data-cc-focus-key="cg-root-${idx}"
-                      data-cc-cg-root="${escapeAttr5(r.path)}">
-                \u{1F4C1} ${escapeHtml5(r.label)}
+                      data-cc-cg-root="${escapeAttr6(r.path)}">
+                \u{1F4C1} ${escapeHtml6(r.label)}
               </button>
             `
       ).join("")}
@@ -12763,7 +13128,7 @@
 
           <div class="cc-cg-path-bar">
             <span class="cc-cg-path-label">Current Folder:</span>
-            <span class="cc-cg-path-val">${escapeHtml5(listing?.currentPath || "Loading drives & folders...")}</span>
+            <span class="cc-cg-path-val">${escapeHtml6(listing?.currentPath || "Loading drives & folders...")}</span>
           </div>
 
           <div class="cc-file-browser-list" data-cc-scroll-key="cg-browser-list">
@@ -12773,9 +13138,9 @@
                             class="cc-file-row is-dir"
                             data-cc-focusable="true"
                             data-cc-focus-key="cg-entry-${idx}"
-                            data-cc-cg-dir="${escapeAttr5(entry.path)}">
+                            data-cc-cg-dir="${escapeAttr6(entry.path)}">
                       <span class="cc-file-icon">\u{1F4C1}</span>
-                      <span class="cc-file-name">${escapeHtml5(entry.name)}</span>
+                      <span class="cc-file-name">${escapeHtml6(entry.name)}</span>
                       <span class="cc-file-tag">Open Folder \u2192</span>
                     </button>
                   ` : `
@@ -12783,9 +13148,9 @@
                             class="cc-file-row is-exe ${this.customGameExePath === entry.path ? "is-selected" : ""}"
                             data-cc-focusable="true"
                             data-cc-focus-key="cg-entry-${idx}"
-                            data-cc-cg-file="${escapeAttr5(entry.path)}">
+                            data-cc-cg-file="${escapeAttr6(entry.path)}">
                       <span class="cc-file-icon">\u{1F3AE}</span>
-                      <span class="cc-file-name">${escapeHtml5(entry.name)}</span>
+                      <span class="cc-file-name">${escapeHtml6(entry.name)}</span>
                       <span class="cc-file-tag is-exe">${this.customGameExePath === entry.path ? "Selected \u2713" : "Pick .exe"}</span>
                     </button>
                   `
@@ -12798,7 +13163,7 @@
                     data-cc-focusable="true"
                     data-cc-focus-key="cg-osk-path"
                     data-cc-action="cg-osk-path">
-              <span class="cc-chat-composer-placeholder">${this.customGameExePath ? escapeHtml5(this.customGameExePath) : "Game file or shortcut path (e.g. C:\\Games\\MyGame.exe)..."}</span>
+              <span class="cc-chat-composer-placeholder">${this.customGameExePath ? escapeHtml6(this.customGameExePath) : "Game file or shortcut path (e.g. C:\\Games\\MyGame.exe)..."}</span>
               <span class="cc-join-pill">\u2715 Type Path</span>
             </button>
 
@@ -12807,12 +13172,12 @@
                     data-cc-focusable="true"
                     data-cc-focus-key="cg-osk-title"
                     data-cc-action="cg-osk-title">
-              <span class="cc-chat-composer-placeholder">${this.customGameTitle ? escapeHtml5(this.customGameTitle) : "Game Title (optional \u2014 auto-detected for cover lookup)"}</span>
+              <span class="cc-chat-composer-placeholder">${this.customGameTitle ? escapeHtml6(this.customGameTitle) : "Game Title (optional \u2014 auto-detected for cover lookup)"}</span>
               <span class="cc-join-pill">\u2715 Edit Title</span>
             </button>
           </div>
 
-          ${this.customGameError ? `<div class="cc-cg-error">${escapeHtml5(this.customGameError)}</div>` : ""}
+          ${this.customGameError ? `<div class="cc-cg-error">${escapeHtml6(this.customGameError)}</div>` : ""}
 
           <div class="cc-modal-actions">
             <button type="button"
@@ -12854,7 +13219,7 @@
         <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="${scope}-search-messages" data-cc-action="${scope}-search-messages">\u{1F50D} Search Messages</button>
         <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="${scope}-older-messages" data-cc-action="page-messages-older">\u2191 Older</button>
         <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="${scope}-latest-messages" data-cc-action="page-messages-latest">\u2193 Latest</button>
-        ${q ? `<span class="cc-badge-pill">Search: ${escapeHtml5(q)}</span>
+        ${q ? `<span class="cc-badge-pill">Search: ${escapeHtml6(q)}</span>
                <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="${scope}-clear-search" data-cc-action="clear-message-search">\u2715 Clear</button>` : ""}
       </div>
     `;
@@ -12883,39 +13248,39 @@
               <div class="cc-msg-row"
                    data-cc-focusable="true"
                    data-cc-focus-key="msg-${idx}"
-                   data-cc-msg-id="${escapeAttr5(m.id)}"
+                   data-cc-msg-id="${escapeAttr6(m.id)}"
                    data-cc-msg-row="true">
-                <div class="cc-msg-avatar" style="background:${escapeAttr5(m.color)}">
-                  ${m.avatarUrl ? `<img src="${escapeAttr5(m.avatarUrl)}" alt="" />` : escapeHtml5(m.initials)}
+                <div class="cc-msg-avatar" style="background:${escapeAttr6(m.color)}">
+                  ${m.avatarUrl ? `<img src="${escapeAttr6(m.avatarUrl)}" alt="" />` : escapeHtml6(m.initials)}
                 </div>
                 <div class="cc-msg-body">
                   ${m.replyToAuthor || m.replyToText ? `
                     <div class="cc-msg-reply-quote">
-                      <span class="cc-msg-reply-author">\u21A9 ${escapeHtml5(m.replyToAuthor || "Reply")}</span>
-                      ${m.replyToText ? `<span class="cc-msg-reply-snippet">${escapeHtml5(m.replyToText)}</span>` : ""}
+                      <span class="cc-msg-reply-author">\u21A9 ${escapeHtml6(m.replyToAuthor || "Reply")}</span>
+                      ${m.replyToText ? `<span class="cc-msg-reply-snippet">${escapeHtml6(m.replyToText)}</span>` : ""}
                     </div>
                   ` : ""}
                   <div class="cc-msg-meta">
-                    <span class="cc-msg-author">${escapeHtml5(m.author)}</span>
-                    ${m.time ? `<span class="cc-msg-time">${escapeHtml5(m.time)}</span>` : ""}
+                    <span class="cc-msg-author">${escapeHtml6(m.author)}</span>
+                    ${m.time ? `<span class="cc-msg-time">${escapeHtml6(m.time)}</span>` : ""}
                   </div>
-                  ${m.text ? `<div class="cc-msg-text">${escapeHtml5(m.text)}</div>` : ""}
+                  ${m.text ? `<div class="cc-msg-text">${escapeHtml6(m.text)}</div>` : ""}
                   ${m.imageUrls && m.imageUrls.length > 0 ? `
                     <div class="cc-msg-images">
-                      ${m.imageUrls.slice(0, 4).map((url) => `<img class="cc-msg-thumb" src="${escapeAttr5(url)}" alt="Attachment" loading="lazy" />`).join("")}
+                      ${m.imageUrls.slice(0, 4).map((url) => `<img class="cc-msg-thumb" src="${escapeAttr6(url)}" alt="Attachment" loading="lazy" />`).join("")}
                     </div>
                   ` : ""}
                   ${m.reactions && m.reactions.length > 0 ? `
                     <div class="cc-msg-reactions">
                       ${m.reactions.map(
-          (r) => `<span class="cc-reaction-pill ${r.selfReacted ? "is-self" : ""}">${escapeHtml5(r.emoji)} <b>${r.count}</b></span>`
+          (r) => `<span class="cc-reaction-pill ${r.selfReacted ? "is-self" : ""}">${escapeHtml6(r.emoji)} <b>${r.count}</b></span>`
         ).join("")}
                     </div>
                   ` : ""}
                 </div>
               </div>
             `
-      ).join("") : `<div class="cc-empty-inline">${escapeHtml5(emptyText)}</div>`}
+      ).join("") : `<div class="cc-empty-inline">${escapeHtml6(emptyText)}</div>`}
       </div>
     `;
     }
@@ -13028,9 +13393,9 @@
       </div>
       <div class="cc-friends-grid">
         ${dirEntries.map((entry, idx) => {
-        const keyId = escapeAttr5(entry.id || String(idx));
-        const targetId = escapeAttr5(entry.id || entry.name);
-        const targetName = escapeAttr5(entry.name);
+        const keyId = escapeAttr6(entry.id || String(idx));
+        const targetId = escapeAttr6(entry.id || entry.name);
+        const targetName = escapeAttr6(entry.name);
         const badgeHtml = entry.relation === "pending_in" ? '<span class="cc-dir-badge is-incoming">Incoming</span>' : entry.relation === "pending_out" ? '<span class="cc-dir-badge is-outgoing">Outgoing</span>' : entry.relation === "blocked" ? '<span class="cc-dir-badge is-blocked">Blocked</span>' : '<span class="cc-dir-badge">Friend</span>';
         const subText = entry.username && entry.username !== entry.name ? `@${entry.username}${entry.statusText ? ` \u2022 ${entry.statusText}` : ""}` : entry.statusText || (entry.relation === "pending_in" ? "Incoming Friend Request" : entry.relation === "pending_out" ? "Outgoing Friend Request" : "");
         const actionsHtml = entry.relation === "blocked" ? `
@@ -13091,18 +13456,18 @@
               <div class="cc-friend-card is-large cc-dir-card">
                 <div class="cc-friend-top">
                   <div class="cc-avatar-wrap">
-                    <div class="cc-avatar is-lg" style="background:${escapeAttr5(entry.color)}">
-                      ${entry.avatarUrl ? `<img src="${escapeAttr5(entry.avatarUrl)}" alt="" />` : escapeHtml5(entry.initials)}
+                    <div class="cc-avatar is-lg" style="background:${escapeAttr6(entry.color)}">
+                      ${entry.avatarUrl ? `<img src="${escapeAttr6(entry.avatarUrl)}" alt="" />` : escapeHtml6(entry.initials)}
                     </div>
                     <span class="cc-status-dot status-${entry.status}"></span>
                   </div>
                   <div class="cc-friend-meta">
                     <div class="cc-friend-name is-dir">
-                      <span class="cc-dir-name-text">${escapeHtml5(entry.name)}</span>
+                      <span class="cc-dir-name-text">${escapeHtml6(entry.name)}</span>
                       ${badgeHtml}
                     </div>
-                    <div class="cc-friend-sub">${escapeHtml5(subText)}</div>
-                    ${entry.activityGame ? `<span class="cc-game-pill">\u{1F3AE} ${escapeHtml5(entry.activityGame)}</span>` : ""}
+                    <div class="cc-friend-sub">${escapeHtml6(subText)}</div>
+                    ${entry.activityGame ? `<span class="cc-game-pill">\u{1F3AE} ${escapeHtml6(entry.activityGame)}</span>` : ""}
                   </div>
                 </div>
                 <div class="cc-friend-actions">
@@ -13122,17 +13487,17 @@
           <button type="button"
                   class="cc-dm-tile ${fr.id === activeChatFriend.id ? "is-selected" : ""}"
                   data-cc-focusable="true"
-                  data-cc-focus-key="dm-side-${escapeAttr5(fr.id)}"
-                  data-cc-open-dm="${escapeAttr5(fr.id)}">
+                  data-cc-focus-key="dm-side-${escapeAttr6(fr.id)}"
+                  data-cc-open-dm="${escapeAttr6(fr.id)}">
             <div class="cc-avatar-wrap">
-              <div class="cc-avatar" style="background:${escapeAttr5(fr.color)}">
-                ${fr.avatarUrl ? `<img src="${escapeAttr5(fr.avatarUrl)}" alt="" />` : escapeHtml5(fr.initials)}
+              <div class="cc-avatar" style="background:${escapeAttr6(fr.color)}">
+                ${fr.avatarUrl ? `<img src="${escapeAttr6(fr.avatarUrl)}" alt="" />` : escapeHtml6(fr.initials)}
               </div>
               <span class="cc-status-dot status-${fr.status}"></span>
             </div>
             <div class="cc-dm-tile-info">
-              <div class="cc-dm-tile-name">${escapeHtml5(fr.name)}</div>
-              <div class="cc-dm-tile-sub">${escapeHtml5(fr.isGroup ? `Group${fr.memberCount ? ` \u2022 ${fr.memberCount}` : ""}` : fr.statusText)}</div>
+              <div class="cc-dm-tile-name">${escapeHtml6(fr.name)}</div>
+              <div class="cc-dm-tile-sub">${escapeHtml6(fr.isGroup ? `Group${fr.memberCount ? ` \u2022 ${fr.memberCount}` : ""}` : fr.statusText)}</div>
             </div>
             ${fr.unread ? '<span class="cc-unread-dot"></span>' : ""}
           </button>
@@ -13158,13 +13523,13 @@
           <div class="cc-dm-chat-panel cc-card">
             <div class="cc-inspector-head">
               <div class="cc-member-info">
-                <div class="cc-avatar is-lg" style="background:${escapeAttr5(activeChatFriend.color)}">
-                  ${activeChatFriend.avatarUrl ? `<img src="${escapeAttr5(activeChatFriend.avatarUrl)}" alt="" />` : escapeHtml5(activeChatFriend.initials)}
+                <div class="cc-avatar is-lg" style="background:${escapeAttr6(activeChatFriend.color)}">
+                  ${activeChatFriend.avatarUrl ? `<img src="${escapeAttr6(activeChatFriend.avatarUrl)}" alt="" />` : escapeHtml6(activeChatFriend.initials)}
                 </div>
                 <div>
-                  <h2 class="cc-h2">${escapeHtml5(activeChatFriend.name)}</h2>
+                  <h2 class="cc-h2">${escapeHtml6(activeChatFriend.name)}</h2>
                   <div class="cc-muted-text">
-                    ${escapeHtml5(
+                    ${escapeHtml6(
           activeChatFriend.isGroup && activeChatFriend.groupMembers.length > 0 ? `Members: ${activeChatFriend.groupMembers.join(", ")}` : activeChatFriend.statusText
         )}
                   </div>
@@ -13175,20 +13540,20 @@
                   <div class="cc-dm-call-vol"
                        data-cc-focusable="true"
                        data-cc-focus-key="dm-peer-vol"
-                       data-cc-volume-user="${escapeAttr5(activeCallPeer.id)}"
+                       data-cc-volume-user="${escapeAttr6(activeCallPeer.id)}"
                        data-cc-volume-val="${activeCallPeer.volume}"
                        title="D-Pad Left / Right adjusts call volume \u2022 \u2715 Mutes">
-                    <button type="button" class="cc-mini-btn" data-cc-vol-delta="-10" data-cc-vol-id="${escapeAttr5(activeCallPeer.id)}" aria-label="Decrease volume">\u2212</button>
+                    <button type="button" class="cc-mini-btn" data-cc-vol-delta="-10" data-cc-vol-id="${escapeAttr6(activeCallPeer.id)}" aria-label="Decrease volume">\u2212</button>
                     <span class="cc-vol-val">${activeCallPeer.volume}%</span>
-                    <button type="button" class="cc-mini-btn" data-cc-vol-delta="10" data-cc-vol-id="${escapeAttr5(activeCallPeer.id)}" aria-label="Increase volume">+</button>
-                    <button type="button" class="cc-btn cc-btn-sm cc-mute-pill-btn ${activeCallPeer.localMuted ? "is-active-danger" : ""}" data-cc-focusable="true" data-cc-focus-key="dm-peer-mute" data-cc-user-mute="${escapeAttr5(activeCallPeer.id)}">
+                    <button type="button" class="cc-mini-btn" data-cc-vol-delta="10" data-cc-vol-id="${escapeAttr6(activeCallPeer.id)}" aria-label="Increase volume">+</button>
+                    <button type="button" class="cc-btn cc-btn-sm cc-mute-pill-btn ${activeCallPeer.localMuted ? "is-active-danger" : ""}" data-cc-focusable="true" data-cc-focus-key="dm-peer-mute" data-cc-user-mute="${escapeAttr6(activeCallPeer.id)}">
                       ${activeCallPeer.localMuted ? ICONS.micOff : ICONS.mic}
                       <span>${activeCallPeer.localMuted ? "Muted" : "Mute"}</span>
                     </button>
                   </div>
                 ` : ""}
-                ${isConnectedToThisDm ? `<button type="button" class="cc-btn cc-btn-danger" data-cc-focusable="true" data-cc-focus-key="dm-call-active" data-cc-action="disconnect">Leave Call</button>` : `<button type="button" class="cc-btn ${hasOngoingDmCall ? "cc-btn-answer" : "cc-btn-primary"}" data-cc-focusable="true" data-cc-focus-key="dm-call-active" data-cc-call-btn="${escapeAttr5(activeChatFriend.id)}">${hasOngoingDmCall ? "Join Call" : "Call"}</button>`}
-                ${activeChatFriend.isGroup ? `<button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="dm-members-active" data-cc-members-btn="${escapeAttr5(activeChatFriend.id)}">Members</button>` : `<button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="dm-ping-active" data-cc-ping-btn="${escapeAttr5(activeChatFriend.id)}">Ping</button>`}
+                ${isConnectedToThisDm ? `<button type="button" class="cc-btn cc-btn-danger" data-cc-focusable="true" data-cc-focus-key="dm-call-active" data-cc-action="disconnect">Leave Call</button>` : `<button type="button" class="cc-btn ${hasOngoingDmCall ? "cc-btn-answer" : "cc-btn-primary"}" data-cc-focusable="true" data-cc-focus-key="dm-call-active" data-cc-call-btn="${escapeAttr6(activeChatFriend.id)}">${hasOngoingDmCall ? "Join Call" : "Call"}</button>`}
+                ${activeChatFriend.isGroup ? `<button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="dm-members-active" data-cc-members-btn="${escapeAttr6(activeChatFriend.id)}">Members</button>` : `<button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="dm-ping-active" data-cc-ping-btn="${escapeAttr6(activeChatFriend.id)}">Ping</button>`}
                 <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="dm-invite-btn" data-cc-action="open-group-picker-invite">
                   \u2795 Invite
                 </button>
@@ -13204,10 +13569,10 @@
                   <span class="cc-live-dot"></span>
                   <div>
                     <div class="cc-dm-ongoing-title">Ongoing Call</div>
-                    <div class="cc-dm-ongoing-sub">${activeChatFriend.callParticipants && activeChatFriend.callParticipants.length > 0 ? escapeHtml5(`In call: ${activeChatFriend.callParticipants.map((p) => p.name).join(", ")}`) : "Someone is currently in this call"}</div>
+                    <div class="cc-dm-ongoing-sub">${activeChatFriend.callParticipants && activeChatFriend.callParticipants.length > 0 ? escapeHtml6(`In call: ${activeChatFriend.callParticipants.map((p) => p.name).join(", ")}`) : "Someone is currently in this call"}</div>
                   </div>
                 </div>
-                <button type="button" class="cc-btn cc-btn-answer" data-cc-focusable="true" data-cc-focus-key="dm-join-ongoing" data-cc-call-btn="${escapeAttr5(activeChatFriend.id)}">
+                <button type="button" class="cc-btn cc-btn-answer" data-cc-focusable="true" data-cc-focus-key="dm-join-ongoing" data-cc-call-btn="${escapeAttr6(activeChatFriend.id)}">
                   \u2715 Join Call
                 </button>
               </div>
@@ -13223,7 +13588,7 @@
         )}
 
             <button type="button" class="cc-chat-composer" data-cc-focusable="true" data-cc-focus-key="dm-reply-osk" data-cc-action="open-osk">
-              <span class="cc-chat-composer-placeholder">Message ${escapeHtml5(activeChatFriend.name)}...</span>
+              <span class="cc-chat-composer-placeholder">Message ${escapeHtml6(activeChatFriend.name)}...</span>
               <span class="cc-join-pill">\u2715 Keyboard</span>
             </button>
           </div>
@@ -13265,35 +13630,35 @@
         return `
           <div class="cc-friend-card is-large ${isJoinableCall ? "is-in-call" : ""}"
                data-cc-focusable="true"
-               data-cc-focus-key="tab-fr-${escapeAttr5(fr.id)}"
-               data-cc-call-friend="${escapeAttr5(fr.id)}"
-               data-cc-friend-json="${escapeAttr5(fr.id)}">
+               data-cc-focus-key="tab-fr-${escapeAttr6(fr.id)}"
+               data-cc-call-friend="${escapeAttr6(fr.id)}"
+               data-cc-friend-json="${escapeAttr6(fr.id)}">
             <div class="cc-friend-top">
               <div class="cc-avatar-wrap">
-                <div class="cc-avatar is-lg" style="background:${escapeAttr5(fr.color)}">
-                  ${fr.avatarUrl ? `<img src="${escapeAttr5(fr.avatarUrl)}" alt="" />` : escapeHtml5(fr.initials)}
+                <div class="cc-avatar is-lg" style="background:${escapeAttr6(fr.color)}">
+                  ${fr.avatarUrl ? `<img src="${escapeAttr6(fr.avatarUrl)}" alt="" />` : escapeHtml6(fr.initials)}
                 </div>
                 <span class="cc-status-dot status-${fr.status}"></span>
               </div>
               <div class="cc-friend-meta">
                 <div class="cc-friend-name ${fr.isGroup ? "is-group" : ""}">
-                  ${escapeHtml5(fr.name)}
+                  ${escapeHtml6(fr.name)}
                   ${fr.isGroup ? `<span class="cc-group-badge">GROUP${fr.memberCount ? ` \u2022 ${fr.memberCount}` : ""}</span>` : ""}
                   ${isJoinableCall ? '<span class="cc-occ-pill is-live cc-mini-live-pill">In Call</span>' : ""}
                 </div>
                 <div class="cc-friend-sub ${fr.isGroup ? "is-group" : ""}">
-                  ${escapeHtml5(
+                  ${escapeHtml6(
           fr.isGroup && fr.groupMembers.length > 0 && !isJoinableCall ? `Members: ${fr.groupMembers.join(", ")}` : fr.statusText
         )}
                 </div>
-                ${fr.activityGame ? `<span class="cc-game-pill">\u{1F3AE} ${escapeHtml5(fr.activityGame)}</span>` : ""}
+                ${fr.activityGame ? `<span class="cc-game-pill">\u{1F3AE} ${escapeHtml6(fr.activityGame)}</span>` : ""}
               </div>
               ${fr.unread ? '<span class="cc-unread-dot"></span>' : ""}
             </div>
             <div class="cc-friend-actions">
-              ${isConnected ? `<button type="button" class="cc-btn cc-btn-danger" data-cc-action="disconnect">Leave</button>` : `<button type="button" class="cc-btn ${isJoinableCall ? "cc-btn-answer" : "cc-btn-primary"}" data-cc-call-btn="${escapeAttr5(fr.id)}">${isJoinableCall ? "Join Call" : "Call"}</button>`}
-              <button type="button" class="cc-btn" data-cc-open-dm="${escapeAttr5(fr.id)}">Chat</button>
-              ${fr.isGroup ? `<button type="button" class="cc-btn" data-cc-members-btn="${escapeAttr5(fr.id)}">Members</button>` : `<button type="button" class="cc-btn" data-cc-ping-btn="${escapeAttr5(fr.id)}">Ping</button>`}
+              ${isConnected ? `<button type="button" class="cc-btn cc-btn-danger" data-cc-action="disconnect">Leave</button>` : `<button type="button" class="cc-btn ${isJoinableCall ? "cc-btn-answer" : "cc-btn-primary"}" data-cc-call-btn="${escapeAttr6(fr.id)}">${isJoinableCall ? "Join Call" : "Call"}</button>`}
+              <button type="button" class="cc-btn" data-cc-open-dm="${escapeAttr6(fr.id)}">Chat</button>
+              ${fr.isGroup ? `<button type="button" class="cc-btn" data-cc-members-btn="${escapeAttr6(fr.id)}">Members</button>` : `<button type="button" class="cc-btn" data-cc-ping-btn="${escapeAttr6(fr.id)}">Ping</button>`}
             </div>
           </div>
         `;
@@ -13313,13 +13678,13 @@
             <button type="button"
                     class="cc-server-tile ${selected?.id === srv.id ? "is-selected" : ""}"
                     data-cc-focusable="true"
-                    data-cc-focus-key="srv-${escapeAttr5(srv.id)}"
-                    data-cc-select-srv="${escapeAttr5(srv.id)}">
-              <div class="cc-srv-badge is-lg" style="background:${escapeAttr5(srv.color)}">
-                ${srv.iconUrl ? `<img src="${escapeAttr5(srv.iconUrl)}" alt="" />` : escapeHtml5(srv.short)}
+                    data-cc-focus-key="srv-${escapeAttr6(srv.id)}"
+                    data-cc-select-srv="${escapeAttr6(srv.id)}">
+              <div class="cc-srv-badge is-lg" style="background:${escapeAttr6(srv.color)}">
+                ${srv.iconUrl ? `<img src="${escapeAttr6(srv.iconUrl)}" alt="" />` : escapeHtml6(srv.short)}
               </div>
               <div class="cc-server-info">
-                <div class="cc-server-name">${escapeHtml5(srv.name)}</div>
+                <div class="cc-server-name">${escapeHtml6(srv.name)}</div>
                 <div class="cc-server-sub">${srv.active ? "Loaded" : "Select to inspect"}${srv.unread ? " \u2022 Unread" : ""}</div>
               </div>
             </button>
@@ -13338,8 +13703,8 @@
         <div class="cc-server-inspector cc-card" data-cc-scroll-key="srv-inspector">
           <div class="cc-inspector-head">
             <div>
-              <h2 class="cc-h2">${escapeHtml5(selected?.name || snap.activeServerName)}</h2>
-              <div class="cc-muted-text">#${escapeHtml5(snap.activeChannelName)}</div>
+              <h2 class="cc-h2">${escapeHtml6(selected?.name || snap.activeServerName)}</h2>
+              <div class="cc-muted-text">#${escapeHtml6(snap.activeChannelName)}</div>
             </div>
             <div class="cc-dock-actions-inline">
               <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="srv-mark-read" data-cc-action="mark-read">
@@ -13359,21 +13724,21 @@
                     <button type="button"
                             class="cc-vc-card ${vc.joined ? "is-joined" : ""}"
                             data-cc-focusable="true"
-                            data-cc-focus-key="srv-vc-${escapeAttr5(vc.id)}"
-                            data-cc-join-vc="${escapeAttr5(vc.id)}"
-                            data-cc-join-guild="${escapeAttr5(vc.guildId)}"
+                            data-cc-focus-key="srv-vc-${escapeAttr6(vc.id)}"
+                            data-cc-join-vc="${escapeAttr6(vc.id)}"
+                            data-cc-join-guild="${escapeAttr6(vc.guildId)}"
                             data-cc-vc-joined="${vc.joined ? "true" : "false"}">
                       <div class="cc-vc-left">
                         <div class="cc-vc-info">
-                          <div class="cc-vc-title">${escapeHtml5(vc.name)}${vc.pinned ? " \u2605" : ""}</div>
-                          ${vc.members.length > 0 ? `<div class="cc-vc-members">${escapeHtml5(vc.members.map((m) => m.name).join(", "))}</div>` : ""}
+                          <div class="cc-vc-title">${escapeHtml6(vc.name)}${vc.pinned ? " \u2605" : ""}</div>
+                          ${vc.members.length > 0 ? `<div class="cc-vc-members">${escapeHtml6(vc.members.map((m) => m.name).join(", "))}</div>` : ""}
                         </div>
                       </div>
                       <div class="cc-vc-right">
                         ${vc.members.length > 0 ? `
                           <div class="cc-vc-avatars">
                             ${vc.members.slice(0, 3).map(
-          (m) => `<span class="cc-vc-mini-avatar" style="background:${escapeAttr5(m.color)}">${m.avatarUrl ? `<img src="${escapeAttr5(m.avatarUrl)}" alt="" />` : escapeHtml5(m.initials)}</span>`
+          (m) => `<span class="cc-vc-mini-avatar" style="background:${escapeAttr6(m.color)}">${m.avatarUrl ? `<img src="${escapeAttr6(m.avatarUrl)}" alt="" />` : escapeHtml6(m.initials)}</span>`
         ).join("")}
                           </div>
                         ` : ""}
@@ -13383,8 +13748,8 @@
                     <button type="button"
                             class="cc-btn cc-btn-sm cc-vc-pin-btn ${vc.pinned ? "is-pinned" : ""}"
                             data-cc-focusable="true"
-                            data-cc-focus-key="srv-vc-pin-${escapeAttr5(vc.id)}"
-                            data-cc-pin-vc="${escapeAttr5(vc.id)}"
+                            data-cc-focus-key="srv-vc-pin-${escapeAttr6(vc.id)}"
+                            data-cc-pin-vc="${escapeAttr6(vc.id)}"
                             title="${vc.pinned ? "Unpin room" : "Pin room to top"}"
                             aria-label="${vc.pinned ? "Unpin room" : "Pin room"}">
                       ${vc.pinned ? "\u2605 Unpin" : "\u2606 Pin"}
@@ -13402,10 +13767,10 @@
                 <button type="button"
                         class="cc-channel-pill ${ch.active ? "is-active" : ""}"
                         data-cc-focusable="true"
-                        data-cc-focus-key="srv-ch-${escapeAttr5(ch.id)}"
-                        data-cc-select-channel="${escapeAttr5(ch.id)}"
-                        data-cc-channel-guild="${escapeAttr5(ch.guildId)}">
-                  <span># ${escapeHtml5(ch.name)}</span>
+                        data-cc-focus-key="srv-ch-${escapeAttr6(ch.id)}"
+                        data-cc-select-channel="${escapeAttr6(ch.id)}"
+                        data-cc-channel-guild="${escapeAttr6(ch.guildId)}">
+                  <span># ${escapeHtml6(ch.name)}</span>
                   ${ch.unread ? '<span class="cc-unread-dot"></span>' : ""}
                 </button>
               `
@@ -13413,7 +13778,7 @@
             </div>
           ` : '<div class="cc-empty-inline">Select this server tile to load its text channels.</div>'}
 
-          <div class="cc-section-title">Recent Chat (#${escapeHtml5(snap.activeChannelName)})</div>
+          <div class="cc-section-title">Recent Chat (#${escapeHtml6(snap.activeChannelName)})</div>
           ${this.renderChatHistoryBar("srv")}
           ${this.renderChatFeed(
         this.filterLoadedMessages(snap.messages),
@@ -13421,7 +13786,7 @@
         false
       )}
           <button type="button" class="cc-chat-composer" data-cc-focusable="true" data-cc-focus-key="srv-reply-osk" data-cc-action="open-osk">
-            <span class="cc-chat-composer-placeholder">Message #${escapeHtml5(snap.activeChannelName)}...</span>
+            <span class="cc-chat-composer-placeholder">Message #${escapeHtml6(snap.activeChannelName)}...</span>
             <span class="cc-join-pill">\u2715 Keyboard</span>
           </button>
         </div>
@@ -13691,238 +14056,13 @@
         </div>
       `;
       }
-      const vol = Math.max(0, Math.min(100, sp.volume ?? 100));
-      const prog = Math.max(0, Math.min(100, sp.progressPct ?? 0));
-      const repeatLabel = sp.repeatMode === "track" ? "Repeat 1" : sp.repeatMode === "context" ? "Repeat All" : "Repeat Off";
-      const view = sp.activeView || "home";
-      const filteredCollections = this.spotifyFilter === "all" ? sp.collections : sp.collections.filter((c) => c.kind === this.spotifyFilter);
-      const hasCollectionFilters = (view === "home" || view === "playlists" || view === "search") && sp.collections.length > 0;
-      const lyricsLines = sp.lyricsLines || [];
-      return `
-      <div class="cc-music-grid cc-sp-tv-shell">
-        <div class="cc-music-left">
-          <section class="cc-card cc-sp-deck" data-cc-scroll-key="sp-deck">
-            <div class="cc-sp-deck-top">
-              <div class="cc-sp-status-pill">
-                <span class="cc-sp-brand-dot" aria-hidden="true">${ICONS.music}</span>
-                ${sp.isPlaying ? '<span class="cc-sp-eq" aria-hidden="true"><i></i><i></i><i></i></span><span>Playing</span>' : "<span>Spotify TV</span>"}
-              </div>
-              <div class="cc-sys-row-actions">
-                <button type="button" class="cc-btn cc-btn-sm ${view === "lyrics" ? "cc-btn-active-green" : ""}" data-cc-focusable="true" data-cc-focus-key="sp-view-lyrics" data-cc-sp-view="lyrics">
-                  Lyrics
-                </button>
-                <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="sp-open-classic" data-cc-action="sp-open-classic">
-                  Classic
-                </button>
-                <button type="button" class="cc-btn cc-btn-sm cc-btn-danger" data-cc-focusable="true" data-cc-focus-key="sp-unload" data-cc-action="sp-unload">
-                  Unload
-                </button>
-              </div>
-            </div>
-
-            <div class="cc-sp-tv-stage">
-              <div class="cc-sp-cover ${sp.isPlaying ? "is-playing" : ""}">
-                <span class="cc-sp-tile-fallback">\u266A</span>
-                ${sp.coverUrl ? `<img src="${escapeAttr5(sp.coverUrl)}" alt="" />` : ""}
-              </div>
-              <div class="cc-sp-tv-meta-row">
-                <div class="cc-sp-track-meta">
-                  <div class="cc-sp-track-title">${escapeHtml5(sp.trackTitle || "No track playing")}</div>
-                  <div class="cc-sp-track-artist">${escapeHtml5(sp.artistName || "Choose music on the right")}</div>
-                  ${sp.albumName && sp.albumName.trim().toLowerCase() !== (sp.artistName || "").trim().toLowerCase() && sp.albumName.trim().toLowerCase() !== (sp.trackTitle || "").trim().toLowerCase() ? `<div class="cc-sp-track-album">${escapeHtml5(sp.albumName)}</div>` : ""}
-                </div>
-                <button type="button"
-                        class="cc-btn cc-btn-sm cc-sp-like-btn ${sp.isLiked ? "is-liked" : ""}"
-                        data-cc-focusable="true"
-                        data-cc-focus-key="sp-like"
-                        data-cc-sp-cmd="toggle-like"
-                        aria-label="${sp.isLiked ? "Remove from Liked Songs" : "Save to Liked Songs"}">
-                  ${sp.isLiked ? "\u2665" : "\u2661"}
-                </button>
-              </div>
-            </div>
-
-            <div class="cc-sp-progress-wrap" data-cc-focusable="true" data-cc-focus-key="sp-seek-row" data-cc-spotify-seek="true" title="D-Pad Left / Right to seek">
-              <div class="cc-telemetry-bar cc-sp-seek-bar"><div class="cc-telemetry-fill cc-sp-fill" style="width:${prog}%"></div></div>
-              <div class="cc-sp-time-row">
-                <span class="cc-sp-elapsed">${escapeHtml5(sp.elapsedText || "0:00")}</span>
-                <span class="cc-sp-seek-hint">\u25C0 / \u25B6 Seek</span>
-                <span class="cc-sp-duration">${escapeHtml5(sp.durationText || "0:00")}</span>
-              </div>
-            </div>
-
-            <div class="cc-sp-transport">
-              <button type="button" class="cc-btn cc-sp-icon-btn ${sp.shuffle ? "is-on" : ""}" data-cc-focusable="true" data-cc-focus-key="sp-shuffle" data-cc-sp-cmd="shuffle" title="Shuffle">\u{1F500}</button>
-              <button type="button" class="cc-btn cc-sp-icon-btn" data-cc-focusable="true" data-cc-focus-key="sp-prev" data-cc-sp-cmd="prev" title="Previous">\u23EE</button>
-              <button type="button" class="cc-btn cc-sp-play-btn" data-cc-focusable="true" data-cc-focus-key="sp-play" data-cc-sp-cmd="toggle-play" title="${sp.isPlaying ? "Pause" : "Play"}">
-                ${sp.isPlaying ? "\u23F8" : "\u25B6"}
-              </button>
-              <button type="button" class="cc-btn cc-sp-icon-btn" data-cc-focusable="true" data-cc-focus-key="sp-next" data-cc-sp-cmd="next" title="Next">\u23ED</button>
-              <button type="button" class="cc-btn cc-sp-icon-btn ${sp.repeatMode !== "off" ? "is-on" : ""}" data-cc-focusable="true" data-cc-focus-key="sp-repeat" data-cc-sp-cmd="repeat" title="${repeatLabel}">
-                ${sp.repeatMode === "track" ? "\u{1F502}" : "\u{1F501}"}
-              </button>
-            </div>
-
-            <div class="cc-setting-row cc-sp-vol-row" data-cc-focusable="true" data-cc-focus-key="sp-vol-row" data-cc-spotify-vol="true">
-              <div class="cc-sp-vol-head">
-                <span class="cc-sp-vol-label">\u{1F50A} Volume</span>
-                <div class="cc-telemetry-bar cc-sp-vol-bar">
-                  <div class="cc-telemetry-fill cc-sp-fill" style="width:${vol}%"></div>
-                </div>
-                <div class="cc-slider-controls">
-                  <button type="button" class="cc-mini-btn" data-cc-action="sp-vol-down" aria-label="Spotify Volume Down">\u2212</button>
-                  <span class="cc-slider-pill cc-sp-vol-pct">${vol}%</span>
-                  <button type="button" class="cc-mini-btn" data-cc-action="sp-vol-up" aria-label="Spotify Volume Up">+</button>
-                </div>
-              </div>
-            </div>
-
-            <div class="cc-sp-device-box">
-              <div class="cc-sp-device-head">
-                <span class="cc-sp-vol-label">\u{1F4FA} Playback Device</span>
-                <span class="cc-sp-device-current">${escapeHtml5(activeDeviceName)}</span>
-                <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="sp-devices-refresh" data-cc-sp-device-refresh="true">\u21BB Refresh</button>
-              </div>
-              <div class="cc-sp-device-list">
-                ${spDevices.length > 0 ? spDevices.map(
-        (d, idx) => `
-                    <button type="button"
-                            class="cc-btn cc-btn-sm ${d.active ? "cc-btn-primary is-active" : ""}"
-                            data-cc-focusable="true"
-                            data-cc-focus-key="sp-device-${idx}"
-                            data-cc-sp-device="${escapeAttr5(d.name)}">
-                      ${d.active ? "\u2713 " : ""}${escapeHtml5(d.name)}
-                    </button>
-                  `
-      ).join("") : '<div class="cc-empty-inline">No playback devices \u2014 press Refresh, then pick a device.</div>'}
-              </div>
-            </div>
-          </section>
-        </div>
-
-        <div class="cc-music-right">
-          <section class="cc-card cc-sp-browser">
-            <div class="cc-sp-view-bar">
-              <button type="button" class="cc-bumper-btn" data-cc-action="sp-view-prev" title="Previous Music View (L2)">L2</button>
-              <div class="cc-sp-view-pills">
-                <button type="button" class="cc-btn cc-btn-sm ${view === "home" ? "cc-btn-active-green" : ""}" data-cc-focusable="true" data-cc-focus-key="sp-view-home" data-cc-sp-view="home">Home</button>
-                <button type="button" class="cc-btn cc-btn-sm ${view === "playlists" ? "cc-btn-active-green" : ""}" data-cc-focusable="true" data-cc-focus-key="sp-view-playlists" data-cc-sp-view="playlists">Library</button>
-                <button type="button" class="cc-btn cc-btn-sm ${view === "liked" ? "cc-btn-active-green" : ""}" data-cc-focusable="true" data-cc-focus-key="sp-view-liked" data-cc-sp-view="liked">\u2665 Liked</button>
-                <button type="button" class="cc-btn cc-btn-sm ${view === "queue" ? "cc-btn-active-green" : ""}" data-cc-focusable="true" data-cc-focus-key="sp-view-queue" data-cc-sp-view="queue">Up Next</button>
-                <button type="button" class="cc-btn cc-btn-sm ${view === "search" ? "cc-btn-active-green" : ""}" data-cc-focusable="true" data-cc-focus-key="sp-search-osk" data-cc-action="sp-search-osk">Search</button>
-              </div>
-              <button type="button" class="cc-bumper-btn" data-cc-action="sp-view-next" title="Next Music View (R2)">R2</button>
-              <button type="button" class="cc-btn cc-btn-sm cc-sp-sync-btn" data-cc-focusable="true" data-cc-focus-key="sp-sync" data-cc-sp-cmd="sync" title="Refresh Spotify View">\u21BB</button>
-            </div>
-
-            ${view === "search" ? `
-              <div class="cc-sp-search-box">
-                <button type="button" class="cc-chat-composer cc-sp-search-trigger" data-cc-focusable="true" data-cc-focus-key="sp-search-bar" data-cc-action="sp-search-osk">
-                  <span class="cc-chat-composer-placeholder">${sp.searchQuery ? escapeHtml5(sp.searchQuery) : "What do you want to listen to?"}</span>
-                  <span class="cc-join-pill cc-sp-kbd-pill">\u2715 Keyboard</span>
-                </button>
-                ${this.spotifyRecentSearches.length > 0 ? `
-                  <div class="cc-sp-filter-row cc-sp-recent-row">
-                    ${this.spotifyRecentSearches.map(
-        (q, idx) => `
-                      <button type="button" class="cc-channel-pill cc-sp-chip" data-cc-focusable="true" data-cc-focus-key="sp-rec-${idx}" data-cc-sp-recent="${escapeAttr5(q)}">
-                        \u{1F552} ${escapeHtml5(q)}
-                      </button>
-                    `
-      ).join("")}
-                  </div>
-                ` : ""}
-              </div>
-            ` : ""}
-
-            ${view === "lyrics" ? `
-              <div class="cc-sp-section-heading cc-sp-mt-md">Lyrics ${sp.trackTitle ? `\u2022 ${escapeHtml5(sp.trackTitle)}` : ""}</div>
-              <div class="cc-sys-list cc-sp-lyrics" data-cc-scroll-key="sp-lyrics">
-                ${lyricsLines.length > 0 ? lyricsLines.map((line, idx) => {
-        const activeIdx = sp.activeLyricIndex ?? null;
-        const cls = activeIdx !== null && idx === activeIdx ? "is-active" : activeIdx !== null && idx < activeIdx ? "is-passed" : "";
-        return `<div class="cc-sp-lyric-line ${cls}" data-cc-lyric-idx="${idx}">${escapeHtml5(line)}</div>`;
-      }).join("") : '<div class="cc-empty-inline">No lyrics available for the current track, or start playing a song to load lyrics.</div>'}
-              </div>
-            ` : `
-              ${sp.tracks.length > 0 ? `
-                <div class="cc-sp-subhead cc-sp-mt-sm">
-                  <div class="cc-sp-section-heading">
-                    ${view === "queue" ? `Up Next (${sp.tracks.length})` : sp.activeCollectionTitle ? `${escapeHtml5(sp.activeCollectionTitle)}` : `Tracks (${sp.tracks.length})`}
-                  </div>
-                  ${view !== "queue" ? '<button type="button" class="cc-btn cc-btn-sm cc-sp-green-pill" data-cc-focusable="true" data-cc-focus-key="sp-play-context" data-cc-sp-cmd="play-context">\u25B6 Play All</button>' : ""}
-                </div>
-                <div class="cc-sys-list cc-sp-track-table ${sp.collections.length === 0 ? "is-expanded" : "cc-sp-tracks"}" data-cc-scroll-key="sp-tracks">
-                  ${sp.tracks.map(
-        (tr, idx) => `
-                    <button type="button"
-                            class="cc-sp-track-row ${tr.isPlaying ? "is-active" : ""}"
-                            data-cc-focusable="true"
-                            data-cc-focus-key="sp-tr-${idx}"
-                            data-cc-sp-track="${idx}">
-                      <span class="cc-sp-tr-num">${tr.isPlaying ? '<span class="cc-sp-eq" aria-hidden="true"><i></i><i></i><i></i></span>' : idx + 1}</span>
-                      <div class="cc-sp-row-thumb"><span class="cc-sp-tile-fallback">\u266A</span>${tr.coverUrl ? `<img src="${escapeAttr5(tr.coverUrl)}" alt="" />` : ""}</div>
-                      <div class="cc-sys-meta cc-text-left">
-                        <div class="cc-sys-title">${escapeHtml5(tr.title)}</div>
-                        <div class="cc-sys-sub">${escapeHtml5(tr.artist || tr.album || "Spotify")}</div>
-                      </div>
-                      <span class="cc-sp-tr-dur">${escapeHtml5(tr.duration || (tr.isPlaying ? "Now" : ""))}</span>
-                    </button>
-                  `
-      ).join("")}
-                </div>
-              ` : ""}
-
-              ${hasCollectionFilters ? `
-                <div class="cc-sp-subhead cc-sp-mt-sm">
-                  <div class="cc-sp-section-heading">
-                    ${view === "home" ? "Jump Back In" : view === "search" ? "Browse Results" : "Your Library"}
-                  </div>
-                  <div class="cc-sp-filter-row cc-sp-mb-0">
-                    ${[
-        ["all", "All"],
-        ["playlist", "Playlists"],
-        ["album", "Albums"],
-        ["station", "Stations"],
-        ["artist", "Artists"]
-      ].map(
-        ([fKey, fLabel]) => `
-                      <button type="button"
-                              class="cc-channel-pill cc-sp-chip ${this.spotifyFilter === fKey ? "is-active" : ""}"
-                              data-cc-focusable="true"
-                              data-cc-focus-key="sp-filt-${fKey}"
-                              data-cc-sp-filter="${fKey}">
-                        ${fLabel}
-                      </button>
-                    `
-      ).join("")}
-                  </div>
-                </div>
-                <div class="cc-sp-card-grid ${sp.tracks.length === 0 ? "is-expanded" : "cc-sp-collections"}" data-cc-scroll-key="sp-collections">
-                  ${filteredCollections.length > 0 ? filteredCollections.map(
-        (col, idx) => `
-                        <button type="button"
-                                class="cc-sp-card-tile ${col.isActive ? "is-active" : ""}"
-                                data-cc-focusable="true"
-                                data-cc-focus-key="sp-col-${idx}"
-                                data-cc-sp-collection="${escapeAttr5(col.href)}">
-                          <div class="cc-sp-tile-art">
-                            <span class="cc-sp-tile-fallback">\u266A</span>
-                            ${col.coverUrl ? `<img src="${escapeAttr5(col.coverUrl)}" alt="" />` : ""}
-                            <span class="cc-sp-tile-play" aria-hidden="true">\u25B6</span>
-                          </div>
-                          <div class="cc-sp-tile-title">${escapeHtml5(col.title)}</div>
-                          <div class="cc-sp-tile-sub">${escapeHtml5(col.subtitle)}</div>
-                        </button>
-                      `
-      ).join("") : '<div class="cc-empty-inline">No items match this filter. Select All or switch views with L2 / R2.</div>'}
-                </div>
-              ` : sp.tracks.length === 0 ? '<div class="cc-empty-inline cc-sp-mt-lg">Use L2 / R2 to switch between Home, Library, Liked Songs, Up Next, and Search \u2014 or press \u21BB Sync.</div>' : ""}
-            `}
-          </section>
-        </div>
-      </div>
-    `;
+      return renderMusicConsoleHtml({
+        spotify: sp,
+        view: sp.activeView || "home",
+        filter: this.spotifyFilter,
+        recentSearches: this.spotifyRecentSearches,
+        activeDeviceName
+      });
     }
     renderConsoleToggle(opts) {
       return `
@@ -13931,8 +14071,8 @@
               role="switch"
               aria-checked="${opts.isOn ? "true" : "false"}"
               data-cc-focusable="true"
-              data-cc-focus-key="${escapeAttr5(opts.focusKey)}"
-              data-cc-action="${escapeAttr5(opts.action)}"
+              data-cc-focus-key="${escapeAttr6(opts.focusKey)}"
+              data-cc-action="${escapeAttr6(opts.action)}"
               ${opts.extraAttrs || ""}>
         <span class="cc-toggle-state">${opts.isOn ? "ON" : "OFF"}</span>
         <span class="cc-toggle-track"><span class="cc-toggle-thumb"></span></span>
@@ -13955,8 +14095,8 @@
         <div class="cc-simple-status-card ${connected ? "is-good" : ""}">
           <div class="cc-simple-status-icon">\u{1F3AE}</div>
           <div class="cc-simple-status-copy">
-            <strong>${connected ? escapeHtml5(padName) : "No controller detected"}</strong>
-            <span>${connected ? `${escapeHtml5(battery)} \xB7 ${escapeHtml5(outputLabel)}` : "Connect a controller over USB or Bluetooth, then press Retry."}</span>
+            <strong>${connected ? escapeHtml6(padName) : "No controller detected"}</strong>
+            <span>${connected ? `${escapeHtml6(battery)} \xB7 ${escapeHtml6(outputLabel)}` : "Connect a controller over USB or Bluetooth, then press Retry."}</span>
           </div>
           <span class="cc-badge-pill ${connected ? "is-good" : ""}">${connected ? "Connected" : "Offline"}</span>
         </div>
@@ -13995,7 +14135,7 @@
                    ${this.driverInstallBusy ? "Installing Drivers\u2026" : "Set Up Virtual Controller"}
                  </button>` : ""}
         </div>
-        ${this.gyroStatusMsg ? `<div class="cc-empty-inline">${escapeHtml5(this.gyroStatusMsg)}</div>` : ""}
+        ${this.gyroStatusMsg ? `<div class="cc-empty-inline">${escapeHtml6(this.gyroStatusMsg)}</div>` : ""}
 
         <div class="cc-studio-simple-advanced">
           <button type="button" class="cc-btn cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="studio-open-advanced"
@@ -14138,7 +14278,7 @@
             <div class="cc-ps-row">
               <div class="cc-ps-row-copy">
                 <div class="cc-ps-row-title">Wi-Fi</div>
-                <div class="cc-ps-row-sub">${escapeHtml5(netLabel)}</div>
+                <div class="cc-ps-row-sub">${escapeHtml6(netLabel)}</div>
               </div>
               <button type="button" class="cc-btn cc-btn-sm ${sys?.wifiEnabled ? "cc-btn-active-green" : ""}"
                       data-cc-focusable="true" data-cc-focus-key="cc-wifi-toggle"
@@ -14151,10 +14291,10 @@
         (net, idx) => `
                       <button type="button" class="cc-sys-row ${net.connected ? "is-active" : ""}"
                               data-cc-focusable="true" data-cc-focus-key="cc-wifi-${idx}"
-                              data-cc-wifi-ssid="${escapeAttr5(net.ssid)}">
+                              data-cc-wifi-ssid="${escapeAttr6(net.ssid)}">
                         <div class="cc-sys-meta cc-text-left">
-                          <div class="cc-sys-title">\u{1F4F6} ${escapeHtml5(net.ssid)}</div>
-                          <div class="cc-sys-sub">Signal: ${escapeHtml5(net.signal)}</div>
+                          <div class="cc-sys-title">\u{1F4F6} ${escapeHtml6(net.ssid)}</div>
+                          <div class="cc-sys-sub">Signal: ${escapeHtml6(net.signal)}</div>
                         </div>
                         <span class="cc-badge-pill ${net.connected ? "is-good" : ""}">${net.connected ? "Connected" : "Connect"}</span>
                       </button>`
@@ -14184,13 +14324,13 @@
         (dev, idx) => `
                       <div class="cc-sys-row ${dev.connected ? "is-active" : ""}">
                         <div class="cc-sys-meta">
-                          <div class="cc-sys-title">\u{1F3A7} ${escapeHtml5(dev.name)}</div>
-                          <div class="cc-sys-sub">${dev.connected ? "Connected" : "Paired"} \u2022 ${escapeHtml5(dev.category)}</div>
+                          <div class="cc-sys-title">\u{1F3A7} ${escapeHtml6(dev.name)}</div>
+                          <div class="cc-sys-sub">${dev.connected ? "Connected" : "Paired"} \u2022 ${escapeHtml6(dev.category)}</div>
                         </div>
                         <div class="cc-sys-row-actions">
                           <button type="button" class="cc-btn cc-btn-sm ${dev.connected ? "cc-btn-danger" : "cc-btn-primary"}"
                                   data-cc-focusable="true" data-cc-focus-key="cc-bt-dev-${idx}"
-                                  data-cc-bt-id="${escapeAttr5(dev.id)}" data-cc-bt-name="${escapeAttr5(dev.name)}"
+                                  data-cc-bt-id="${escapeAttr6(dev.id)}" data-cc-bt-name="${escapeAttr6(dev.name)}"
                                   data-cc-bt-connect="${dev.connected ? "false" : "true"}">
                             ${dev.connected ? "Disconnect" : "Connect"}
                           </button>
@@ -14248,8 +14388,8 @@
           </div>
           <div class="cc-display-presets">
             ${MEDIA_HUB_TILES.map(
-        (tile) => `<button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="cc-media-${escapeAttr5(tile.id)}"
-                         data-cc-action="drawer-launch-media" data-cc-media-url="${escapeAttr5(tile.url)}" data-cc-media-label="${escapeAttr5(tile.label)}">${escapeHtml5(tile.label)}</button>`
+        (tile) => `<button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="cc-media-${escapeAttr6(tile.id)}"
+                         data-cc-action="drawer-launch-media" data-cc-media-url="${escapeAttr6(tile.url)}" data-cc-media-label="${escapeAttr6(tile.label)}">${escapeHtml6(tile.label)}</button>`
       ).join("")}
           </div>
           <div class="cc-section-title" style="margin-top:12px;">Quick Resume</div>
@@ -14259,8 +14399,8 @@
         const isBusy = this.drawerBusyPid === app.pid;
         return `<div class="cc-sys-row ${isSuspended ? "is-suspended" : ""}">
                         <div class="cc-sys-meta">
-                          <div class="cc-sys-title">${escapeHtml5(app.title || app.exeName)}</div>
-                          <div class="cc-sys-sub">${escapeHtml5(app.exeName)}${isSuspended ? " \u2022 Frozen" : ""}</div>
+                          <div class="cc-sys-title">${escapeHtml6(app.title || app.exeName)}</div>
+                          <div class="cc-sys-sub">${escapeHtml6(app.exeName)}${isSuspended ? " \u2022 Frozen" : ""}</div>
                         </div>
                         <button type="button" class="cc-btn cc-btn-sm ${isSuspended ? "cc-btn-primary" : ""}"
                                 data-cc-focusable="true" data-cc-focus-key="cc-app-${app.pid}"
@@ -14273,9 +14413,9 @@
                 </div>` : '<div class="cc-empty-inline">No running games or apps to pause.</div>'}
           <div class="cc-section-title" style="margin-top:12px;">Notifications</div>
           ${notifs.length > 0 ? `<div class="cc-drawer-notif-list">
-                  ${notifs.map((n) => `<div class="cc-drawer-notif is-${escapeAttr5(n.tone)}">
-                      <div class="cc-drawer-notif-title">${escapeHtml5(n.title)}</div>
-                      ${n.subtitle ? `<div class="cc-drawer-notif-sub">${escapeHtml5(n.subtitle)}</div>` : ""}
+                  ${notifs.map((n) => `<div class="cc-drawer-notif is-${escapeAttr6(n.tone)}">
+                      <div class="cc-drawer-notif-title">${escapeHtml6(n.title)}</div>
+                      ${n.subtitle ? `<div class="cc-drawer-notif-sub">${escapeHtml6(n.subtitle)}</div>` : ""}
                     </div>`).join("")}
                 </div>
                 <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="cc-clear-notifs"
@@ -14315,11 +14455,11 @@
             <div class="cc-ps-row">
               <div class="cc-ps-row-copy">
                 <div class="cc-ps-row-title">CouchCord Updates</div>
-                <div class="cc-ps-row-sub">${escapeHtml5(updateStatusText)}</div>
+                <div class="cc-ps-row-sub">${escapeHtml6(updateStatusText)}</div>
               </div>
               <button type="button" class="cc-btn cc-btn-sm cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="cc-check-updates"
                       data-cc-action="check-for-updates" ${updateActionDisabled ? "disabled" : ""}>
-                ${escapeHtml5(updateActionLabel)}
+                ${escapeHtml6(updateActionLabel)}
               </button>
             </div>
             <div class="cc-ps-row">
@@ -14330,7 +14470,7 @@
               <div class="cc-sys-row-actions">
                 <input type="password" class="cc-input" style="width:130px;padding:6px 10px;" placeholder="Passphrase"
                        aria-label="Backup passphrase" data-cc-focusable="true" data-cc-focus-key="cc-backup-passphrase"
-                       value="${escapeAttr5(this.backupPassphrase)}" data-cc-backup-passphrase="true" />
+                       value="${escapeAttr6(this.backupPassphrase)}" data-cc-backup-passphrase="true" />
                 <button type="button" class="cc-btn cc-btn-sm cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="cc-export-backup"
                         data-cc-action="export-backup">Export</button>
                 <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="cc-import-backup"
@@ -14340,7 +14480,7 @@
             <div class="cc-ps-row">
               <div class="cc-ps-row-copy">
                 <div class="cc-ps-row-title">Bridge Health &amp; Bug Report</div>
-                <div class="cc-ps-row-sub">${escapeHtml5(this.diagStatus || this.bridge.getBridgeHealth().detail || "Connection healthy")}</div>
+                <div class="cc-ps-row-sub">${escapeHtml6(this.diagStatus || this.bridge.getBridgeHealth().detail || "Connection healthy")}</div>
               </div>
               <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="cc-export-bug"
                       data-cc-action="export-bug-report">Export Bug Report</button>
@@ -14512,7 +14652,7 @@
           <div class="cc-simple-status-icon">${ICONS.gamepad}</div>
           <div class="cc-simple-status-copy">
             <strong>${ctrlConnected ? "Controller ready" : "No controller detected"}</strong>
-            <span>${escapeHtml5(ctrlName)} \xB7 ${escapeHtml5(ctrlBatText)} \xB7 ${escapeHtml5(outputModeLabel)}</span>
+            <span>${escapeHtml6(ctrlName)} \xB7 ${escapeHtml6(ctrlBatText)} \xB7 ${escapeHtml6(outputModeLabel)}</span>
           </div>
           <span class="cc-badge-pill ${ctrlConnected ? "is-good" : "is-warn"}">${ctrlConnected ? "Connected" : "Waiting"}</span>
         </div>
@@ -14541,14 +14681,14 @@
             <div class="cc-ps-row">
               <div class="cc-ps-row-copy">
                 <div class="cc-ps-row-title">Active Profile</div>
-                <div class="cc-ps-row-sub">${escapeHtml5(activeProf2?.name || "Default profile")} \xB7 ${escapeHtml5(outputModeLabel)}</div>
+                <div class="cc-ps-row-sub">${escapeHtml6(activeProf2?.name || "Default profile")} \xB7 ${escapeHtml6(outputModeLabel)}</div>
               </div>
-              <span class="cc-badge-pill">${escapeHtml5(studioModeShort)}</span>
+              <span class="cc-badge-pill">${escapeHtml6(studioModeShort)}</span>
             </div>
             <div class="cc-ps-row">
               <div class="cc-ps-row-copy">
                 <div class="cc-ps-row-title">Calibrate Gyro Zero</div>
-                <div class="cc-ps-row-sub">${escapeHtml5(this.gyroStatusMsg || "Lay the controller flat and still before calibrating gyro drift.")}</div>
+                <div class="cc-ps-row-sub">${escapeHtml6(this.gyroStatusMsg || "Lay the controller flat and still before calibrating gyro drift.")}</div>
               </div>
               <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="set-calibrate-gyro" data-cc-action="oobe-gyro-calibrate" ${this.gyroCalibrating ? "disabled" : ""}>
                 ${this.gyroCalibrating ? "Calibrating\u2026" : "Calibrate Gyro"}
@@ -14699,7 +14839,7 @@
           <div class="cc-ps-row">
             <div class="cc-ps-row-copy">
               <div class="cc-ps-row-title">Mic &amp; Voice Controls</div>
-              <div class="cc-ps-row-sub">Signed in as ${escapeHtml5(snap.selfName || "Discord User")}. Quick mute and audio toggles.</div>
+              <div class="cc-ps-row-sub">Signed in as ${escapeHtml6(snap.selfName || "Discord User")}. Quick mute and audio toggles.</div>
             </div>
             <div class="cc-sys-row-actions">
               <button type="button" class="cc-btn cc-btn-sm ${snap.selfMuted ? "cc-btn-danger" : ""}" data-cc-focusable="true" data-cc-focus-key="set-mic-mute" data-cc-action="toggle-mute">
@@ -14738,7 +14878,7 @@
           <div class="cc-ps-row">
             <div class="cc-ps-row-copy">
               <div class="cc-ps-row-title">Sound Presets</div>
-              <div class="cc-ps-row-sub">${escapeHtml5(this.couchAudioStatus || "One-tap switching between TV surround, quiet headset, or split audio.")}</div>
+              <div class="cc-ps-row-sub">${escapeHtml6(this.couchAudioStatus || "One-tap switching between TV surround, quiet headset, or split audio.")}</div>
             </div>
             <div class="cc-sys-row-actions">
               <button type="button" class="cc-btn cc-btn-sm ${this.couchAudio.activeProfile === "avr_surround" ? "cc-btn-primary" : ""}" data-cc-focusable="true" data-cc-focus-key="set-ca-avr" data-cc-audio-profile="avr_surround">TV Surround</button>
@@ -14933,10 +15073,10 @@
                           class="cc-sys-row ${net.connected ? "is-active" : ""}"
                           data-cc-focusable="true"
                           data-cc-focus-key="set-wifi-${idx}"
-                          data-cc-wifi-ssid="${escapeAttr5(net.ssid)}">
+                          data-cc-wifi-ssid="${escapeAttr6(net.ssid)}">
                     <div class="cc-sys-meta cc-text-left">
-                      <div class="cc-sys-title">\u{1F4F6} ${escapeHtml5(net.ssid)}</div>
-                      <div class="cc-sys-sub">Signal: ${escapeHtml5(net.signal)}</div>
+                      <div class="cc-sys-title">\u{1F4F6} ${escapeHtml6(net.ssid)}</div>
+                      <div class="cc-sys-sub">Signal: ${escapeHtml6(net.signal)}</div>
                     </div>
                     <span class="cc-badge-pill ${net.connected ? "is-good" : ""}">${net.connected ? "Connected" : "Connect"}</span>
                   </button>
@@ -14964,15 +15104,15 @@
           (dev, idx) => `
                   <div class="cc-sys-row ${dev.connected ? "is-active" : ""}">
                     <div class="cc-sys-meta">
-                      <div class="cc-sys-title">\u{1F3A7} ${escapeHtml5(dev.name)}</div>
-                      <div class="cc-sys-sub">${dev.connected ? "Connected" : "Paired"} \u2022 ${escapeHtml5(dev.category)}</div>
+                      <div class="cc-sys-title">\u{1F3A7} ${escapeHtml6(dev.name)}</div>
+                      <div class="cc-sys-sub">${dev.connected ? "Connected" : "Paired"} \u2022 ${escapeHtml6(dev.category)}</div>
                     </div>
                     <div class="cc-sys-row-actions">
                       <button type="button"
                               class="cc-btn cc-btn-sm ${dev.connected ? "cc-btn-danger" : "cc-btn-primary"}"
                               data-cc-focusable="true"
                               data-cc-focus-key="set-bt-dev-${idx}"
-                              data-cc-bt-id="${escapeAttr5(dev.id)}"
+                              data-cc-bt-id="${escapeAttr6(dev.id)}"
                               data-cc-bt-connect="${dev.connected ? "false" : "true"}">
                         ${dev.connected ? "Disconnect" : "Connect"}
                       </button>
@@ -15013,18 +15153,18 @@
           return `
               <div class="cc-ps-row">
                 <div class="cc-ps-row-copy">
-                  <div class="cc-ps-row-title">${escapeHtml5(dev.friendlyName || dev.deviceName)}${dev.isPrimary ? " \xB7 Primary" : ""}</div>
+                  <div class="cc-ps-row-title">${escapeHtml6(dev.friendlyName || dev.deviceName)}${dev.isPrimary ? " \xB7 Primary" : ""}</div>
                   <div class="cc-ps-row-sub">${dev.width}\xD7${dev.height} \xB7 ${dev.refreshHz} Hz${dev.hdrSupported ? dev.hdrEnabled ? " \xB7 HDR On" : " \xB7 HDR Ready" : ""}</div>
                 </div>
                 <div class="cc-sys-row-actions">
-                  ${dev.isPrimary ? `<span class="cc-btn cc-btn-sm cc-btn-active-green">Primary</span>` : `<button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="sys-mon-pri-${idx}" data-cc-set-primary="${escapeAttr5(dev.deviceName)}">Set Primary</button>`}
+                  ${dev.isPrimary ? `<span class="cc-btn cc-btn-sm cc-btn-active-green">Primary</span>` : `<button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="sys-mon-pri-${idx}" data-cc-set-primary="${escapeAttr6(dev.deviceName)}">Set Primary</button>`}
                   ${rates.map(
             (hz) => `
                     <button type="button"
                             class="cc-btn cc-btn-sm ${dev.refreshHz === hz ? "cc-btn-primary" : ""}"
                             data-cc-focusable="true"
                             data-cc-focus-key="sys-mon-${idx}-hz-${hz}"
-                            data-cc-set-dev-hz="${escapeAttr5(dev.deviceName)}|${dev.width}|${dev.height}|${hz}">
+                            data-cc-set-dev-hz="${escapeAttr6(dev.deviceName)}|${dev.width}|${dev.height}|${hz}">
                       ${hz}Hz
                     </button>
                   `
@@ -15050,7 +15190,7 @@
           <div class="cc-ps-row">
             <div class="cc-ps-row-copy">
               <div class="cc-ps-row-title">CouchCord Updates</div>
-              <div class="cc-ps-row-sub">${escapeHtml5(updateStatusText)}</div>
+              <div class="cc-ps-row-sub">${escapeHtml6(updateStatusText)}</div>
             </div>
             <button type="button"
                     class="cc-btn cc-btn-primary"
@@ -15058,7 +15198,7 @@
                     data-cc-focus-key="set-check-updates"
                     data-cc-action="check-for-updates"
                     ${updateActionDisabled ? "disabled" : ""}>
-              ${escapeHtml5(updateActionLabel)}
+              ${escapeHtml6(updateActionLabel)}
             </button>
           </div>
 
@@ -15194,7 +15334,7 @@
             <div class="cc-ps-row">
               <div class="cc-ps-row-copy">
                 <div class="cc-ps-row-title">Bridge Health &amp; Bug Report</div>
-                <div class="cc-ps-row-sub">${escapeHtml5(this.diagStatus || this.bridge.getBridgeHealth().detail)}</div>
+                <div class="cc-ps-row-sub">${escapeHtml6(this.diagStatus || this.bridge.getBridgeHealth().detail)}</div>
               </div>
               <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="set-export-bug" data-cc-action="export-bug-report">
                 Export Bug Report
@@ -15214,7 +15354,7 @@
                        aria-label="Backup passphrase"
                        data-cc-focusable="true"
                        data-cc-focus-key="set-backup-passphrase-system"
-                       value="${escapeAttr5(this.backupPassphrase)}"
+                       value="${escapeAttr6(this.backupPassphrase)}"
                        data-cc-backup-passphrase="true" />
                 <button type="button" class="cc-btn cc-btn-sm cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="set-export-backup" data-cc-action="export-backup">
                   Export
@@ -15247,12 +15387,12 @@
         <div class="cc-ps-profile-summary">
           <div class="cc-hero-avatar-wrap">
             <div class="cc-hero-avatar">
-              ${snap.selfAvatarUrl ? `<img src="${escapeAttr5(snap.selfAvatarUrl)}" alt="" />` : escapeHtml5(snap.selfInitials || "CC")}
+              ${snap.selfAvatarUrl ? `<img src="${escapeAttr6(snap.selfAvatarUrl)}" alt="" />` : escapeHtml6(snap.selfInitials || "CC")}
             </div>
             <span class="cc-status-dot status-${snap.selfStatus}"></span>
           </div>
           <div class="cc-ps-profile-meta">
-            <div class="cc-ps-profile-name">${escapeHtml5(snap.selfName || "Discord Player")}</div>
+            <div class="cc-ps-profile-name">${escapeHtml6(snap.selfName || "Discord Player")}</div>
             <div class="cc-ps-profile-sub">
               <span>${statusLabels[snap.selfStatus]}</span>
               <span aria-hidden="true">\xB7</span>
@@ -15268,9 +15408,9 @@
           <div class="cc-ps-row">
             <div class="cc-ps-row-copy">
               <div class="cc-ps-row-title">Primary Controller</div>
-              <div class="cc-ps-row-sub">${escapeHtml5(ctrlName)}</div>
+              <div class="cc-ps-row-sub">${escapeHtml6(ctrlName)}</div>
             </div>
-            <div class="cc-ps-row-value">${escapeHtml5(ctrlBatText)}</div>
+            <div class="cc-ps-row-value">${escapeHtml6(ctrlBatText)}</div>
           </div>
 
           <div class="cc-ps-row">
@@ -15278,7 +15418,7 @@
               <div class="cc-ps-row-title">Active Output Display</div>
               <div class="cc-ps-row-sub">Detected Windows desktop display configuration</div>
             </div>
-            <div class="cc-ps-row-value">${escapeHtml5(displayText)}</div>
+            <div class="cc-ps-row-value">${escapeHtml6(displayText)}</div>
           </div>
 
           <div class="cc-ps-row">
@@ -15314,7 +15454,7 @@
           <div class="cc-section-title">Quick Launchers &amp; Active Game</div>
           <div class="cc-ps-row">
             <div class="cc-ps-row-copy">
-              <div class="cc-ps-row-title">${fgApp ? escapeHtml5(fgApp.title) : "No Active Game Detected"}</div>
+              <div class="cc-ps-row-title">${fgApp ? escapeHtml6(fgApp.title) : "No Active Game Detected"}</div>
               <div class="cc-ps-row-sub">${fgApp ? `${fgApp.exeName} \u2022 PID ${fgApp.pid}` : "Launch a game or return to desktop"}</div>
             </div>
             <div class="cc-sys-row-actions">
@@ -15349,9 +15489,9 @@
                           class="cc-btn cc-btn-sm ${launcher.running ? "cc-btn-active-green" : ""}"
                           data-cc-focusable="true"
                           data-cc-focus-key="sys-launcher-${idx}"
-                          data-cc-launcher-id="${escapeAttr5(launcher.id)}"
-                          data-cc-launcher-name="${escapeAttr5(launcher.name)}">
-                    ${launcher.running ? `\u21A9 ${escapeHtml5(launcher.name)}` : `\u{1F680} ${escapeHtml5(launcher.name)}`}
+                          data-cc-launcher-id="${escapeAttr6(launcher.id)}"
+                          data-cc-launcher-name="${escapeAttr6(launcher.name)}">
+                    ${launcher.running ? `\u21A9 ${escapeHtml6(launcher.name)}` : `\u{1F680} ${escapeHtml6(launcher.name)}`}
                   </button>
                 `
         ).join("")}
@@ -15363,7 +15503,7 @@
           <div class="cc-ps-row">
             <div class="cc-ps-row-copy">
               <div class="cc-ps-row-title">CouchCord Updates</div>
-              <div class="cc-ps-row-sub">${escapeHtml5(updateStatusText)}</div>
+              <div class="cc-ps-row-sub">${escapeHtml6(updateStatusText)}</div>
             </div>
             <button type="button"
                     class="cc-btn cc-btn-primary"
@@ -15371,7 +15511,7 @@
                     data-cc-focus-key="set-check-updates"
                     data-cc-action="check-for-updates"
                     ${updateActionDisabled ? "disabled" : ""}>
-              ${escapeHtml5(updateActionLabel)}
+              ${escapeHtml6(updateActionLabel)}
             </button>
           </div>
 
@@ -15436,7 +15576,7 @@
           <div class="cc-ps-row">
             <div class="cc-ps-row-copy">
               <div class="cc-ps-row-title">Bridge Health &amp; Bug Report</div>
-              <div class="cc-ps-row-sub">${escapeHtml5(this.diagStatus || this.bridge.getBridgeHealth().detail)}</div>
+              <div class="cc-ps-row-sub">${escapeHtml6(this.diagStatus || this.bridge.getBridgeHealth().detail)}</div>
             </div>
             <button type="button" class="cc-btn cc-btn-sm" data-cc-focusable="true" data-cc-focus-key="set-export-bug" data-cc-action="export-bug-report">
               Export Bug Report
@@ -15456,7 +15596,7 @@
                      aria-label="Backup passphrase"
                      data-cc-focusable="true"
                      data-cc-focus-key="set-backup-passphrase"
-                     value="${escapeAttr5(this.backupPassphrase)}"
+                     value="${escapeAttr6(this.backupPassphrase)}"
                      data-cc-backup-passphrase="true" />
               <button type="button" class="cc-btn cc-btn-sm cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="set-export-backup" data-cc-action="export-backup">
                 Export Backup
@@ -15497,8 +15637,8 @@
                       data-cc-settings-cat="${cat.id}">
                 <span class="cc-settings-cat-icon">${cat.icon}</span>
                 <span class="cc-settings-cat-text">
-                  <strong>${escapeHtml5(cat.label)}</strong>
-                  <span>${escapeHtml5(cat.meta)}</span>
+                  <strong>${escapeHtml6(cat.label)}</strong>
+                  <span>${escapeHtml6(cat.meta)}</span>
                 </span>
               </button>
             `
@@ -15512,8 +15652,8 @@
 
         <section class="cc-settings-detail" data-cc-scroll-key="settings-detail">
           <header class="cc-settings-detail-head">
-            <h2 class="cc-settings-detail-title">${escapeHtml5(currentCat.title)}</h2>
-            <p class="cc-settings-detail-sub">${escapeHtml5(currentCat.subtitle)}</p>
+            <h2 class="cc-settings-detail-title">${escapeHtml6(currentCat.title)}</h2>
+            <p class="cc-settings-detail-sub">${escapeHtml6(currentCat.subtitle)}</p>
           </header>
           <div class="cc-settings-detail-body">
             ${settingsBackHtml}
@@ -15541,7 +15681,7 @@
                   data-cc-focusable="true"
                   data-cc-focus-key="dock-restore-tv"
                   data-cc-action="restore-tv-audio">
-            \u{1F50A} Restore TV Audio (${escapeHtml5(prefName)})
+            \u{1F50A} Restore TV Audio (${escapeHtml6(prefName)})
           </button>
         ` : ""}
         <div class="cc-own-audio-chip ${snap.selfMuted ? "is-muted" : ""}"
@@ -15608,16 +15748,16 @@
            data-cc-focus-key="sys-vol-${kind}"
            data-cc-sys-vol="${kind}"
            data-cc-sys-vol-val="${volume}"
-           title="D-Pad Left/Right adjusts Windows ${escapeAttr5(label)} \u2022 Press \u2715 to Mute">
+           title="D-Pad Left/Right adjusts Windows ${escapeAttr6(label)} \u2022 Press \u2715 to Mute">
         <div class="cc-sys-vol-main">
           <div class="cc-sys-meta" style="text-align:left;">
-            <div class="cc-sys-title">${kind === "output" ? "\u{1F50A}" : "\u{1F399}\uFE0F"} ${escapeHtml5(label)}: ${volume}%</div>
+            <div class="cc-sys-title">${kind === "output" ? "\u{1F50A}" : "\u{1F399}\uFE0F"} ${escapeHtml6(label)}: ${volume}%</div>
             <div class="cc-sys-sub">${muted ? "\u{1F507} Muted in Windows \u2022 \u25C0 \u25B6 Vol \u2022 \u2715 Unmute" : "\u25C0 \u25B6 Adjust Level \u2022 \u2715 Mute"}</div>
           </div>
           <div class="cc-slider-controls">
-            <button type="button" class="cc-mini-btn" data-cc-sys-vol-step="${kind}:-5" aria-label="Decrease ${escapeAttr5(label)}">\u2212</button>
+            <button type="button" class="cc-mini-btn" data-cc-sys-vol-step="${kind}:-5" aria-label="Decrease ${escapeAttr6(label)}">\u2212</button>
             <span class="cc-vol-val">${volume}%</span>
-            <button type="button" class="cc-mini-btn" data-cc-sys-vol-step="${kind}:5" aria-label="Increase ${escapeAttr5(label)}">+</button>
+            <button type="button" class="cc-mini-btn" data-cc-sys-vol-step="${kind}:5" aria-label="Increase ${escapeAttr6(label)}">+</button>
             <button type="button"
                     class="cc-btn cc-btn-sm cc-mute-pill-btn ${muted ? "is-active-danger" : ""}"
                     data-cc-sys-mute="${kind}"
@@ -15638,17 +15778,17 @@
       return `
       <div class="cc-sys-vol-row cc-mix-row ${compact ? "is-compact" : ""}"
            data-cc-focusable="true"
-           data-cc-focus-key="${escapeAttr5(focusKey)}"
+           data-cc-focus-key="${escapeAttr6(focusKey)}"
            data-cc-game-chat-mix="${bal}"
            title="D-Pad Left/Right shifts balance between Game audio and Voice Chat">
         <div class="cc-sys-vol-main">
           <div class="cc-sys-meta" style="text-align:left;">
             <div class="cc-sys-title">\u{1F3AE} Game \u25C4\u2500\u2500\u25CF\u2500\u2500\u25BA Chat Balance</div>
-            <div class="cc-sys-sub">${escapeHtml5(mixLabel)} \u2022 \u25C0 Game / Chat \u25B6</div>
+            <div class="cc-sys-sub">${escapeHtml6(mixLabel)} \u2022 \u25C0 Game / Chat \u25B6</div>
           </div>
           <div class="cc-slider-controls">
             <button type="button" class="cc-mini-btn" data-cc-mix-step="-10" aria-label="Favor Game audio">\u2212</button>
-            <span class="cc-vol-val">${escapeHtml5(mixLabel)}</span>
+            <span class="cc-vol-val">${escapeHtml6(mixLabel)}</span>
             <button type="button" class="cc-mini-btn" data-cc-mix-step="10" aria-label="Favor Chat audio">+</button>
           </div>
         </div>
@@ -15676,13 +15816,13 @@
                title="D-Pad Left/Right adjusts app volume \u2022 Press \u2715 to Mute">
             <div class="cc-sys-vol-main">
               <div class="cc-sys-meta" style="text-align:left;">
-                <div class="cc-sys-title">${s.isGame ? "\u{1F3AE}" : s.isComms ? "\u{1F399}\uFE0F" : "\u{1F50A}"} ${escapeHtml5(s.displayName || s.exeName)}</div>
-                <div class="cc-sys-sub">${escapeHtml5(s.exeName)} \u2022 PID ${s.pid} \u2022 ${s.muted ? "Muted \u2022 \u2715 Unmute" : "\u25C0 \u25B6 Vol \u2022 \u2715 Mute"}</div>
+                <div class="cc-sys-title">${s.isGame ? "\u{1F3AE}" : s.isComms ? "\u{1F399}\uFE0F" : "\u{1F50A}"} ${escapeHtml6(s.displayName || s.exeName)}</div>
+                <div class="cc-sys-sub">${escapeHtml6(s.exeName)} \u2022 PID ${s.pid} \u2022 ${s.muted ? "Muted \u2022 \u2715 Unmute" : "\u25C0 \u25B6 Vol \u2022 \u2715 Mute"}</div>
               </div>
               <div class="cc-slider-controls">
-                <button type="button" class="cc-mini-btn" data-cc-app-vol-step="${s.pid}:-5" aria-label="Decrease ${escapeAttr5(s.displayName || s.exeName)} volume">\u2212</button>
+                <button type="button" class="cc-mini-btn" data-cc-app-vol-step="${s.pid}:-5" aria-label="Decrease ${escapeAttr6(s.displayName || s.exeName)} volume">\u2212</button>
                 <span class="cc-vol-val">${s.volume}%</span>
-                <button type="button" class="cc-mini-btn" data-cc-app-vol-step="${s.pid}:5" aria-label="Increase ${escapeAttr5(s.displayName || s.exeName)} volume">+</button>
+                <button type="button" class="cc-mini-btn" data-cc-app-vol-step="${s.pid}:5" aria-label="Increase ${escapeAttr6(s.displayName || s.exeName)} volume">+</button>
                 <button type="button"
                         class="cc-btn cc-btn-sm cc-mute-pill-btn ${s.muted ? "is-active-danger" : ""}"
                         data-cc-app-mute="${s.pid}"
@@ -15708,11 +15848,11 @@
     renderConfirmModal(modal) {
       const primaryClass = modal.kind === "confirm-display" || modal.kind === "update-available" || modal.kind === "update-voice-confirm" || modal.kind === "studio-new-profile-port" || modal.kind === "quit-couchcord" ? "cc-btn-primary" : "cc-btn-danger";
       return `
-      <div id="couchcord-confirm-modal" class="cc-modal-backdrop" role="dialog" aria-label="${escapeAttr5(modal.title)}">
+      <div id="couchcord-confirm-modal" class="cc-modal-backdrop" role="dialog" aria-label="${escapeAttr6(modal.title)}">
         <div class="cc-modal">
-          <div class="cc-modal-title">${escapeHtml5(modal.title)}</div>
-          <div class="cc-modal-sub">${escapeHtml5(modal.subtitle)}</div>
-          ${modal.kind === "update-available" && modal.releaseNotes ? `<div class="cc-update-notes">${escapeHtml5(modal.releaseNotes)}</div>` : ""}
+          <div class="cc-modal-title">${escapeHtml6(modal.title)}</div>
+          <div class="cc-modal-sub">${escapeHtml6(modal.subtitle)}</div>
+          ${modal.kind === "update-available" && modal.releaseNotes ? `<div class="cc-update-notes">${escapeHtml6(modal.releaseNotes)}</div>` : ""}
           ${modal.kind === "update-available" ? `
             <button type="button"
                     class="cc-update-opt-out"
@@ -15728,11 +15868,11 @@
           ${modal.kind === "confirm-display" ? `<div class="cc-display-countdown" id="cc-display-countdown">Reverting automatically in ${this.displayCountdown}s</div>` : ""}
           <div class="cc-modal-actions">
             <button type="button" class="cc-btn ${primaryClass}" data-cc-focusable="true" data-cc-focus-key="confirm-primary" data-cc-confirm-exec="primary">
-              ${escapeHtml5(modal.confirmLabel)}
+              ${escapeHtml6(modal.confirmLabel)}
             </button>
             ${modal.altLabel ? `
               <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="confirm-alt" data-cc-confirm-exec="alt">
-                ${escapeHtml5(modal.altLabel)}
+                ${escapeHtml6(modal.altLabel)}
               </button>
             ` : ""}
             <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="confirm-cancel" data-cc-confirm-cancel="true">
@@ -15769,7 +15909,7 @@
             <div class="cc-oobe-status-icon">${ICONS.gamepad}</div>
             <div class="cc-oobe-status-copy">
               <strong>${ctrlReady ? "Controller connected" : "Waiting for a controller"}</strong>
-              <span data-cc-pad-meta="true">${escapeHtml5(metaText)}</span>
+              <span data-cc-pad-meta="true">${escapeHtml6(metaText)}</span>
             </div>
             <span class="cc-badge-pill ${ctrlReady ? "is-good" : "is-warn"}">${ctrlReady ? "Ready" : "Waiting"}</span>
           </div>
@@ -15815,10 +15955,10 @@
                             class="cc-sys-row ${dev.isDefault ? "is-active" : ""}"
                             data-cc-focusable="true"
                             data-cc-focus-key="oobe-out-${idx}"
-                            data-cc-audio-id="${escapeAttr5(dev.id)}"
-                            data-cc-audio-name="${escapeAttr5(dev.name)}">
+                            data-cc-audio-id="${escapeAttr6(dev.id)}"
+                            data-cc-audio-name="${escapeAttr6(dev.name)}">
                       <div class="cc-sys-meta cc-text-left">
-                        <div class="cc-sys-title">\u{1F50A} ${escapeHtml5(dev.name)}</div>
+                        <div class="cc-sys-title">\u{1F50A} ${escapeHtml6(dev.name)}</div>
                         <div class="cc-sys-sub">${dev.isDefault ? "Currently playing" : "Select to play here"}</div>
                       </div>
                       <span class="cc-badge-pill ${dev.isDefault ? "is-good" : ""}">${dev.isDefault ? "Active" : "Use"}</span>
@@ -15828,8 +15968,8 @@
                             data-cc-focusable="true"
                             data-cc-focus-key="oobe-out-pin-${idx}"
                             data-cc-pin-audio="output"
-                            data-cc-pin-audio-id="${escapeAttr5(dev.id)}"
-                            data-cc-pin-audio-name="${escapeAttr5(dev.name)}"
+                            data-cc-pin-audio-id="${escapeAttr6(dev.id)}"
+                            data-cc-pin-audio-name="${escapeAttr6(dev.name)}"
                             data-cc-pin-active="${isPinned ? "true" : "false"}">
                       ${isPinned ? "\u2605 Main speaker" : "\u2606 Make main"}
                     </button>
@@ -15881,7 +16021,7 @@
           <div class="cc-setting-row">
             <div>
               <div class="cc-sys-title">Discord account</div>
-              <div class="cc-sys-sub">${this.lastSnapshot.authenticated ? `Signed in as ${escapeHtml5(this.lastSnapshot.selfName || "you")}.` : "Sign in to Discord to see friends and join voice."}</div>
+              <div class="cc-sys-sub">${this.lastSnapshot.authenticated ? `Signed in as ${escapeHtml6(this.lastSnapshot.selfName || "you")}.` : "Sign in to Discord to see friends and join voice."}</div>
             </div>
             ${this.lastSnapshot.authenticated ? '<span class="cc-badge-pill is-good">\u2713 Signed in</span>' : '<button type="button" class="cc-btn cc-btn-sm cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="oobe-signin" data-cc-action="open-discord-signin">Sign In to Discord</button>'}
           </div>
@@ -15931,7 +16071,7 @@
           <div class="cc-oobe-head">
             <div>
               <div class="cc-modal-title">Set up CouchCord</div>
-              <div class="cc-modal-sub">${escapeHtml5(stepTitles[this.oobeStep])}</div>
+              <div class="cc-modal-sub">${escapeHtml6(stepTitles[this.oobeStep])}</div>
             </div>
             <span class="cc-badge-pill">Step ${this.oobeStep + 1} of 3</span>
           </div>
@@ -15967,7 +16107,7 @@
       return `
       <div id="couchcord-quick-modal" class="cc-modal-backdrop" role="dialog" aria-label="Quick Message">
         <div class="cc-modal">
-          <div class="cc-modal-title">Quick-Ping ${escapeHtml5(friend.name)}</div>
+          <div class="cc-modal-title">Quick-Ping ${escapeHtml6(friend.name)}</div>
           <div class="cc-modal-sub">Select a preset with Cross (\u2715) or close with Circle (\u25CB)</div>
           <div class="cc-preset-list">
             ${QUICK_PRESETS.map(
@@ -15976,8 +16116,8 @@
                       class="cc-preset-btn"
                       data-cc-focusable="true"
                       data-cc-focus-key="quick-preset-${idx}"
-                      data-cc-send-preset="${escapeAttr5(text)}">
-                ${escapeHtml5(text)}
+                      data-cc-send-preset="${escapeAttr6(text)}">
+                ${escapeHtml6(text)}
               </button>
             `
       ).join("")}
@@ -15990,26 +16130,26 @@
       const membersHtml = friend.isGroup ? `
         <div class="cc-group-members-list">
           ${friend.groupMembers.length > 0 ? friend.groupMembers.map(
-        (m) => `<div class="cc-group-member-pill"><span class="cc-group-member-dot"></span><span>${escapeHtml5(m)}</span></div>`
+        (m) => `<div class="cc-group-member-pill"><span class="cc-group-member-dot"></span><span>${escapeHtml6(m)}</span></div>`
       ).join("") : '<div class="cc-empty-inline">Fetching member list from Discord...</div>'}
         </div>
       ` : "";
       return `
       <div id="couchcord-dm-modal" class="cc-modal-backdrop" role="dialog" aria-label="DM Options">
         <div class="cc-modal">
-          <div class="cc-modal-title">${escapeHtml5(friend.name)}</div>
-          <div class="cc-modal-sub">${escapeHtml5(friend.statusText)}</div>
+          <div class="cc-modal-title">${escapeHtml6(friend.name)}</div>
+          <div class="cc-modal-sub">${escapeHtml6(friend.statusText)}</div>
           ${membersHtml}
           <div class="cc-modal-actions">
-            <button type="button" class="cc-btn ${friend.activeCall ? "cc-btn-answer" : "cc-btn-primary"}" data-cc-focusable="true" data-cc-focus-key="dm-call-btn" data-cc-dm-call="${escapeAttr5(friend.id)}">
+            <button type="button" class="cc-btn ${friend.activeCall ? "cc-btn-answer" : "cc-btn-primary"}" data-cc-focusable="true" data-cc-focus-key="dm-call-btn" data-cc-dm-call="${escapeAttr6(friend.id)}">
               ${friend.activeCall ? "Join Call" : "Call"}
             </button>
-            <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="dm-chat-btn" data-cc-dm-chat="${escapeAttr5(friend.id)}">
+            <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="dm-chat-btn" data-cc-dm-chat="${escapeAttr6(friend.id)}">
               Open Chat
             </button>
-            ${friend.isGroup ? `<button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="dm-sync-btn" data-cc-group-sync="${escapeAttr5(friend.id)}">Sync Members</button>` : `<button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="dm-ping-btn" data-cc-dm-ping="${escapeAttr5(friend.id)}">Quick Ping</button>
-                  <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="dm-remove-btn" data-cc-dm-remove="${escapeAttr5(friend.id)}">Remove Friend</button>
-                  <button type="button" class="cc-btn cc-btn-danger" data-cc-focusable="true" data-cc-focus-key="dm-block-btn" data-cc-dm-block="${escapeAttr5(friend.id)}">Block</button>`}
+            ${friend.isGroup ? `<button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="dm-sync-btn" data-cc-group-sync="${escapeAttr6(friend.id)}">Sync Members</button>` : `<button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="dm-ping-btn" data-cc-dm-ping="${escapeAttr6(friend.id)}">Quick Ping</button>
+                  <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="dm-remove-btn" data-cc-dm-remove="${escapeAttr6(friend.id)}">Remove Friend</button>
+                  <button type="button" class="cc-btn cc-btn-danger" data-cc-focusable="true" data-cc-focus-key="dm-block-btn" data-cc-dm-block="${escapeAttr6(friend.id)}">Block</button>`}
             <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="dm-close-btn" data-cc-dm-close="true">
               Close (\u25CB)
             </button>
@@ -16024,29 +16164,29 @@
       return `
       <div id="couchcord-group-modal" class="cc-modal-backdrop" role="dialog" aria-label="Group DM Members">
         <div class="cc-modal">
-          <div class="cc-modal-title">${escapeHtml5(group.name)}</div>
+          <div class="cc-modal-title">${escapeHtml6(group.name)}</div>
           <div class="cc-modal-sub">${countLabel ? `${countLabel} Members in Group DM` : "Group DM Members"}</div>
           <div class="cc-group-members-list">
             ${members.length > 0 ? members.map(
         (memberName) => `
                   <div class="cc-group-member-pill">
                     <span class="cc-group-member-dot"></span>
-                    <span>${escapeHtml5(memberName)}</span>
+                    <span>${escapeHtml6(memberName)}</span>
                   </div>
                 `
       ).join("") : '<div class="cc-empty-inline">Fetching member list from Discord... Press Sync Members if this stays empty.</div>'}
           </div>
           <div class="cc-modal-actions">
-            <button type="button" class="cc-btn cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="group-sync-btn" data-cc-group-sync="${escapeAttr5(group.id)}">
+            <button type="button" class="cc-btn cc-btn-primary" data-cc-focusable="true" data-cc-focus-key="group-sync-btn" data-cc-group-sync="${escapeAttr6(group.id)}">
               Sync Members
             </button>
-            <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="group-invite-btn" data-cc-group-invite="${escapeAttr5(group.id)}">
+            <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="group-invite-btn" data-cc-group-invite="${escapeAttr6(group.id)}">
               \u2795 Invite
             </button>
-            <button type="button" class="cc-btn ${group.activeCall ? "cc-btn-answer" : ""}" data-cc-focusable="true" data-cc-focus-key="group-call-btn" data-cc-group-call="${escapeAttr5(group.id)}">
+            <button type="button" class="cc-btn ${group.activeCall ? "cc-btn-answer" : ""}" data-cc-focusable="true" data-cc-focus-key="group-call-btn" data-cc-group-call="${escapeAttr6(group.id)}">
               ${group.activeCall ? "Join Call" : "Call Group"}
             </button>
-            <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="group-chat-btn" data-cc-group-chat="${escapeAttr5(group.id)}">
+            <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="group-chat-btn" data-cc-group-chat="${escapeAttr6(group.id)}">
               Open Chat
             </button>
             <button type="button" class="cc-btn" data-cc-focusable="true" data-cc-focus-key="group-close-btn" data-cc-group-close="true">
@@ -16115,17 +16255,17 @@
                           class="cc-gp-row ${checked ? "is-checked" : ""}"
                           data-cc-focusable="true"
                           data-cc-focus-key="gp-pick-${idx}"
-                          data-cc-gp-toggle="${escapeAttr5(fr.pickKey)}">
+                          data-cc-gp-toggle="${escapeAttr6(fr.pickKey)}">
                     <div class="cc-member-info">
                       <div class="cc-avatar-wrap">
-                        <div class="cc-avatar" style="background:${escapeAttr5(fr.color)}">
-                          ${fr.avatarUrl ? `<img src="${escapeAttr5(fr.avatarUrl)}" alt="" />` : escapeHtml5(fr.initials)}
+                        <div class="cc-avatar" style="background:${escapeAttr6(fr.color)}">
+                          ${fr.avatarUrl ? `<img src="${escapeAttr6(fr.avatarUrl)}" alt="" />` : escapeHtml6(fr.initials)}
                         </div>
                         <span class="cc-status-dot status-${fr.status}"></span>
                       </div>
                       <div class="cc-member-text" style="text-align:left;">
-                        <div class="cc-member-name">${escapeHtml5(fr.name)}</div>
-                        <div class="cc-member-state">${escapeHtml5(fr.subtitle)}</div>
+                        <div class="cc-member-name">${escapeHtml6(fr.name)}</div>
+                        <div class="cc-member-state">${escapeHtml6(fr.subtitle)}</div>
                       </div>
                     </div>
                     <span class="cc-gp-check ${checked ? "is-checked" : ""}">${checked ? "\u2611" : "\u2610"}</span>
@@ -16168,10 +16308,10 @@
                         class="cc-soundboard-tile"
                         data-cc-focusable="true"
                         data-cc-focus-key="sb-clip-${idx}"
-                        data-cc-sb-clip="${escapeAttr5(clip.id || clip.name)}"
-                        data-cc-sb-name="${escapeAttr5(clip.name)}">
-                  <span class="cc-soundboard-emoji">${escapeHtml5(clip.emoji || "\u{1F3B5}")}</span>
-                  <span class="cc-soundboard-name">${escapeHtml5(clip.name)}</span>
+                        data-cc-sb-clip="${escapeAttr6(clip.id || clip.name)}"
+                        data-cc-sb-name="${escapeAttr6(clip.name)}">
+                  <span class="cc-soundboard-emoji">${escapeHtml6(clip.emoji || "\u{1F3B5}")}</span>
+                  <span class="cc-soundboard-name">${escapeHtml6(clip.name)}</span>
                 </button>
               `
       ).join("")}
@@ -16195,15 +16335,15 @@
       return `
       <div id="couchcord-msg-modal" class="cc-modal-backdrop" role="dialog" aria-label="Message Actions">
         <div class="cc-modal cc-msg-modal">
-          <div class="cc-modal-title">${escapeHtml5(msg.author)}</div>
-          <div class="cc-modal-sub">${escapeHtml5(msg.time || "Message Actions")}</div>
+          <div class="cc-modal-title">${escapeHtml6(msg.author)}</div>
+          <div class="cc-modal-sub">${escapeHtml6(msg.time || "Message Actions")}</div>
           ${msg.replyToAuthor || msg.replyToText ? `
             <div class="cc-msg-reply-quote" style="margin-bottom:10px;">
-              <span class="cc-msg-reply-author">\u21A9 ${escapeHtml5(msg.replyToAuthor || "Reply")}</span>
-              ${msg.replyToText ? `<span class="cc-msg-reply-snippet">${escapeHtml5(msg.replyToText)}</span>` : ""}
+              <span class="cc-msg-reply-author">\u21A9 ${escapeHtml6(msg.replyToAuthor || "Reply")}</span>
+              ${msg.replyToText ? `<span class="cc-msg-reply-snippet">${escapeHtml6(msg.replyToText)}</span>` : ""}
             </div>
           ` : ""}
-          ${msg.text ? `<div class="cc-msg-modal-body">${escapeHtml5(msg.text)}</div>` : ""}
+          ${msg.text ? `<div class="cc-msg-modal-body">${escapeHtml6(msg.text)}</div>` : ""}
           <div class="cc-msg-react-bar">
             ${quickEmojis.map(
         (emoji, idx) => `
@@ -16211,7 +16351,7 @@
                       class="cc-btn cc-msg-react-btn"
                       data-cc-focusable="true"
                       data-cc-focus-key="msg-react-${idx}"
-                      data-cc-msg-react="${escapeAttr5(emoji)}">
+                      data-cc-msg-react="${escapeAttr6(emoji)}">
                 ${emoji}
               </button>
             `
@@ -16231,7 +16371,7 @@
                       class="cc-btn"
                       data-cc-focusable="true"
                       data-cc-focus-key="${idx === 0 ? "msg-act-image" : `msg-act-image-${idx}`}"
-                      data-cc-msg-view-img="${escapeAttr5(url)}">
+                      data-cc-msg-view-img="${escapeAttr6(url)}">
                 \u{1F5BC} ${images.length > 1 ? `View Image ${idx + 1}` : "View Image"}
               </button>
             `
@@ -16252,7 +16392,7 @@
       return `
       <div id="couchcord-lightbox-modal" class="cc-modal-backdrop cc-lightbox" role="dialog" aria-label="Image Viewer">
         <div class="cc-lightbox-inner">
-          <img class="cc-lightbox-img" src="${escapeAttr5(url)}" alt="Attachment preview" />
+          <img class="cc-lightbox-img" src="${escapeAttr6(url)}" alt="Attachment preview" />
           <div class="cc-modal-actions" style="justify-content:center;">
             <button type="button"
                     class="cc-btn cc-btn-danger"
@@ -20080,11 +20220,11 @@
       }
     }
   };
-  function escapeHtml5(value) {
+  function escapeHtml6(value) {
     return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   }
-  function escapeAttr5(value) {
-    return escapeHtml5(value).replace(/'/g, "&#39;");
+  function escapeAttr6(value) {
+    return escapeHtml6(value).replace(/'/g, "&#39;");
   }
 
   // src-inject/src/osk.ts
@@ -20389,16 +20529,16 @@
             isSend ? "is-send" : ""
           ].filter(Boolean).join(" ");
           const focusKey = rIdx === 1 && kIdx === 0 ? "osk-start" : `osk-r${rIdx}-c${kIdx}`;
-          return `<button type="button" class="${classes}" data-cc-focusable="true" data-cc-focus-key="${focusKey}" data-cc-osk-key="${escapeAttr6(token)}" data-cc-row="${rIdx}" data-cc-col="${kIdx}">${escapeHtml6(label)}</button>`;
+          return `<button type="button" class="${classes}" data-cc-focusable="true" data-cc-focus-key="${focusKey}" data-cc-osk-key="${escapeAttr7(token)}" data-cc-row="${rIdx}" data-cc-col="${kIdx}">${escapeHtml7(label)}</button>`;
         }).join("");
         return `<div class="cc-osk-row">${keysHtml}</div>`;
       }).join("");
       this.root.innerHTML = `
       <div class="cc-osk-panel" role="dialog" aria-label="Controller On-Screen Keyboard">
         <div class="cc-osk-header">
-          <div class="cc-osk-target">${escapeHtml6(targetLabel)}</div>
+          <div class="cc-osk-target">${escapeHtml7(targetLabel)}</div>
           <div class="cc-osk-preview">
-            <span class="cc-osk-preview-text ${this.buffer ? "" : "is-placeholder"}">${escapeHtml6(
+            <span class="cc-osk-preview-text ${this.buffer ? "" : "is-placeholder"}">${escapeHtml7(
         this.buffer || "Type with Cross (\u2715) \u2022 Send with Options"
       )}</span>
           </div>
@@ -20431,11 +20571,11 @@
       });
     }
   };
-  function escapeHtml6(value) {
+  function escapeHtml7(value) {
     return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   }
-  function escapeAttr6(value) {
-    return escapeHtml6(value).replace(/'/g, "&#39;");
+  function escapeAttr7(value) {
+    return escapeHtml7(value).replace(/'/g, "&#39;");
   }
 
   // src-inject/src/pip.ts
@@ -20534,15 +20674,15 @@
         this.lastStructSig = structSig;
         this.rowEls.clear();
         this.listEl.innerHTML = stable.map((member) => {
-          const avatarHtml = member.avatarUrl ? `<img src="${escapeAttr7(member.avatarUrl)}" alt="" class="cc-pip-avatar-img" />` : `<span>${escapeHtml7(member.initials)}</span>`;
+          const avatarHtml = member.avatarUrl ? `<img src="${escapeAttr8(member.avatarUrl)}" alt="" class="cc-pip-avatar-img" />` : `<span>${escapeHtml8(member.initials)}</span>`;
           return `
-            <div class="cc-pip-row ${member.isSpeaking ? "is-speaking" : "is-silent"}" data-cc-pip-id="${escapeAttr7(member.id)}">
+            <div class="cc-pip-row ${member.isSpeaking ? "is-speaking" : "is-silent"}" data-cc-pip-id="${escapeAttr8(member.id)}">
               <div class="cc-pip-avatar-wrap">
-                <div class="cc-pip-avatar" style="background:${escapeAttr7(member.color)}">
+                <div class="cc-pip-avatar" style="background:${escapeAttr8(member.color)}">
                   ${avatarHtml}
                 </div>
               </div>
-              <span class="cc-pip-name">${escapeHtml7(member.name)}</span>
+              <span class="cc-pip-name">${escapeHtml8(member.name)}</span>
               ${member.deafened ? `<span class="cc-pip-status-icon">${DEAF_SVG}</span>` : member.muted || member.localMuted ? `<span class="cc-pip-status-icon">${MIC_OFF_SVG}</span>` : ""}
             </div>
           `;
@@ -20563,11 +20703,11 @@
       this.syncPerfFooter();
     }
   };
-  function escapeHtml7(value) {
+  function escapeHtml8(value) {
     return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   }
-  function escapeAttr7(value) {
-    return escapeHtml7(value).replace(/'/g, "&#39;");
+  function escapeAttr8(value) {
+    return escapeHtml8(value).replace(/'/g, "&#39;");
   }
 
   // src-inject/src/web_runtime.ts
@@ -20617,6 +20757,14 @@
     const safe = title.replace(/[<>&"']/g, "");
     const initials = safe.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]?.toUpperCase() || "").join("");
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="400" viewBox="0 0 300 400"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${c1}"/><stop offset="100%" stop-color="${c2}"/></linearGradient></defs><rect width="300" height="400" rx="20" fill="url(#g)"/><circle cx="240" cy="64" r="70" fill="rgba(255,255,255,0.08)"/><text x="26" y="210" fill="rgba(255,255,255,0.92)" font-family="Segoe UI,system-ui,sans-serif" font-size="64" font-weight="900">${initials}</text><text x="26" y="346" fill="#ffffff" font-family="Segoe UI,system-ui,sans-serif" font-size="22" font-weight="800">${safe}</text></svg>`;
+    return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+  }
+  function makeAlbumCoverDataUrl(title, c1, c2) {
+    const safe = title.replace(/[<>&"']/g, "");
+    const words = safe.split(/\s+/).filter(Boolean);
+    const initials = words.slice(0, 2).map((w) => w[0]?.toUpperCase() || "").join("") || "\u266A";
+    const label = words.slice(0, 2).join(" ");
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="640" viewBox="0 0 640 640"><defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${c1}"/><stop offset="55%" stop-color="${c1}"/><stop offset="100%" stop-color="${c2}"/></linearGradient><radialGradient id="glow" cx="78%" cy="16%" r="64%"><stop offset="0%" stop-color="#ffffff" stop-opacity="0.26"/><stop offset="100%" stop-color="#ffffff" stop-opacity="0"/></radialGradient><pattern id="lines" width="34" height="34" patternUnits="userSpaceOnUse" patternTransform="rotate(28)"><rect width="34" height="34" fill="none"/><rect width="9" height="34" fill="#ffffff" fill-opacity="0.045"/></pattern></defs><rect width="640" height="640" fill="url(#bg)"/><rect width="640" height="640" fill="url(#glow)"/><rect width="640" height="640" fill="url(#lines)"/><circle cx="92" cy="548" r="176" fill="#000000" fill-opacity="0.2"/><circle cx="556" cy="462" r="118" fill="#ffffff" fill-opacity="0.07"/><rect x="70" y="70" width="500" height="500" rx="56" fill="none" stroke="#ffffff" stroke-opacity="0.14" stroke-width="2"/><text x="78" y="248" fill="#ffffff" fill-opacity="0.94" font-family="Segoe UI,system-ui,sans-serif" font-size="188" font-weight="900" letter-spacing="-6">${initials}</text><text x="80" y="536" fill="#ffffff" fill-opacity="0.96" font-family="Segoe UI,system-ui,sans-serif" font-size="46" font-weight="800">${label}</text><text x="80" y="582" fill="#ffffff" fill-opacity="0.6" font-family="Segoe UI,system-ui,sans-serif" font-size="20" font-weight="700" letter-spacing="4">SPOTIFY</text></svg>`;
     return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
   }
   function initWebRuntime() {
@@ -21958,16 +22106,16 @@
       };
     };
     const spotifyCollections = [
-      { id: "sp-col-1", title: "Couch Gaming Mix", subtitle: "Playlist \u2022 24 songs", kind: "playlist", coverUrl: makeCoverDataUrl("Couch Mix", "#1db954", "#0f172a"), href: "/playlist/1", isActive: true },
-      { id: "sp-col-2", title: "Neon Night Drive", subtitle: "Playlist \u2022 Synthwave", kind: "playlist", coverUrl: makeCoverDataUrl("Neon Drive", "#ec4899", "#312e81"), href: "/playlist/2", isActive: false },
-      { id: "sp-col-3", title: "Lo-Fi Chill Beats", subtitle: "Album \u2022 Late Night", kind: "album", coverUrl: makeCoverDataUrl("Lo-Fi Beats", "#0284c7", "#0f172a"), href: "/album/3", isActive: false },
-      { id: "sp-col-4", title: "Boss Rush Radio", subtitle: "Station \u2022 Electronic", kind: "station", coverUrl: makeCoverDataUrl("Boss Rush", "#f59e0b", "#1e293b"), href: "/station/4", isActive: false }
+      { id: "sp-col-1", title: "Couch Gaming Mix", subtitle: "Playlist \u2022 24 songs", kind: "playlist", coverUrl: makeAlbumCoverDataUrl("Couch Mix", "#1db954", "#0f172a"), href: "/playlist/1", isActive: true },
+      { id: "sp-col-2", title: "Neon Night Drive", subtitle: "Playlist \u2022 Synthwave", kind: "playlist", coverUrl: makeAlbumCoverDataUrl("Neon Drive", "#ec4899", "#312e81"), href: "/playlist/2", isActive: false },
+      { id: "sp-col-3", title: "Lo-Fi Chill Beats", subtitle: "Album \u2022 Late Night", kind: "album", coverUrl: makeAlbumCoverDataUrl("Lo-Fi Beats", "#0284c7", "#0f172a"), href: "/album/3", isActive: false },
+      { id: "sp-col-4", title: "Boss Rush Radio", subtitle: "Station \u2022 Electronic", kind: "station", coverUrl: makeAlbumCoverDataUrl("Boss Rush", "#f59e0b", "#1e293b"), href: "/station/4", isActive: false }
     ];
     const spotifyTracks = [
-      { id: "tr-1", title: "Midnight Grid", artist: "Kavinsky & Synth", album: "Couch Gaming Mix", duration: "3:42", coverUrl: makeCoverDataUrl("Midnight Grid", "#1db954", "#111827"), href: "/track/1", isPlaying: true },
-      { id: "tr-2", title: "Orbital Drop", artist: "Power Glove", album: "Neon Night Drive", duration: "4:15", coverUrl: makeCoverDataUrl("Orbital Drop", "#ec4899", "#1e1b4b"), href: "/track/2", isPlaying: false },
-      { id: "tr-3", title: "Rain on Neon Glass", artist: "Lorn", album: "Lo-Fi Chill Beats", duration: "3:18", coverUrl: makeCoverDataUrl("Neon Glass", "#0284c7", "#0f172a"), href: "/track/3", isPlaying: false },
-      { id: "tr-4", title: "Hyperdrive Echo", artist: "Carpenter Brut", album: "Boss Rush Radio", duration: "3:54", coverUrl: makeCoverDataUrl("Hyperdrive", "#f59e0b", "#1e293b"), href: "/track/4", isPlaying: false }
+      { id: "tr-1", title: "Midnight Grid", artist: "Kavinsky & Synth", album: "Couch Gaming Mix", duration: "3:42", coverUrl: makeAlbumCoverDataUrl("Midnight Grid", "#1db954", "#111827"), href: "/track/1", isPlaying: true },
+      { id: "tr-2", title: "Orbital Drop", artist: "Power Glove", album: "Neon Night Drive", duration: "4:15", coverUrl: makeAlbumCoverDataUrl("Orbital Drop", "#ec4899", "#1e1b4b"), href: "/track/2", isPlaying: false },
+      { id: "tr-3", title: "Rain on Neon Glass", artist: "Lorn", album: "Lo-Fi Chill Beats", duration: "3:18", coverUrl: makeAlbumCoverDataUrl("Neon Glass", "#0284c7", "#0f172a"), href: "/track/3", isPlaying: false },
+      { id: "tr-4", title: "Hyperdrive Echo", artist: "Carpenter Brut", album: "Boss Rush Radio", duration: "3:54", coverUrl: makeAlbumCoverDataUrl("Hyperdrive", "#f59e0b", "#1e293b"), href: "/track/4", isPlaying: false }
     ];
     let spotifyTrackIdx = 0;
     let spotifyElapsedSec = 42;
@@ -22648,6 +22796,7 @@
           return { ...spotifyState };
         case "spotify_control": {
           const action = String(args.action || "");
+          const cmd2 = action.replace(/_/g, "-");
           const val = typeof args.value === "string" ? args.value : "";
           const num = typeof args.num === "number" ? args.num : null;
           spotifyState.active = true;
@@ -22668,9 +22817,12 @@
             syncSpotifyUi();
             return void 0;
           }
-          if (action === "toggle_play" || action === "play_pause") {
+          if (cmd2 === "toggle-play" || cmd2 === "play-pause") {
             spotifyState.isPlaying = !spotifyState.isPlaying;
             if (spotifyState.isPlaying) showNowPlayingToast();
+          } else if (cmd2 === "play-context") {
+            spotifyState.isPlaying = true;
+            showNowPlayingToast();
           } else if (action === "next") {
             spotifyTrackIdx = (spotifyTrackIdx + 1) % spotifyTracks.length;
             spotifyElapsedSec = 0;
@@ -22690,20 +22842,20 @@
           } else if (action === "repeat") {
             const order = ["off", "context", "track"];
             spotifyState.repeatMode = order[(order.indexOf(spotifyState.repeatMode) + 1) % order.length];
-          } else if (action === "like") {
+          } else if (cmd2 === "toggle-like" || cmd2 === "like") {
             spotifyState.isLiked = !spotifyState.isLiked;
-          } else if (action === "volume" && num !== null) {
+          } else if ((cmd2 === "set-volume" || cmd2 === "volume") && num !== null) {
             spotifyState.volume = Math.max(0, Math.min(100, num));
           } else if (action === "seek" && num !== null) {
             spotifyElapsedSec = Math.round(Math.max(0, Math.min(100, num)) / 100 * spotifyDurationSec);
-          } else if (action === "view" && val) {
+          } else if ((cmd2 === "set-view" || cmd2 === "view") && val) {
             spotifyState.activeView = val;
           } else if (action === "search") {
             spotifyState.searchQuery = val;
-            spotifyState.activeView = "tracks";
-          } else if (action === "play_track" && val) {
-            const idx = spotifyTracks.findIndex((t) => t.id === val || t.href === val || t.title === val);
-            if (idx >= 0) {
+            spotifyState.activeView = "search";
+          } else if (cmd2 === "play-track" && (val || num !== null)) {
+            const idx = val ? spotifyTracks.findIndex((t) => t.id === val || t.href === val || t.title === val) : Number(num);
+            if (Number.isInteger(idx) && idx >= 0 && idx < spotifyTracks.length) {
               spotifyTrackIdx = idx;
               spotifyElapsedSec = 0;
               spotifyState.isPlaying = true;
@@ -22711,12 +22863,12 @@
               showNowPlayingToast();
               return void 0;
             }
-          } else if (action === "open_collection" && val) {
+          } else if ((cmd2 === "play-collection" || cmd2 === "open-collection") && val) {
             spotifyCollections.forEach((c) => {
               c.isActive = c.id === val || c.href === val;
               if (c.isActive) spotifyState.activeCollectionTitle = c.title;
             });
-            spotifyState.activeView = "tracks";
+            spotifyState.activeView = "home";
           }
           syncSpotifyUi();
           return void 0;

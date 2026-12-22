@@ -154,6 +154,15 @@ function makeCoverDataUrl(title: string, c1: string, c2: string): string {
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
 
+function makeAlbumCoverDataUrl(title: string, c1: string, c2: string): string {
+  const safe = title.replace(/[<>&"']/g, '');
+  const words = safe.split(/\s+/).filter(Boolean);
+  const initials = words.slice(0, 2).map((w) => w[0]?.toUpperCase() || '').join('') || '♪';
+  const label = words.slice(0, 2).join(' ');
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="640" viewBox="0 0 640 640"><defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${c1}"/><stop offset="55%" stop-color="${c1}"/><stop offset="100%" stop-color="${c2}"/></linearGradient><radialGradient id="glow" cx="78%" cy="16%" r="64%"><stop offset="0%" stop-color="#ffffff" stop-opacity="0.26"/><stop offset="100%" stop-color="#ffffff" stop-opacity="0"/></radialGradient><pattern id="lines" width="34" height="34" patternUnits="userSpaceOnUse" patternTransform="rotate(28)"><rect width="34" height="34" fill="none"/><rect width="9" height="34" fill="#ffffff" fill-opacity="0.045"/></pattern></defs><rect width="640" height="640" fill="url(#bg)"/><rect width="640" height="640" fill="url(#glow)"/><rect width="640" height="640" fill="url(#lines)"/><circle cx="92" cy="548" r="176" fill="#000000" fill-opacity="0.2"/><circle cx="556" cy="462" r="118" fill="#ffffff" fill-opacity="0.07"/><rect x="70" y="70" width="500" height="500" rx="56" fill="none" stroke="#ffffff" stroke-opacity="0.14" stroke-width="2"/><text x="78" y="248" fill="#ffffff" fill-opacity="0.94" font-family="Segoe UI,system-ui,sans-serif" font-size="188" font-weight="900" letter-spacing="-6">${initials}</text><text x="80" y="536" fill="#ffffff" fill-opacity="0.96" font-family="Segoe UI,system-ui,sans-serif" font-size="46" font-weight="800">${label}</text><text x="80" y="582" fill="#ffffff" fill-opacity="0.6" font-family="Segoe UI,system-ui,sans-serif" font-size="20" font-weight="700" letter-spacing="4">SPOTIFY</text></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
 export function initWebRuntime(): void {
   if (window.__TAURI_INTERNALS__ || window.__TAURI__) return;
 
@@ -1576,17 +1585,17 @@ export function initWebRuntime(): void {
 
   // Simulated Spotify State
   const spotifyCollections: SpotifyCollectionItem[] = [
-    { id: 'sp-col-1', title: 'Couch Gaming Mix', subtitle: 'Playlist • 24 songs', kind: 'playlist', coverUrl: makeCoverDataUrl('Couch Mix', '#1db954', '#0f172a'), href: '/playlist/1', isActive: true },
-    { id: 'sp-col-2', title: 'Neon Night Drive', subtitle: 'Playlist • Synthwave', kind: 'playlist', coverUrl: makeCoverDataUrl('Neon Drive', '#ec4899', '#312e81'), href: '/playlist/2', isActive: false },
-    { id: 'sp-col-3', title: 'Lo-Fi Chill Beats', subtitle: 'Album • Late Night', kind: 'album', coverUrl: makeCoverDataUrl('Lo-Fi Beats', '#0284c7', '#0f172a'), href: '/album/3', isActive: false },
-    { id: 'sp-col-4', title: 'Boss Rush Radio', subtitle: 'Station • Electronic', kind: 'station', coverUrl: makeCoverDataUrl('Boss Rush', '#f59e0b', '#1e293b'), href: '/station/4', isActive: false }
+    { id: 'sp-col-1', title: 'Couch Gaming Mix', subtitle: 'Playlist • 24 songs', kind: 'playlist', coverUrl: makeAlbumCoverDataUrl('Couch Mix', '#1db954', '#0f172a'), href: '/playlist/1', isActive: true },
+    { id: 'sp-col-2', title: 'Neon Night Drive', subtitle: 'Playlist • Synthwave', kind: 'playlist', coverUrl: makeAlbumCoverDataUrl('Neon Drive', '#ec4899', '#312e81'), href: '/playlist/2', isActive: false },
+    { id: 'sp-col-3', title: 'Lo-Fi Chill Beats', subtitle: 'Album • Late Night', kind: 'album', coverUrl: makeAlbumCoverDataUrl('Lo-Fi Beats', '#0284c7', '#0f172a'), href: '/album/3', isActive: false },
+    { id: 'sp-col-4', title: 'Boss Rush Radio', subtitle: 'Station • Electronic', kind: 'station', coverUrl: makeAlbumCoverDataUrl('Boss Rush', '#f59e0b', '#1e293b'), href: '/station/4', isActive: false }
   ];
 
   const spotifyTracks: SpotifyTrackItem[] = [
-    { id: 'tr-1', title: 'Midnight Grid', artist: 'Kavinsky & Synth', album: 'Couch Gaming Mix', duration: '3:42', coverUrl: makeCoverDataUrl('Midnight Grid', '#1db954', '#111827'), href: '/track/1', isPlaying: true },
-    { id: 'tr-2', title: 'Orbital Drop', artist: 'Power Glove', album: 'Neon Night Drive', duration: '4:15', coverUrl: makeCoverDataUrl('Orbital Drop', '#ec4899', '#1e1b4b'), href: '/track/2', isPlaying: false },
-    { id: 'tr-3', title: 'Rain on Neon Glass', artist: 'Lorn', album: 'Lo-Fi Chill Beats', duration: '3:18', coverUrl: makeCoverDataUrl('Neon Glass', '#0284c7', '#0f172a'), href: '/track/3', isPlaying: false },
-    { id: 'tr-4', title: 'Hyperdrive Echo', artist: 'Carpenter Brut', album: 'Boss Rush Radio', duration: '3:54', coverUrl: makeCoverDataUrl('Hyperdrive', '#f59e0b', '#1e293b'), href: '/track/4', isPlaying: false }
+    { id: 'tr-1', title: 'Midnight Grid', artist: 'Kavinsky & Synth', album: 'Couch Gaming Mix', duration: '3:42', coverUrl: makeAlbumCoverDataUrl('Midnight Grid', '#1db954', '#111827'), href: '/track/1', isPlaying: true },
+    { id: 'tr-2', title: 'Orbital Drop', artist: 'Power Glove', album: 'Neon Night Drive', duration: '4:15', coverUrl: makeAlbumCoverDataUrl('Orbital Drop', '#ec4899', '#1e1b4b'), href: '/track/2', isPlaying: false },
+    { id: 'tr-3', title: 'Rain on Neon Glass', artist: 'Lorn', album: 'Lo-Fi Chill Beats', duration: '3:18', coverUrl: makeAlbumCoverDataUrl('Neon Glass', '#0284c7', '#0f172a'), href: '/track/3', isPlaying: false },
+    { id: 'tr-4', title: 'Hyperdrive Echo', artist: 'Carpenter Brut', album: 'Boss Rush Radio', duration: '3:54', coverUrl: makeAlbumCoverDataUrl('Hyperdrive', '#f59e0b', '#1e293b'), href: '/track/4', isPlaying: false }
   ];
 
   let spotifyTrackIdx = 0;
@@ -2287,6 +2296,7 @@ export function initWebRuntime(): void {
         return { ...spotifyState } as T;
       case 'spotify_control': {
         const action = String(args.action || '');
+        const cmd = action.replace(/_/g, '-');
         const val = typeof args.value === 'string' ? args.value : '';
         const num = typeof args.num === 'number' ? args.num : null;
         spotifyState.active = true;
@@ -2309,9 +2319,12 @@ export function initWebRuntime(): void {
           syncSpotifyUi();
           return undefined as T;
         }
-        if (action === 'toggle_play' || action === 'play_pause') {
+        if (cmd === 'toggle-play' || cmd === 'play-pause') {
           spotifyState.isPlaying = !spotifyState.isPlaying;
           if (spotifyState.isPlaying) showNowPlayingToast();
+        } else if (cmd === 'play-context') {
+          spotifyState.isPlaying = true;
+          showNowPlayingToast();
         } else if (action === 'next') {
           spotifyTrackIdx = (spotifyTrackIdx + 1) % spotifyTracks.length;
           spotifyElapsedSec = 0;
@@ -2331,20 +2344,22 @@ export function initWebRuntime(): void {
         } else if (action === 'repeat') {
           const order = ['off', 'context', 'track'];
           spotifyState.repeatMode = order[(order.indexOf(spotifyState.repeatMode) + 1) % order.length];
-        } else if (action === 'like') {
+        } else if (cmd === 'toggle-like' || cmd === 'like') {
           spotifyState.isLiked = !spotifyState.isLiked;
-        } else if (action === 'volume' && num !== null) {
+        } else if ((cmd === 'set-volume' || cmd === 'volume') && num !== null) {
           spotifyState.volume = Math.max(0, Math.min(100, num));
         } else if (action === 'seek' && num !== null) {
           spotifyElapsedSec = Math.round((Math.max(0, Math.min(100, num)) / 100) * spotifyDurationSec);
-        } else if (action === 'view' && val) {
+        } else if ((cmd === 'set-view' || cmd === 'view') && val) {
           spotifyState.activeView = val;
         } else if (action === 'search') {
           spotifyState.searchQuery = val;
-          spotifyState.activeView = 'tracks';
-        } else if (action === 'play_track' && val) {
-          const idx = spotifyTracks.findIndex((t) => t.id === val || t.href === val || t.title === val);
-          if (idx >= 0) {
+          spotifyState.activeView = 'search';
+        } else if (cmd === 'play-track' && (val || num !== null)) {
+          const idx = val
+            ? spotifyTracks.findIndex((t) => t.id === val || t.href === val || t.title === val)
+            : Number(num);
+          if (Number.isInteger(idx) && idx >= 0 && idx < spotifyTracks.length) {
             spotifyTrackIdx = idx;
             spotifyElapsedSec = 0;
             spotifyState.isPlaying = true;
@@ -2352,12 +2367,12 @@ export function initWebRuntime(): void {
             showNowPlayingToast();
             return undefined as T;
           }
-        } else if (action === 'open_collection' && val) {
+        } else if ((cmd === 'play-collection' || cmd === 'open-collection') && val) {
           spotifyCollections.forEach((c) => {
             c.isActive = c.id === val || c.href === val;
             if (c.isActive) spotifyState.activeCollectionTitle = c.title;
           });
-          spotifyState.activeView = 'tracks';
+          spotifyState.activeView = 'home';
         }
         syncSpotifyUi();
         return undefined as T;
