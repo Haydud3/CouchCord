@@ -253,6 +253,8 @@ export class CouchCordHud {
   private spotifySnap: SpotifySnapshot | null = null;
   private spotifyLoginWindowRequested = false;
   private spotifyAutoOpenLoginOnNeedsLogin = false;
+  private spotifyCollectionOpen = false;
+  private spotifyCollectionTitle = '';
   private spotifyFilter: 'all' | 'playlist' | 'album' | 'station' | 'artist' = 'all';
   private spotifyRecentSearches: string[] = [];
   private systemRefreshTimer: number | null = null;
@@ -1398,6 +1400,11 @@ export class CouchCordHud {
 
   setSpotifySnapshot(sp: SpotifySnapshot | null): void {
     const prevNeedsLogin = Boolean(this.spotifySnap?.active && this.spotifySnap?.needsLogin);
+    const keepPlayAll = this.spotifyCollectionOpen && this.lastFocusedKey === 'sp-play-context';
+    if (!sp || !sp.active || sp.needsLogin) {
+      this.spotifyCollectionOpen = false;
+      this.spotifyCollectionTitle = '';
+    }
     if (sp && this.spotifySnap) {
       const now = Date.now();
       const next = { ...sp };
@@ -1412,6 +1419,9 @@ export class CouchCordHud {
       this.spotifySnap = sp;
     }
     const nextNeedsLogin = Boolean(this.spotifySnap?.active && this.spotifySnap?.needsLogin);
+    if (this.spotifyCollectionOpen && sp?.activeCollectionTitle) {
+      this.spotifyCollectionTitle = sp.activeCollectionTitle;
+    }
     if (!nextNeedsLogin || this.spotifySnap?.authenticated) {
       this.spotifyLoginWindowRequested = false;
     } else if (this.spotifyAutoOpenLoginOnNeedsLogin && !this.spotifyLoginWindowRequested) {
@@ -1429,6 +1439,16 @@ export class CouchCordHud {
       this.render(this.lastSnapshot);
       this.patchSpotifyProgress();
     }
+    if (keepPlayAll && this.visible && this.activeTab === 'music') {
+      window.setTimeout(() => this.focusSpotifyPlayAll(), 0);
+    }
+  }
+
+  private focusSpotifyPlayAll(): void {
+    const body = this.mainEl.querySelector<HTMLElement>('.cc-sp-browser-body');
+    if (body) body.scrollTop = 0;
+    this.lastFocusedKey = 'sp-play-context';
+    this.onFocusRestore?.('sp-play-context');
   }
 
   private patchSpotifyProgress(): void {
@@ -1558,6 +1578,8 @@ export class CouchCordHud {
     const nextIdx = idx === -1 ? 0 : (idx + dir + order.length) % order.length;
     const nextView = order[nextIdx];
     this.spotifyFilter = 'all';
+    this.spotifyCollectionOpen = false;
+    this.spotifyCollectionTitle = '';
     if (this.spotifySnap) {
       this.spotifySnap = { ...this.spotifySnap, activeView: nextView };
     }
@@ -3009,7 +3031,14 @@ export class CouchCordHud {
       sp:
         this.activeTab === 'music'
           ? this.spotifySnap
-            ? { ...this.spotifySnap, elapsedText: '', progressPct: 0, activeLyricIndex: null }
+            ? {
+                ...this.spotifySnap,
+                elapsedText: '',
+                progressPct: 0,
+                activeLyricIndex: null,
+                ccCollectionOpen: this.spotifyCollectionOpen,
+                ccCollectionTitle: this.spotifyCollectionTitle
+              }
             : null
           : this.spotifySnap?.active
           ? {
@@ -5973,7 +6002,9 @@ export class CouchCordHud {
       view: sp.activeView || 'home',
       filter: this.spotifyFilter,
       recentSearches: this.spotifyRecentSearches,
-      activeDeviceName
+      activeDeviceName,
+      collectionOpen: this.spotifyCollectionOpen,
+      collectionTitle: this.spotifyCollectionTitle
     });
   }
 
@@ -10651,13 +10682,20 @@ export class CouchCordHud {
     const spViewBtn = target.closest<HTMLElement>('[data-cc-sp-view]');
     if (spViewBtn) {
       const view = spViewBtn.getAttribute('data-cc-sp-view') || 'playlists';
+      const collectionBack = spViewBtn.getAttribute('data-cc-sp-collection-back') === 'true';
       this.spotifyFilter = 'all';
+      this.spotifyCollectionOpen = false;
+      this.spotifyCollectionTitle = '';
       if (this.spotifySnap) {
         this.spotifySnap = { ...this.spotifySnap, activeView: view };
         this.render(this.lastSnapshot);
       }
       sfx.tab();
       void ipc.spotifyControl('set-view', view);
+      if (collectionBack) {
+        this.lastFocusedKey = 'sp-view-playlists';
+        this.onFocusRestore?.('sp-view-playlists');
+      }
       return;
     }
 
@@ -10710,6 +10748,20 @@ export class CouchCordHud {
       const href = spColBtn.getAttribute('data-cc-sp-collection') || '';
       if (href) {
         sfx.select();
+        const title =
+          spColBtn.querySelector<HTMLElement>('.cc-sp-tile-title')?.textContent?.trim() ||
+          this.spotifyCollectionTitle;
+        this.spotifyCollectionOpen = true;
+        this.spotifyCollectionTitle = title;
+        if (this.spotifySnap) {
+          this.spotifySnap = {
+            ...this.spotifySnap,
+            activeView: 'playlists',
+            activeCollectionTitle: title || this.spotifySnap.activeCollectionTitle
+          };
+        }
+        this.render(this.lastSnapshot);
+        this.focusSpotifyPlayAll();
         void ipc.spotifyControl('play-collection', href, 0);
       }
       return;
@@ -11701,6 +11753,11 @@ export class CouchCordHud {
             onClose: () => this.onFocusRestore?.('sp-search-osk'),
             onSubmitText: (query) => {
               this.recordSpotifySearch(query);
+              this.spotifyCollectionOpen = false;
+              this.spotifyCollectionTitle = '';
+              if (this.spotifySnap) {
+                this.spotifySnap = { ...this.spotifySnap, activeView: 'search' };
+              }
               void ipc.spotifyControl('search', query);
               this.pushToast('Searching Spotify', query, 'green');
             }

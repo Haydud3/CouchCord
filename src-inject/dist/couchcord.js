@@ -7136,10 +7136,12 @@
       search: "Search",
       lyrics: "Lyrics"
     };
-    const viewLabel = viewLabels[view] || "Browse";
-    const showCollections = (view === "home" || view === "playlists" || view === "search") && sp.collections.length > 0;
-    const showSearchBox = view === "search";
-    const trackHeading = view === "queue" ? `Up Next (${sp.tracks.length})` : view === "liked" ? `Liked Songs (${sp.tracks.length})` : view === "search" ? `Songs (${sp.tracks.length})` : sp.activeCollectionTitle ? sp.activeCollectionTitle : `Tracks (${sp.tracks.length})`;
+    const collectionOpen = Boolean(state.collectionOpen);
+    const collectionTitle = state.collectionTitle || sp.activeCollectionTitle || "Collection";
+    const viewLabel = collectionOpen ? collectionTitle : viewLabels[view] || "Browse";
+    const showCollections = !collectionOpen && (view === "home" || view === "playlists" || view === "search") && sp.collections.length > 0;
+    const showSearchBox = !collectionOpen && view === "search";
+    const trackHeading = collectionOpen ? `Tracks (${sp.tracks.length})` : view === "queue" ? `Up Next (${sp.tracks.length})` : view === "liked" ? `Liked Songs (${sp.tracks.length})` : view === "search" ? `Songs (${sp.tracks.length})` : sp.activeCollectionTitle ? sp.activeCollectionTitle : `Tracks (${sp.tracks.length})`;
     const searchHtml = showSearchBox ? renderSearchBox(state) : "";
     const collectionsHtml = showCollections ? `
       <section class="cc-sp-browse-section">
@@ -7174,14 +7176,27 @@
       </section>
     ` : "";
     const tracksHtml = sp.tracks.length > 0 ? `
-      <section class="cc-sp-browse-section">
-        <div class="cc-sp-section-head">
-          <div class="cc-sp-section-heading">${escapeHtml3(trackHeading)}</div>
-          ${view !== "queue" ? `<button type="button"
-                        class="cc-btn cc-btn-sm cc-sp-green-pill"
-                        data-cc-focusable="true"
-                        data-cc-focus-key="sp-play-context"
-                        data-cc-sp-cmd="play-context">\u25B6 Play All</button>` : ""}
+      <section class="cc-sp-browse-section ${collectionOpen ? "is-collection" : ""}">
+        <div class="cc-sp-section-head ${collectionOpen ? "is-collection" : ""}">
+          <div>
+            ${collectionOpen ? '<div class="cc-sp-section-eyebrow">ALBUM / PLAYLIST</div>' : ""}
+            <div class="cc-sp-section-heading">${escapeHtml3(trackHeading)}</div>
+          </div>
+          <div class="cc-sp-collection-actions">
+            ${collectionOpen ? `<button type="button"
+                          class="cc-btn cc-btn-sm cc-sp-collection-back"
+                          data-cc-focusable="true"
+                          data-cc-focus-key="sp-collection-back"
+                          data-cc-sp-view="playlists"
+                          data-cc-sp-collection-back="true">
+                    \u2190 Library
+                  </button>` : ""}
+            ${view !== "queue" ? `<button type="button"
+                          class="cc-btn cc-btn-sm cc-sp-green-pill cc-sp-play-context-btn"
+                          data-cc-focusable="true"
+                          data-cc-focus-key="sp-play-context"
+                          data-cc-sp-cmd="play-context">\u25B6 Play All</button>` : ""}
+          </div>
         </div>
         <div class="cc-sys-list cc-sp-track-table cc-sp-tracks">
           ${sp.tracks.map((tr, idx) => renderTrackRow(tr, idx)).join("")}
@@ -7205,7 +7220,7 @@
         </div>
       </section>
     ` : "";
-    const emptyHtml = view !== "lyrics" && !showCollections && sp.tracks.length === 0 ? '<div class="cc-empty-inline cc-sp-console-empty">Use L2 / R2 to switch between Home, Library, Liked Songs, Up Next and Search \u2014 or press \u21BB Sync.</div>' : "";
+    const emptyHtml = view !== "lyrics" && !showCollections && sp.tracks.length === 0 ? collectionOpen ? `<div class="cc-empty-inline cc-sp-console-empty">No tracks loaded for ${escapeHtml3(collectionTitle)} yet. Press \u21BB Sync or go back to Library.</div>` : '<div class="cc-empty-inline cc-sp-console-empty">Use L2 / R2 to switch between Home, Library, Liked Songs, Up Next and Search \u2014 or press \u21BB Sync.</div>' : "";
     const bodyHtml = view === "lyrics" ? lyricsHtml : `${searchHtml}${collectionsHtml}${tracksHtml}${emptyHtml}`;
     return `
     <div class="cc-music-grid cc-sp-tv-shell cc-sp-console">
@@ -9203,6 +9218,8 @@
     spotifySnap = null;
     spotifyLoginWindowRequested = false;
     spotifyAutoOpenLoginOnNeedsLogin = false;
+    spotifyCollectionOpen = false;
+    spotifyCollectionTitle = "";
     spotifyFilter = "all";
     spotifyRecentSearches = [];
     systemRefreshTimer = null;
@@ -10216,6 +10233,11 @@
     }
     setSpotifySnapshot(sp) {
       const prevNeedsLogin = Boolean(this.spotifySnap?.active && this.spotifySnap?.needsLogin);
+      const keepPlayAll = this.spotifyCollectionOpen && this.lastFocusedKey === "sp-play-context";
+      if (!sp || !sp.active || sp.needsLogin) {
+        this.spotifyCollectionOpen = false;
+        this.spotifyCollectionTitle = "";
+      }
       if (sp && this.spotifySnap) {
         const now = Date.now();
         const next = { ...sp };
@@ -10230,6 +10252,9 @@
         this.spotifySnap = sp;
       }
       const nextNeedsLogin = Boolean(this.spotifySnap?.active && this.spotifySnap?.needsLogin);
+      if (this.spotifyCollectionOpen && sp?.activeCollectionTitle) {
+        this.spotifyCollectionTitle = sp.activeCollectionTitle;
+      }
       if (!nextNeedsLogin || this.spotifySnap?.authenticated) {
         this.spotifyLoginWindowRequested = false;
       } else if (this.spotifyAutoOpenLoginOnNeedsLogin && !this.spotifyLoginWindowRequested) {
@@ -10241,6 +10266,15 @@
         this.render(this.lastSnapshot);
         this.patchSpotifyProgress();
       }
+      if (keepPlayAll && this.visible && this.activeTab === "music") {
+        window.setTimeout(() => this.focusSpotifyPlayAll(), 0);
+      }
+    }
+    focusSpotifyPlayAll() {
+      const body = this.mainEl.querySelector(".cc-sp-browser-body");
+      if (body) body.scrollTop = 0;
+      this.lastFocusedKey = "sp-play-context";
+      this.onFocusRestore?.("sp-play-context");
     }
     patchSpotifyProgress() {
       if (!this.visible || this.activeTab !== "music" || !this.spotifySnap) return;
@@ -10352,6 +10386,8 @@
       const nextIdx = idx === -1 ? 0 : (idx + dir + order.length) % order.length;
       const nextView = order[nextIdx];
       this.spotifyFilter = "all";
+      this.spotifyCollectionOpen = false;
+      this.spotifyCollectionTitle = "";
       if (this.spotifySnap) {
         this.spotifySnap = { ...this.spotifySnap, activeView: nextView };
       }
@@ -11621,7 +11657,14 @@
           ds4: this.systemSnap?.ds4Synced,
           auto: this.systemSnap?.autostartEnabled
         },
-        sp: this.activeTab === "music" ? this.spotifySnap ? { ...this.spotifySnap, elapsedText: "", progressPct: 0, activeLyricIndex: null } : null : this.spotifySnap?.active ? {
+        sp: this.activeTab === "music" ? this.spotifySnap ? {
+          ...this.spotifySnap,
+          elapsedText: "",
+          progressPct: 0,
+          activeLyricIndex: null,
+          ccCollectionOpen: this.spotifyCollectionOpen,
+          ccCollectionTitle: this.spotifyCollectionTitle
+        } : null : this.spotifySnap?.active ? {
           active: true,
           nl: this.spotifySnap.needsLogin,
           p: this.spotifySnap.isPlaying,
@@ -14061,7 +14104,9 @@
         view: sp.activeView || "home",
         filter: this.spotifyFilter,
         recentSearches: this.spotifyRecentSearches,
-        activeDeviceName
+        activeDeviceName,
+        collectionOpen: this.spotifyCollectionOpen,
+        collectionTitle: this.spotifyCollectionTitle
       });
     }
     renderConsoleToggle(opts) {
@@ -18265,13 +18310,20 @@
       const spViewBtn = target.closest("[data-cc-sp-view]");
       if (spViewBtn) {
         const view = spViewBtn.getAttribute("data-cc-sp-view") || "playlists";
+        const collectionBack = spViewBtn.getAttribute("data-cc-sp-collection-back") === "true";
         this.spotifyFilter = "all";
+        this.spotifyCollectionOpen = false;
+        this.spotifyCollectionTitle = "";
         if (this.spotifySnap) {
           this.spotifySnap = { ...this.spotifySnap, activeView: view };
           this.render(this.lastSnapshot);
         }
         sfx.tab();
         void ipc.spotifyControl("set-view", view);
+        if (collectionBack) {
+          this.lastFocusedKey = "sp-view-playlists";
+          this.onFocusRestore?.("sp-view-playlists");
+        }
         return;
       }
       const spFilterBtn = target.closest("[data-cc-sp-filter]");
@@ -18315,6 +18367,18 @@
         const href = spColBtn.getAttribute("data-cc-sp-collection") || "";
         if (href) {
           sfx.select();
+          const title = spColBtn.querySelector(".cc-sp-tile-title")?.textContent?.trim() || this.spotifyCollectionTitle;
+          this.spotifyCollectionOpen = true;
+          this.spotifyCollectionTitle = title;
+          if (this.spotifySnap) {
+            this.spotifySnap = {
+              ...this.spotifySnap,
+              activeView: "playlists",
+              activeCollectionTitle: title || this.spotifySnap.activeCollectionTitle
+            };
+          }
+          this.render(this.lastSnapshot);
+          this.focusSpotifyPlayAll();
           void ipc.spotifyControl("play-collection", href, 0);
         }
         return;
@@ -19269,6 +19333,11 @@
               onClose: () => this.onFocusRestore?.("sp-search-osk"),
               onSubmitText: (query) => {
                 this.recordSpotifySearch(query);
+                this.spotifyCollectionOpen = false;
+                this.spotifyCollectionTitle = "";
+                if (this.spotifySnap) {
+                  this.spotifySnap = { ...this.spotifySnap, activeView: "search" };
+                }
                 void ipc.spotifyControl("search", query);
                 this.pushToast("Searching Spotify", query, "green");
               }
@@ -22868,7 +22937,7 @@
               c.isActive = c.id === val || c.href === val;
               if (c.isActive) spotifyState.activeCollectionTitle = c.title;
             });
-            spotifyState.activeView = "home";
+            spotifyState.activeView = "playlists";
           }
           syncSpotifyUi();
           return void 0;

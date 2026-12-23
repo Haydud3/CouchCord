@@ -9948,6 +9948,49 @@ html.cc-overscan-guide .cc-overscan-frame {
   font-weight: 900;
   color: #fff;
   letter-spacing: -0.015em;
+  overflow-wrap: anywhere;
+}
+.cc-sp-console .cc-sp-collection-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.cc-sp-console .cc-sp-collection-back {
+  min-height: 40px;
+  padding: 8px 14px;
+  border-radius: 11px;
+  font-size: 13px;
+  font-weight: 800;
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.12);
+}
+.cc-sp-console .cc-sp-play-context-btn,
+.cc-sp-console .cc-sp-green-pill {
+  min-height: 44px;
+  padding: 10px 20px;
+  border-radius: 999px;
+  background: #1db954;
+  border: 1px solid #1ed760;
+  color: #04140a;
+  font-size: 14px;
+  font-weight: 900;
+  box-shadow: 0 8px 20px rgba(29, 185, 84, 0.25);
+}
+.cc-sp-console .cc-sp-play-context-btn:hover,
+.cc-sp-console .cc-sp-green-pill:hover {
+  background: #1ed760;
+}
+.cc-sp-console .cc-sp-play-context-btn.cc-focused {
+  outline: 3px solid #ffffff;
+  outline-offset: 3px;
+  box-shadow: 0 0 0 6px rgba(30, 215, 96, 0.38), 0 10px 24px rgba(29, 185, 84, 0.35);
+  transform: translateY(-1px);
+}
+.cc-sp-console .cc-sp-browse-section.is-collection .cc-sp-section-head {
+  align-items: center;
+  padding-bottom: 2px;
 }
 .cc-sp-browse-tools {
   display: flex;

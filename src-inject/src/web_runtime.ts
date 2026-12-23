@@ -2372,7 +2372,7 @@ export function initWebRuntime(): void {
             c.isActive = c.id === val || c.href === val;
             if (c.isActive) spotifyState.activeCollectionTitle = c.title;
           });
-          spotifyState.activeView = 'home';
+          spotifyState.activeView = 'playlists';
         }
         syncSpotifyUi();
         return undefined as T;

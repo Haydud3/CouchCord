@@ -34,7 +34,7 @@ PCs plugged into living-room TVs are great for gaming, but desktop Discord, Wind
 
 ### Lazy Spotify Integration + Now Playing Toast
 - **Zero Idle Overhead:** The Spotify Web Player window (`spotify_bridge.ts`) is created lazily only when you open the **Music** tab or trigger playback, and automatically unloads after configurable idle inactivity.
-- **Controller Music Console:** Full-width five-view switcher (Home, Library, Liked, Up Next, Search), large Now Playing artwork/transport card, prominent album/playlist covers, track rows with synced lyrics, like/shuffle/repeat/volume/device controls, and global `L2`/`R2` quick Play/Next shortcuts from anywhere in the HUD.
+- **Controller Music Console:** Full-width five-view switcher (Home, Library, Liked, Up Next, Search), large Now Playing artwork/transport card, prominent album/playlist covers, track rows with synced lyrics, like/shuffle/repeat/volume/device controls, and global `L2`/`R2` quick Play/Next shortcuts from anywhere in the HUD. Selecting an album or playlist hides the library grid and focuses **▶ Play All** at the top of its track list; **← Library** returns with focus restored.
 - **High-Resolution Artwork:** Spotify CDN covers are upgraded to full 640px artwork with largest-srcset selection; Discord-blocked cover hosts are proxied at crisp 512px JPEG quality with center-crop instead of low-resolution 128px thumbnails.
 - **Now Playing Toast:** Displays a non-intrusive translucent `nowplaying.html` toast banner whenever a new track begins playing.
 

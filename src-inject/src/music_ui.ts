@@ -8,6 +8,8 @@ export interface MusicConsoleState {
   filter: SpotifyFilter;
   recentSearches: string[];
   activeDeviceName: string;
+  collectionOpen?: boolean;
+  collectionTitle?: string;
 }
 
 function escapeHtml(value: string): string {
@@ -299,19 +301,23 @@ export function renderMusicConsoleHtml(state: MusicConsoleState): string {
     search: 'Search',
     lyrics: 'Lyrics'
   };
-  const viewLabel = viewLabels[view] || 'Browse';
-  const showCollections = (view === 'home' || view === 'playlists' || view === 'search') && sp.collections.length > 0;
-  const showSearchBox = view === 'search';
-  const trackHeading =
-    view === 'queue'
-      ? `Up Next (${sp.tracks.length})`
-      : view === 'liked'
-      ? `Liked Songs (${sp.tracks.length})`
-      : view === 'search'
-      ? `Songs (${sp.tracks.length})`
-      : sp.activeCollectionTitle
-      ? sp.activeCollectionTitle
-      : `Tracks (${sp.tracks.length})`;
+  const collectionOpen = Boolean(state.collectionOpen);
+  const collectionTitle = state.collectionTitle || sp.activeCollectionTitle || 'Collection';
+  const viewLabel = collectionOpen ? collectionTitle : viewLabels[view] || 'Browse';
+  const showCollections =
+    !collectionOpen && (view === 'home' || view === 'playlists' || view === 'search') && sp.collections.length > 0;
+  const showSearchBox = !collectionOpen && view === 'search';
+  const trackHeading = collectionOpen
+    ? `Tracks (${sp.tracks.length})`
+    : view === 'queue'
+    ? `Up Next (${sp.tracks.length})`
+    : view === 'liked'
+    ? `Liked Songs (${sp.tracks.length})`
+    : view === 'search'
+    ? `Songs (${sp.tracks.length})`
+    : sp.activeCollectionTitle
+    ? sp.activeCollectionTitle
+    : `Tracks (${sp.tracks.length})`;
 
   const searchHtml = showSearchBox ? renderSearchBox(state) : '';
   const collectionsHtml = showCollections
@@ -360,18 +366,35 @@ export function renderMusicConsoleHtml(state: MusicConsoleState): string {
   const tracksHtml =
     sp.tracks.length > 0
       ? `
-      <section class="cc-sp-browse-section">
-        <div class="cc-sp-section-head">
-          <div class="cc-sp-section-heading">${escapeHtml(trackHeading)}</div>
-          ${
-            view !== 'queue'
-              ? `<button type="button"
-                        class="cc-btn cc-btn-sm cc-sp-green-pill"
-                        data-cc-focusable="true"
-                        data-cc-focus-key="sp-play-context"
-                        data-cc-sp-cmd="play-context">▶ Play All</button>`
-              : ''
-          }
+      <section class="cc-sp-browse-section ${collectionOpen ? 'is-collection' : ''}">
+        <div class="cc-sp-section-head ${collectionOpen ? 'is-collection' : ''}">
+          <div>
+            ${collectionOpen ? '<div class="cc-sp-section-eyebrow">ALBUM / PLAYLIST</div>' : ''}
+            <div class="cc-sp-section-heading">${escapeHtml(trackHeading)}</div>
+          </div>
+          <div class="cc-sp-collection-actions">
+            ${
+              collectionOpen
+                ? `<button type="button"
+                          class="cc-btn cc-btn-sm cc-sp-collection-back"
+                          data-cc-focusable="true"
+                          data-cc-focus-key="sp-collection-back"
+                          data-cc-sp-view="playlists"
+                          data-cc-sp-collection-back="true">
+                    ← Library
+                  </button>`
+                : ''
+            }
+            ${
+              view !== 'queue'
+                ? `<button type="button"
+                          class="cc-btn cc-btn-sm cc-sp-green-pill cc-sp-play-context-btn"
+                          data-cc-focusable="true"
+                          data-cc-focus-key="sp-play-context"
+                          data-cc-sp-cmd="play-context">▶ Play All</button>`
+                : ''
+            }
+          </div>
         </div>
         <div class="cc-sys-list cc-sp-track-table cc-sp-tracks">
           ${sp.tracks.map((tr, idx) => renderTrackRow(tr, idx)).join('')}
@@ -414,7 +437,9 @@ export function renderMusicConsoleHtml(state: MusicConsoleState): string {
 
   const emptyHtml =
     view !== 'lyrics' && !showCollections && sp.tracks.length === 0
-      ? '<div class="cc-empty-inline cc-sp-console-empty">Use L2 / R2 to switch between Home, Library, Liked Songs, Up Next and Search — or press ↻ Sync.</div>'
+      ? collectionOpen
+        ? `<div class="cc-empty-inline cc-sp-console-empty">No tracks loaded for ${escapeHtml(collectionTitle)} yet. Press ↻ Sync or go back to Library.</div>`
+        : '<div class="cc-empty-inline cc-sp-console-empty">Use L2 / R2 to switch between Home, Library, Liked Songs, Up Next and Search — or press ↻ Sync.</div>'
       : '';
 
   const bodyHtml =
